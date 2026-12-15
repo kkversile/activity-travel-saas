@@ -57,6 +57,29 @@ describe('BookingsService Admin API channel filters', () => {
 
     expect(result.items[0].snapshot.channelSnapshot).toMatchObject({ publicCode: 'APP-0003', code: 'TRAVEL_OTA_BLUE' });
   });
+
+  it('combines the reporting-source filter with search and projects linked channels for older bookings', async () => {
+    const channel = { id: 'linked', code: 'MMT', name: 'MakeMyTrip', type: 'OTA' };
+    const booking = { id: 'booking-2', distributionChannelId: channel.id, channel: 'PARTNER_API', distributionChannel: channel };
+    const prisma: any = {
+      $queryRaw: jest.fn().mockResolvedValue([{ value: channel.id, legacy: false }, { value: ' make_my_trip ', legacy: true }]),
+      booking: { count: jest.fn().mockResolvedValue(1), findMany: jest.fn().mockResolvedValue([booking]) },
+      publicIdentifier: { findMany: jest.fn(({ where }) => Promise.resolve(where.entityType === 'DISTRIBUTION_CHANNEL'
+        ? [{ entityId: channel.id, publicCode: 'APP-0004' }] : [])) },
+    };
+    const projection: any = { forAdmin: jest.fn(row => row) };
+    const service = new BookingsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, projection);
+
+    const result = await service.adminList({ bookingSource: 'MMT', q: 'Asha' });
+    const [filter, search] = prisma.booking.findMany.mock.calls[0][0].where.AND;
+    expect(filter).toEqual({ OR: [
+      { distributionChannelId: { in: [channel.id] } },
+      { distributionChannelId: null, channel: { in: [' make_my_trip '] } },
+    ] });
+    expect(search.OR).toContainEqual({ customerName: { contains: 'Asha', mode: 'insensitive' } });
+    expect(prisma.booking.count.mock.calls[0][0].where.AND).toEqual([filter, search]);
+    expect(result.items[0].sourceChannel).toEqual({ ...channel, publicCode: 'APP-0004' });
+  });
 });
 
 describe('BookingsService marketplace selection locks', () => {

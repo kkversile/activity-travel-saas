@@ -1,7 +1,7 @@
 import { allowNew } from '../finance/collections';
 import { weatherEnabled } from './automatic-refund';
 import { vendorServiceDates, serviceWindowPassed, scopedVendorQueues, vendorQueueOrder, vendorQueues, type VendorQueue } from './vendor-booking-queues';
-import { adminBookingViewFilters, adminBookingViews, pendingConfirmationDueSoon, type AdminBookingView } from './admin-booking-views';
+import { adminBookingSourceFilter, adminBookingViewFilters, adminBookingViews, pendingConfirmationDueSoon, type AdminBookingView } from './admin-booking-views';
 import { isOldVendorGuestDefault } from '../common/guest-question-presets';
 import { pickupOffer, resolvePickup } from '../common/pickup-options';
 import { findOpenAdmission } from "./open-dated";
@@ -43,6 +43,11 @@ import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-acces
 import { vendorConfirmationReminder } from '../common/notification-templates';
 
 const bookingInclude = { paymentOrder:{select:{method:true,state:true}}, rescheduleRequests: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1, select: bookingRescheduleSummary }, weatherReschedules: { orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, status: true, reason: true, refundAllowed: true, createdAt: true, resolvedAt: true } }, events: { orderBy: { createdAt: 'asc' } }, travellers: { orderBy: { sequence: 'asc' } }, operationalSnapshot: true, economicsSnapshot: true, inventoryHolds: true, inventoryAllocations: true, fulfilment: { include: { vouchers: { where: { status: 'CURRENT' }, select: { voucherCode: true } } } }, cancellation: { include: { refund: true, financialEvents: true, vendorSettlementResolution: {select:{finalVendorPayable:true}} } }, vendorTenant: { select: { id: true, name: true } }, agentTenant: { select: { id: true, name: true } }, agentUser: { select: { id: true, fullName: true, email: true } }, product: { select: { id: true, productCode: true } }, ratePlan: { select: { id: true, ratePlanCode: true, name: true } } } as const satisfies Prisma.BookingInclude;
+
+const adminBookingInclude = {
+  ...bookingInclude,
+  distributionChannel: { select: { id: true, code: true, name: true, type: true } },
+} as const satisfies Prisma.BookingInclude;
 
 const vendorBookingInclude = {
   ...bookingInclude,
@@ -880,6 +885,7 @@ export class BookingsService {
     const where: any = { ...(query.statusGroup === 'REJECTED' ? { status: { in: [BookingStatus.VENDOR_REJECTED, BookingStatus.MANUAL_REJECTED] } } : query.status ? { status: query.status } : {}), ...(query.recordType ? { recordType: query.recordType } : {}), ...(query.bookingMode ? { bookingMode: query.bookingMode } : {}), ...(query.channel ? { channel: query.channel } : {}), ...(query.vendorTenantId ? { vendorTenantId: query.vendorTenantId } : {}), ...(query.agentTenantId ? { agentTenantId: query.agentTenantId } : {}), ...(query.from || query.to ? { serviceDate: { ...(query.from ? { gte: new Date(query.from) } : {}), ...(query.to ? { lte: new Date(query.to) } : {}) } } : {}) };
     const additionalFilters: Prisma.BookingWhereInput[] = [];
     if (query.confirmationDueSoon) additionalFilters.push(pendingConfirmationDueSoon());
+    if (query.bookingSource) additionalFilters.push(await adminBookingSourceFilter(this.prisma, query.bookingSource));
     if (query.channelType) {
       const byType = { distributionChannel: { is: { type: query.channelType } } };
       // The original seeded agent marketplace used the generic partner type.
@@ -911,7 +917,7 @@ export class BookingsService {
       { productRevision: { productName: { contains: search, mode: 'insensitive' } } },
       ...(publicMatches.length ? [{ id: { in: publicMatches.map((row) => row.entityId) } }] : []),
       ] };
-      if (query.channelType) additionalFilters.push(searchFilter);
+      if (query.channelType || query.bookingSource) additionalFilters.push(searchFilter);
       else where.OR = searchFilter.OR;
     }
     if (additionalFilters.length) where.AND = [...(where.AND || []), ...additionalFilters];
@@ -919,7 +925,7 @@ export class BookingsService {
     const scoped = (view?: AdminBookingView) => !view || view === 'ALL' ? where : { AND: [where, viewFilters[view]] };
     const view = query.view ?? 'ALL';
     const list = this.prisma.booking.findMany({
-      where: scoped(view), include: query.view ? { ...bookingInclude, adminAttention: { select: { reasons: true } } } : bookingInclude,
+      where: scoped(view), include: query.view ? { ...adminBookingInclude, adminAttention: { select: { reasons: true } } } : adminBookingInclude,
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (page - 1) * limit, take: limit,
     });
     const countViews = query.counts ? adminBookingViews : [view];
@@ -949,6 +955,7 @@ export class BookingsService {
       counts, filterOptions,
       items: rows.map((row: any) => ({
         ...this.projection.forAdmin(row),
+        sourceChannel: row.distributionChannel ? { ...row.distributionChannel, publicCode: channelCodes.get(row.distributionChannel.id) ?? null } : null,
         ...(query.view && { attentionReasons: row.adminAttention?.reasons ?? [], hasOpenDispute: disputes?.has(row.id) ?? false }),
       })),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
@@ -971,14 +978,14 @@ export class BookingsService {
   }
   async adminDetail(id: string) {
     const row = await this.prisma.booking.findUnique({
-      where: { id }, include: { ...bookingInclude, adminAttention: { select: { reasons: true } },
-        distributionChannel: { select: { code: true, type: true } } },
+      where: { id }, include: { ...adminBookingInclude, adminAttention: { select: { reasons: true } } },
     });
     if (!row) throw new NotFoundException('Booking not found');
-    const [bookingCodes, productCodes, planCodes, notes, disputes] = await Promise.all([
+    const [bookingCodes, productCodes, planCodes, channelCodes, notes, disputes] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [id]),
       publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, row.product ? [row.product.id] : []),
       publicIdentifierMap(this.prisma, PublicEntity.RATE_PLAN, row.ratePlan ? [row.ratePlan.id] : []),
+      publicIdentifierMap(this.prisma, PublicEntity.DISTRIBUTION_CHANNEL, row.distributionChannelId ? [row.distributionChannelId] : []),
       this.prisma.auditLog.findMany({
         where: { action: 'ADMIN_BOOKING_NOTE', entityType: 'Booking', entityId: id },
         select: { id: true, createdAt: true, reason: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -990,6 +997,7 @@ export class BookingsService {
       ratePlan: row.ratePlan && { ...row.ratePlan, publicCode: planCodes.get(row.ratePlan.id) ?? null } };
     const hasPartnerVoucherChannel = isPartnerVoucherChannel(row.channel, row.distributionChannel);
     return { ...this.projection.forAdmin(booking), attentionReasons: row.adminAttention?.reasons ?? [],
+      sourceChannel: row.distributionChannel ? { ...row.distributionChannel, publicCode: channelCodes.get(row.distributionChannel.id) ?? null } : null,
       hasOpenDispute: disputes.has(id), hasPartnerVoucherChannel, notes };
   }
 

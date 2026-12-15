@@ -1,5 +1,5 @@
 import { vendorQueues, type VendorQueue } from './vendor-booking-queues';
-import { adminBookingViews, type AdminBookingView } from './admin-booking-views';
+import { adminBookingSources, adminBookingViews, type AdminBookingSource, type AdminBookingView } from './admin-booking-views';
 import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType, TravellerType } from '@prisma/client';
 import { AddOnSelectionsDto } from '../common/add-on-selections.dto';
 import { pickupOptions, type PickupOption } from '../common/pickup-options';
@@ -74,6 +74,7 @@ export class BookingListQueryDto {
 
 export class AdminBookingListQueryDto extends BookingListQueryDto {
   @IsOptional() @IsIn(['1']) confirmationDueSoon?: string;
+  @IsOptional() @IsIn(adminBookingSources) bookingSource?: AdminBookingSource;
 }
 
 export class BookingNoteDto {

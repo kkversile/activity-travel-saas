@@ -10,11 +10,12 @@ import { api, ApiError, type AdminBooking, type AdminBookingNote, type AdminBook
 import { downloadCsv } from '../downloadCsv';
 import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { ErrorBox, Loading, Panel, money } from '../components/Ui';
-import { bookingAttentionIsUrgent, bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingRegisterDate, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
+import { bookingAttentionIsUrgent, bookingChannelEvidence, bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingRegisterDate, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
 
 const queues = ['ALL', 'PENDING_MANUAL_REVIEW', 'PENDING_VENDOR_CONFIRMATION', 'CONFIRMED', 'REDEEMED', 'COMPLETED', 'CANCELLED', 'REJECTED', 'CONFIRMATION_EXPIRED', 'LEGACY'] as const;
 const views: [BookingView, string][] = [['ATTENTION', 'Needs attention'], ['TODAY', 'Today'], ['UPCOMING', 'Upcoming'], ['PAST', 'Past'], ['ALL', 'All']];
-const channels = [['ALL', 'All channels'], ['WEBSITE', 'Website & app'], ['AGENT', 'Agent portal'], ['API', 'API partners']] as const;
+const channels = [['ALL', 'All channels'], ['VOYA_WEB', 'Website & app'], ['VOYA_AGENT', 'Agent portal'], ['MMT', 'MakeMyTrip'],
+  ['VENDOR_WEBSITE', 'Vendor website'], ['API', 'API partners']] as const;
 const timelineLabels: Record<string, string> = {
   VENDOR_CONFIRMATION_REMINDER_SENT: 'Vendor confirmation reminder sent',
   BOOKING_FAILOVER_SELECTED: 'Reassigned to a backup vendor',
@@ -55,7 +56,7 @@ export function adminBookingExportRows(rows: AdminBooking[]) {
     'Displayed status', 'Attention', 'Confirmation deadline (UTC)', 'Open ticket valid from', 'Open ticket valid until'];
   return [header, ...rows.map(row => [
     row.publicCode || row.bookingCode,
-    [bookingDisplayChannel(row), row.snapshot?.channelSnapshot?.publicCode].filter(Boolean).join(' · '),
+    [bookingDisplayChannel(row), bookingChannelEvidence(row)?.publicCode].filter(Boolean).join(' · '),
     bookingActivity(row), row.vendorTenant?.name, row.serviceDate, row.amount, registerMargin(row),
     row.currency, row.status, bookingTestPaymentLabel(row), bookingDisplayStatus(row).label,
     row.attentionReasons?.map(reason => attentionLabel(row, reason)).join(' · '),
@@ -158,8 +159,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     else if (queue !== 'ALL') params.set('status', queue);
     if (channel.startsWith('source:')) params.set('channel', channel.slice(7));
     else if (channel === 'API') params.set('channelType', 'PARTNER_API');
-    else if (channel === 'AGENT') params.set('channelType', 'INTERNAL_MARKETPLACE');
-    else if (channel === 'WEBSITE') params.set('channelType', 'DIRECT');
+    else if (channel !== 'ALL') params.set('bookingSource', channel);
     return params;
   }
 
@@ -393,7 +393,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       <div className="table-wrap"><table><thead><tr><th scope="col">Booking</th><th scope="col">Channel</th><th scope="col">Product · vendor</th><th scope="col">Activity date</th><th scope="col" className="num">Customer paid</th><th scope="col" className="num">Voya margin</th><th scope="col">Status</th></tr></thead><tbody>
         {rows.map(row => {
           const status = bookingDisplayStatus(row);
-          const source = row.snapshot?.channelSnapshot;
+          const source = bookingChannelEvidence(row);
           const testPayment = bookingTestPaymentLabel(row);
           const margin = registerMargin(row);
           return <tr className="admin-booking-row" key={row.id} onClick={event => {

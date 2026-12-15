@@ -46,18 +46,28 @@ export function bookingTestPaymentLabel(booking: AdminBooking) {
     .filter(Boolean).join(' · ');
 }
 
-export function bookingDisplayChannel(booking: Pick<AdminBooking, 'channel' | 'snapshot' | 'agentTenant'>) {
-  const channel = booking.snapshot?.channelSnapshot;
-  const code = (channel?.code || booking.channel || '').toUpperCase();
+export function bookingChannelEvidence(booking: Pick<AdminBooking, 'sourceChannel' | 'snapshot'>) {
+  const saved = booking.snapshot?.channelSnapshot;
+  const linked = booking.sourceChannel;
+  if (linked?.id && saved?.id === linked.id && !linked.publicCode && saved.publicCode) {
+    return { ...linked, publicCode: saved.publicCode };
+  }
+  return linked ?? saved;
+}
+
+export function bookingDisplayChannel(booking: Pick<AdminBooking, 'channel' | 'sourceChannel' | 'snapshot' | 'agentTenant'>) {
+  const channel = bookingChannelEvidence(booking);
+  const recorded = booking.channel?.trim();
+  const code = (booking.sourceChannel?.code || recorded || channel?.code || '').trim().toUpperCase();
   if (['MMT', 'MAKE_MY_TRIP', 'MAKEMYTRIP'].includes(code)) return 'MMT';
+  if (code === 'VENDOR_WEBSITE') return 'Vendor website';
+  if (code === 'VOYA_APP') return 'App';
+  if (['VOYA_WEB', 'VOYA_WEBSITE', 'DIRECT - VOYA'].includes(code)) return recorded?.toUpperCase() === 'VOYA_APP' ? 'App' : 'Website';
   if (channel?.type === 'INTERNAL_MARKETPLACE' || code === 'VOYA_AGENT') {
     const agency = booking.snapshot?.agentSnapshot?.tenantName || booking.agentTenant?.name;
     return agency ? `Agent · ${agency}` : 'Agent portal';
   }
-  if (['VOYA_WEB', 'VOYA_WEBSITE', 'DIRECT - VOYA'].includes(code)) return 'Website';
-  if (code === 'VOYA_APP') return 'App';
-  if (code === 'VENDOR_WEBSITE') return 'Vendor website';
-  return channel?.name || (channel?.type === 'PARTNER_API' ? 'API partner' : booking.channel || '—');
+  return channel?.name || (channel?.type === 'PARTNER_API' ? 'API partner' : recorded || '—');
 }
 
 export function bookingRegisterDate(booking: AdminBooking, now = new Date()) {
