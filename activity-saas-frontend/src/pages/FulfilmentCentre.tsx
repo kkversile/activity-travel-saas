@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { ErrorBox, Loading } from '../components/Ui';
 import RedeemVoucher from '../components/RedeemVoucher';
@@ -53,7 +53,6 @@ export default function FulfilmentCentre({ canManage = true }: { canManage?: boo
   const [guestError, setGuestError] = useState('');
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
-  const trigger = useRef<HTMLButtonElement | null>(null);
   const refresh = () => setRevision((n) => n + 1);
 
   useEffect(() => {
@@ -222,7 +221,8 @@ export default function FulfilmentCentre({ canManage = true }: { canManage?: boo
                     <tr
                       key={row.bookingId}
                       onClick={(event) => {
-                        trigger.current = event.currentTarget.querySelector('button');
+                        // Let the native dialog restore focus before the next Tab, even for a cell click.
+                        event.currentTarget.querySelector('button')?.focus({ preventScroll: true });
                         setSelected(row);
                       }}
                     >
@@ -279,10 +279,7 @@ export default function FulfilmentCentre({ canManage = true }: { canManage?: boo
           initial={selected}
           canManage={canManage}
           refresh={refresh}
-          close={() => {
-            setSelected(undefined);
-            trigger.current?.focus();
-          }}
+          close={() => setSelected(undefined)}
         />
       )}
     </div>
