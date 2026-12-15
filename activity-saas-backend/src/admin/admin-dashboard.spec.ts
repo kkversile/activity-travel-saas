@@ -28,3 +28,23 @@ it('groups legacy storefront sources and attributes a linked booking to its reco
     { channel: 'VOYA_WEB', value: 3000, count: 2 },
   ] });
 });
+
+it.each([
+  ['30d', '2026-12-15T10:00:00Z', '2026-10-16T18:30:00Z', '2026-11-15T10:00:00Z', 'previous 30 days'],
+  ['month', '2026-03-31T06:30:00Z', '2026-01-31T18:30:00Z', '2026-02-28T06:30:00Z', 'previous month to date'],
+  ['fy', '2028-02-29T18:00:00Z', '2026-03-31T18:30:00Z', '2027-02-28T18:00:00Z', 'same point last FY'],
+])('uses a comparable calendar cutoff for %s and retains currencies with prior bookings', async (period, now, from, through, label) => {
+  const actor: AuthUser = { sub: 'agent-manager', role: 'ADMIN', staffRole: 'AGENT_MANAGER', email: 'staff@example.test', tenantId: null };
+  const booking = { findMany: jest.fn().mockResolvedValue([]),
+    groupBy: jest.fn().mockResolvedValue([{ currency: 'USD', _sum: { amount: 500 } }]) };
+  const prisma = { booking, agentProfile: { count: jest.fn().mockResolvedValue(0) },
+    vendorReview: { groupBy: jest.fn().mockResolvedValue([]) }, $queryRaw: jest.fn().mockResolvedValue([]) };
+
+  const dashboard = await readAdminDashboard(prisma as unknown as PrismaService, actor, period, new Date(now));
+
+  expect(booking.groupBy).toHaveBeenCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ createdAt: { gte: new Date(from), lte: new Date(through) } }),
+  }));
+  expect(dashboard.comparison).toEqual({ label, from: new Date(from), through: new Date(through) });
+  expect(dashboard.market).toMatchObject([{ currency: 'USD', gmv: 0, bookings: 0, changePercent: -100 }]);
+});

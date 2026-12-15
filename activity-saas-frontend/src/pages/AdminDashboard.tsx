@@ -14,7 +14,8 @@ type Market = {
 type Health = { liveProducts?: number; revisedThisPeriod?: number; firstPublishedThisMonth?: number; verifiedVendors?: number; vendorOnboarding?: number;
   activeAgents?: number; pendingApplications?: number; averageQcHours?: number | null; qcTargetHours?: number;
   vendorAcceptance?: { rate: number | null; decisions: number } };
-type Summary = { periodLabel: string; market?: Market[]; queue: QueueSummary; health: Health; alerts?: OperationalAlert[] };
+type Summary = { periodLabel: string; market?: Market[]; comparison?: { label: string; from: string; through: string };
+  queue: QueueSummary; health: Health; alerts?: OperationalAlert[] };
 
 const channelNames: Record<string, string> = {
   VOYA_AGENT: 'Agent portal', VENDOR_WEBSITE: 'Vendor website', VOYA_WEB: 'Website & app', VOYA_WEBSITE: 'Website & app', MMT: 'MakeMyTrip (API)',
@@ -22,6 +23,7 @@ const channelNames: Record<string, string> = {
 };
 const channelName = (code: string, name?: string) => channelNames[code] || name || code.replaceAll('_', ' ');
 const dateLabel = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const comparisonDateTime = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' });
 const percent = (value: number) => value.toFixed(1).replace(/\.0$/, '') + '%';
 
 export default function AdminDashboard({ role, canNavigate, canOpenVendorDirectory = false, onNavigate, onOpenVendor, onQueueLoaded }: {
@@ -56,6 +58,7 @@ export default function AdminDashboard({ role, canNavigate, canOpenVendorDirecto
   const tickSpacing = (trend.length - 1) / Math.max(1, tickCount - 1);
   const ticks = Array.from({ length: tickCount }, (_, position) => Math.round(position * tickSpacing));
   const overview = data.health ?? {};
+  const comparison = data.comparison;
   const acceptance = overview.vendorAcceptance;
   const queue = data.queue;
   const mine = queue?.mine;
@@ -79,7 +82,12 @@ export default function AdminDashboard({ role, canNavigate, canOpenVendorDirecto
     </div>
     <div className="kpi-row">
       {market && <>
-        <div className="kpi-card"><span>GMV</span><strong>{money(market.gmv)}</strong><small>{market.changePercent == null ? periodLabel : `${market.changePercent >= 0 ? '+' : ''}${percent(market.changePercent)} vs previous 30 days`}</small></div>
+        <div className="kpi-card"><span>GMV</span><strong>{money(market.gmv)}</strong>
+          <small title={comparison && market.changePercent != null
+            ? comparisonDateTime.formatRange(new Date(comparison.from), new Date(comparison.through)) + ' IST' : undefined}>
+            {market.changePercent == null ? periodLabel
+              : `${market.changePercent >= 0 ? '+' : ''}${percent(market.changePercent)} vs ${comparison?.label ?? 'previous 30 days'}`}
+          </small></div>
         {market.revenueRecorded != null && <div className="kpi-card"><span>Net revenue</span><strong>{market.netRevenue == null ? '—' : money(market.netRevenue)}</strong>
           <small>{market.revenueRecorded === market.bookings && market.gmv && market.netRevenue != null
             ? 'Take rate ' + percent(100 * market.netRevenue / market.gmv) : `${market.revenueRecorded} of ${market.bookings} bookings have recorded revenue`}</small></div>}
