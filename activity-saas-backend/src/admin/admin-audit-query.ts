@@ -28,7 +28,10 @@ const peopleFilters: Record<string, Prisma.Sql> = {
 };
 
 const actionGroups: Record<string, string> = {
-  APPROVALS: '^(PRODUCT|VENDOR|AGENT|PLATFORM_COUPON|COMMERCIAL_RULE|EXPERIENCE|PAYOUT|PRICING)[_A-Z]*(APPROVED|REJECTED|VERIFIED|REVIEWED|SUBMITTED|CHANGES_REQUESTED)$',
+  APPROVALS: [
+    '^(PRODUCT|VENDOR|AGENT|PLATFORM_COUPON|COMMERCIAL_RULE|EXPERIENCE|PAYOUT|PRICING|REFUND)[_A-Z]*(APPROVED|REJECTED|VERIFIED|REVIEWED|SUBMITTED|CHANGES_REQUESTED)$',
+    '^(EXPERIENCE_MATCH_ACCEPTED|COMMERCIAL_RULE_VERSION_ACTIVATED|PAYOUT_HANDOFF_AUTHORIZED)$',
+  ].join('|'),
   MONEY: '(^|_)(MONEY|PAYOUT|SETTLEMENT|WALLET|CREDIT|REFUND|PAYMENT|FINANCE|COMMISSION|COMMERCIAL|PRICING|RATE_PLAN|RATEPLAN|COUPON|BANK|TAX|INVOICE)(_|$)|^(BOOKING_CANCELLED_|CANCELLATION_FINANCIAL_)',
   LOG_IN_AS: '^IMPERSONATION_',
 };
@@ -65,6 +68,29 @@ const auditTarget = Prisma.sql`
   UNION ALL
   SELECT v."legalBusinessName", NULL, 'AGENT', v."tenantId", NULL
   FROM "AgentProfile" v WHERE a."entityType" = 'AgentProfile' AND v.id = a."entityId"
+  UNION ALL
+  SELECT COALESCE(a."afterState" ->> 'canonicalName', master."canonicalName"), NULL, 'MASTER_PRODUCT', a."entityId", NULL
+  FROM (SELECT a."entityId" AS id) event
+  LEFT JOIN "ExperienceMaster" master ON master.id = event.id
+  WHERE a."entityType" = 'ExperienceMaster'
+  UNION ALL
+  SELECT option.name, NULL, 'MASTER_OPTION', option.id, master."canonicalName"
+  FROM "ExperienceMasterOption" option JOIN "ExperienceMaster" master ON master.id = option."experienceMasterId"
+  WHERE a."entityType" = 'ExperienceMasterOption' AND option.id = a."entityId"
+  UNION ALL
+  SELECT NULLIF(concat_ws(' ↔ ',
+      COALESCE(a.metadata ->> 'sourceProductName', source_revision."productName", source."productCode"),
+      COALESCE(a.metadata ->> 'candidateProductName', candidate_revision."productName", candidate."productCode")
+    ), ''), NULL, 'MASTER_PRODUCT', COALESCE(a."afterState" ->> 'experienceMasterId', suggestion."experienceMasterId"),
+    NULLIF(concat_ws(' · ', master."canonicalName", source."productCode", candidate."productCode"), '')
+  FROM (SELECT a."entityId" AS id) event
+  LEFT JOIN "ProductMatchSuggestion" suggestion ON suggestion.id = event.id
+  LEFT JOIN "Product" source ON source.id = suggestion."sourceProductId"
+  LEFT JOIN "Product" candidate ON candidate.id = suggestion."candidateProductId"
+  LEFT JOIN "ProductRevision" source_revision ON source_revision.id = source."currentRevisionId"
+  LEFT JOIN "ProductRevision" candidate_revision ON candidate_revision.id = candidate."currentRevisionId"
+  LEFT JOIN "ExperienceMaster" master ON master.id = COALESCE(a."afterState" ->> 'experienceMasterId', suggestion."experienceMasterId")
+  WHERE a."entityType" = 'ProductMatchSuggestion'
   UNION ALL
   SELECT t.name, NULL, 'VENDOR', t.id, NULL
   FROM "VendorCommercialChangeRequest" c JOIN "Tenant" t ON t.id = c."tenantId"
