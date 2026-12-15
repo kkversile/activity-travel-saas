@@ -5,9 +5,10 @@ import { SharedDatePicker } from '../components/SharedDatePicker';
 import { describeRule, pricingRuleScope, ruleKindLabels, ruleScopeLabels, type PricingRule } from './AdminPricingRules';
 
 type Plan = { id: string; name: string; code: string; option: string; product: string; validFrom: string; validTo: string };
+type PreviewTier = { name: string; commissionPercent: number };
 export type PriceChannel = { id: string; code: string; name: string; type?: 'DIRECT' | 'INTERNAL_MARKETPLACE' | 'OTA' | 'PARTNER_API'; supportsChannelMarkup?: boolean };
 export type PriceMarginPolicy = { minimumPercent: number; websiteGatewayFeePercent: number };
-type Options = { plans: Plan[]; morePlans: boolean; channels: PriceChannel[]; agents: { id: string; name: string; tier?: string }[]; marginPolicy: PriceMarginPolicy };
+type Options = { plans: Plan[]; morePlans: boolean; channels: PriceChannel[]; agents: { id: string; name: string; tier?: string }[]; tiers?: PreviewTier[]; marginPolicy: PriceMarginPolicy };
 export type BoostScenario = { id: string; ratePlanId: string; plan: string; product: string; from: string; to?: string; weekdays: string[] };
 export type SavedBoostEstimate = { total: string; currency: string; expectedBookings: number; date: string; channel: string };
 type BoostEstimate =
@@ -22,6 +23,7 @@ type Quote = {
   tax: { amount: string; mode?: string }; promotionFundingBreakdown?: Record<string, string>; reasonCodes: string[];
   appliedRules: QuotedRule[]; calculationOutputs: Record<string, unknown>; commercialEligibility: string;
   commissionBoostEstimate?: BoostEstimate;
+  previewAgentTier?: string;
   marginGuardrail?: PriceMarginPolicy & { status: 'PASS' | 'FAIL' | 'UNVERIFIED' | 'NOT_APPLICABLE';
     netAmount: number | null; netPercent: number | null; feeAmount: number | null };
 };
@@ -58,7 +60,9 @@ function QuotePricingDetails({ quote, rules, linkToRules }: { quote: Quote; rule
         const scope = saved ? pricingRuleScope(saved) : ruleScopeLabels[rule.scope as keyof typeof ruleScopeLabels];
         const campaign = rule.ruleId.startsWith('vendor-promotion:') && typeof rule.config?.vendorPromotionName === 'string'
           ? rule.config.vendorPromotionName : undefined;
-        const label = saved?.name || campaign ||
+        const tierDefault = rule.ruleId === 'preview-agent-tier-default' && quote.previewAgentTier
+          ? quote.previewAgentTier + ' tier default' : undefined;
+        const label = saved?.name || campaign || tierDefault ||
           ruleKindLabels[rule.kind as keyof typeof ruleKindLabels] || 'Pricing rule';
         const config = rule.kind === 'TAX' && quote.tax.mode ? { ...rule.config, mode: quote.tax.mode } : rule.config ?? {};
         return <li key={rule.ruleId}>
@@ -88,6 +92,8 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
   const [manualId, setManualId] = useState('');
   const [channel, setChannel] = useState('VOYA_WEB');
   const [agent, setAgent] = useState('');
+  const [agentBasis, setAgentBasis] = useState<'tier' | 'agency'>('tier');
+  const [agentTier, setAgentTier] = useState('');
   const [date, setDate] = useState(() => boost ? firstBoostDate(boost) : localDateTime(new Date()));
   const [units, setUnits] = useState('1');
   const [adults, setAdults] = useState('1');
@@ -98,6 +104,8 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
   const [optionsError, setOptionsError] = useState('');
   const [response, setResponse] = useState<{ key: string; quote?: Quote; error?: string }>();
   const isAgent = channel === 'VOYA_AGENT';
+  const tiers = options?.tiers ?? [];
+  const tierPreview = isAgent && agentBasis === 'tier' ? tiers.find(item => item.name === agentTier) ?? tiers[0] : undefined;
   const planId = boost?.ratePlanId || manualId.trim() || plan?.id;
   useEffect(() => {
     let active = true;
@@ -116,8 +124,9 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
   const bookings = Number(expectedBookings);
   const bookingCountValid = !expectedBookings || (Number.isInteger(bookings) && bookings >= 1 && bookings <= 1_000_000);
   const valid = planId && Number.isFinite(service.getTime()) && Number.isInteger(Number(units)) && Number(units) > 0 &&
-    travellers.every(t => Number.isInteger(t.quantity) && t.quantity >= 0) && travellers.some(t => t.quantity > 0) && (!isAgent || agent) && bookingCountValid;
-  const request = valid ? JSON.stringify({ ratePlanId: planId, channel, agentTenantId: isAgent ? agent : undefined,
+    travellers.every(t => Number.isInteger(t.quantity) && t.quantity >= 0) && travellers.some(t => t.quantity > 0) && (!isAgent || tierPreview || agent) && bookingCountValid;
+  const request = valid ? JSON.stringify({ ratePlanId: planId, channel, agentTenantId: isAgent && !tierPreview ? agent : undefined,
+    previewAgentTier: tierPreview?.name,
     serviceDate: service.toISOString(), units: Number(units), travellers: travellers.filter(t => t.quantity > 0), slotCode: slot.trim() || undefined,
     commissionBoostVersionId: boost?.id, expectedBookings: boost && expectedBookings ? bookings : undefined }) : '';
   const requestKey = revision + ':' + request;
@@ -165,8 +174,20 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
       <Field label="Channel"><select aria-label="Channel" value={channel} onChange={e => setChannel(e.target.value)}>
         {channels.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}
       </select></Field>
-      {isAgent && <Field label="Agent and tier"><select aria-label="Agent and tier" value={agent} onChange={e => setAgent(e.target.value)}><option value="">Select an agency</option>
-        {options?.agents.map(a => <option key={a.id} value={a.id}>{a.name}{a.tier ? ' · ' + a.tier : ''}</option>)}</select></Field>}
+      {isAgent && tiers.length > 0 && <Field label="Agent pricing basis"><select aria-label="Agent pricing basis" value={agentBasis}
+        onChange={event => setAgentBasis(event.target.value === 'agency' ? 'agency' : 'tier')}>
+        <option value="tier">Agent tier</option><option value="agency">Agency terms</option>
+      </select></Field>}
+      {isAgent && (tierPreview ? <Field label="Agent tier">
+        <select aria-label="Agent tier" value={tierPreview.name} onChange={event => setAgentTier(event.target.value)}>
+          {tiers.map(item => <option key={item.name} value={item.name}>{item.name} ({item.commissionPercent}% default)</option>)}
+        </select>
+      </Field> : <Field label="Agent and tier">
+        <select aria-label="Agent and tier" value={agent} onChange={event => setAgent(event.target.value)}>
+          <option value="">Select an agency</option>
+          {options?.agents.map(item => <option key={item.id} value={item.id}>{item.name}{item.tier ? ' · ' + item.tier : ''}</option>)}
+        </select>
+      </Field>)}
       </div>
       {boost && <Field label="Expected bookings"><input type="number" min="1" max="1000000" step="1" value={expectedBookings} onChange={e => setExpectedBookings(e.target.value)} /></Field>}
       <details open={boost ? true : undefined}><summary>Service date and travellers</summary><div className="form-grid two">
@@ -180,6 +201,7 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
       </div></details>
     </div><div className="price-quote" aria-live="polite">
       {result?.error ? <ErrorBox error={result.error} /> : quote ? <>
+        {quote.previewAgentTier && <p className="muted">{quote.previewAgentTier} tier estimate. Select an agency to check its terms and eligibility.</p>}
         {boost && <>
           <p>Extra Voya revenue after agent commission and Voya-funded promotions, compared with the agreement rate.</p>
           {estimate?.status === 'READY' ? <>
@@ -216,11 +238,11 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
         </dl>}
         {margin && <p className="price-margin-result" data-status={margin.status}>
           {margin.status === 'PASS' ? `Meets the ${margin.minimumPercent}% net margin floor`
-            : margin.status === 'FAIL' ? `Below the ${margin.minimumPercent}% net margin floor · Booking blocked`
+            : margin.status === 'FAIL' ? `Below the ${margin.minimumPercent}% net margin floor${quote.previewAgentTier ? '' : ' · Booking blocked'}`
             : margin.status === 'NOT_APPLICABLE' ? 'Vendor storefront checkout uses the vendor’s payment account'
             : `${margin.minimumPercent}% net margin floor · Quote unavailable for evaluation`}
         </p>}
-        {!quote.ready && <p>Quote unavailable for booking. {quote.reasonCodes.map(code => code.toLowerCase().replaceAll('_', ' ')).join(', ')}.</p>}
+        {!quote.ready && <p>{quote.previewAgentTier ? 'Tier estimate unavailable.' : 'Quote unavailable for booking.'} {quote.reasonCodes.map(code => code.toLowerCase().replaceAll('_', ' ')).join(', ')}.</p>}
         <QuotePricingDetails quote={quote} rules={rules} linkToRules={!boost} />
       </> : <p>{request ? 'Calculating quote…' : !bookingCountValid ? 'Enter a whole number from 1 to 1,000,000 expected bookings.' : isAgent && !agent ? 'Select an agency to apply its commercial terms.' : !planId ? 'Select a rate plan to preview its price.' : 'Enter a valid service date, units and travellers.'}</p>}
     </div></div>
