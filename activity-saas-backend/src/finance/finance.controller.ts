@@ -19,10 +19,14 @@ export class FinanceController {
   @Post('admin/settlements') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.manage') createBatch(@CurrentUser() u: AuthUser, @Body() d: SettlementBatchDto) { return this.finance.createBatch(u, d); }
   @Post('admin/settlements/:id/re-evaluate-payout-readiness') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.manage') reEvaluate(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.finance.reEvaluatePayoutReadiness(u, id); }
   @Get('admin/finance/vendors') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.view') vendors() { return this.finance.vendorDirectory(); }
-  @Get('admin/settlements') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.view') batches(@Query('vendorTenantId') v?: string) { return this.finance.listBatches(v); }
+  @Get('admin/settlements') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.view')
+  batches(@Query('vendorTenantId') vendorId?: string, @Query('batchId') batchId?: string) {
+    return this.finance.listBatches(vendorId, batchId);
+  }
   @Get('admin/settlements/:id') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.view') batch(@Param('id') id: string) { return this.finance.batch(id); }
   @Get('admin/finance/issued-invoices') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.view') issuedInvoices(@Query('month') month: string) { return this.finance.issuedInvoices(month); }
-  @Get('admin/commission-invoices') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.view') commissionInvoices() { return this.finance.commissionInvoices(); }
+  @Get('admin/commission-invoices') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.view')
+  commissionInvoices(@Query('invoiceId') invoiceId?: string) { return this.finance.commissionInvoices(invoiceId); }
   @Post('admin/commission-invoices') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.manage') createCommissionInvoice(@CurrentUser() u: AuthUser, @Body() d: CreateCommissionInvoiceDto) { return this.finance.createCommissionInvoice(u, d.settlementBatchId); }
   @Post('admin/commission-invoices/:id/issue') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.manage') issueCommissionInvoice(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.finance.issueCommissionInvoice(u, id); }
   @Get('admin/financial-events') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('financial.event.view') events(@Query('vendorTenantId') v?: string) { return this.finance.events(v); }

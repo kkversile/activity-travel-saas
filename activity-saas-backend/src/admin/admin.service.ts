@@ -1695,7 +1695,10 @@ export class AdminService {
       ...(['SUPPLY', 'QC', 'REVENUE'].includes(staff.staffRole || '') ? [PublicEntity.MASTER_PRODUCT, PublicEntity.MASTER_OPTION, PublicEntity.SELECTION_RULE_SET] : []),
       ...(hasPermission(staff, 'commercial.internal.view') ? [PublicEntity.COMMERCIAL_RULE] : []),
       ...(hasPermission(staff, 'distribution.view') ? [PublicEntity.DISTRIBUTION_CHANNEL] : []),
-      ...(hasPermission(staff, 'payout.view') ? [PublicEntity.REFUND, PublicEntity.WALLET_LEDGER, PublicEntity.PAYOUT, PublicEntity.SETTLEMENT_BATCH, PublicEntity.COMMISSION_INVOICE] : []),
+      ...(hasPermission(staff, 'refund.view') ? [PublicEntity.REFUND] : []),
+      ...(hasPermission(staff, 'agent.governance.view') ? [PublicEntity.WALLET_LEDGER] : []),
+      ...(hasPermission(staff, 'payout.view') ? [PublicEntity.PAYOUT] : []),
+      ...(hasPermission(staff, 'settlement.view') ? [PublicEntity.SETTLEMENT_BATCH, PublicEntity.COMMISSION_INVOICE] : []),
       ...(hasPermission(staff, 'audit.view') ? [PublicEntity.AUDIT_EVENT] : []),
       ...(['REVENUE', 'AGENT_MANAGER'].includes(staff.staffRole || '') ? [PublicEntity.PLATFORM_COUPON] : []),
     ] : undefined;
@@ -1707,6 +1710,8 @@ export class AdminService {
       const { entityType, entityId, publicCode } = identifier;
       let title = publicCode; let detail = entityType; let page: string | null = null;
       let productId: string | undefined;
+      let bookingId: string | undefined;
+      let walletAgency: string | undefined;
       switch (entityType) {
         case PublicEntity.VENDOR: {
           const row = await this.prisma.tenant.findUnique({ where: { id: entityId }, select: { name: true, vendorProfile: { select: { legalBusinessName: true, operatingCity: true } } } });
@@ -1749,12 +1754,12 @@ export class AdminService {
           if (!row) return null; title = row.product?.currentRevision?.productName || 'Booking'; detail = [publicCode, row.channel, row.status, new Date(row.serviceDate).toLocaleDateString('en-CA')].filter(Boolean).join(' · '); page = 'bookings'; break;
         }
         case PublicEntity.REFUND: {
-          const row: any = await this.prisma.refund.findUnique({ where: { id: entityId }, select: { status: true, amount: true, currency: true } });
-          if (!row) return null; title = `Refund · ${Number(row.amount).toLocaleString()} ${row.currency}`; detail = `${publicCode} · ${row.status}`; page = 'settlements'; break;
+          const row = await this.prisma.refund.findUnique({ where: { id: entityId }, select: { status: true, amount: true, currency: true, bookingId: true } });
+          if (!row) return null; title = `Refund · ${Number(row.amount).toLocaleString()} ${row.currency}`; detail = `${publicCode} · ${row.status}`; page = 'refunds'; bookingId = row.bookingId; break;
         }
         case PublicEntity.WALLET_LEDGER: {
-          const row: any = await this.prisma.agentWalletLedger.findUnique({ where: { id: entityId }, select: { entryType: true, amount: true, agentTenant: { select: { name: true } } } });
-          if (!row) return null; title = `${row.agentTenant.name} · ${row.entryType.replaceAll('_', ' ')}`; detail = `${publicCode} · ${Number(row.amount).toLocaleString()}`; page = 'settlements'; break;
+          const row = await this.prisma.agentWalletLedger.findUnique({ where: { id: entityId }, select: { entryType: true, amount: true, agentTenantId: true, agentTenant: { select: { name: true } } } });
+          if (!row) return null; title = `${row.agentTenant.name} · ${row.entryType.replaceAll('_', ' ')}`; detail = `${publicCode} · ${Number(row.amount).toLocaleString()}`; page = 'settlements'; walletAgency = row.agentTenantId; break;
         }
         case PublicEntity.PAYOUT: {
           const row: any = await this.prisma.payout.findUnique({ where: { id: entityId }, select: { status: true, amount: true, currency: true } });
@@ -1798,7 +1803,8 @@ export class AdminService {
         }
         default: return null;
       }
-      return { id: entityId, entityType, publicCode, title, detail, page, ...(productId && { productId }) };
+      return { id: entityId, entityType, publicCode, title, detail, page,
+        ...(productId && { productId }), ...(bookingId && { bookingId }), ...(walletAgency && { walletAgency }) };
     }));
     const [vendorShortCodes, voucherVersions] = await Promise.all([
       canReadVendor ? this.prisma.vendorProfile.findMany({

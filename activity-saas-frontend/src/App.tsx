@@ -429,6 +429,10 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     if (options?.productId) params.set('productId', options.productId);
     if (options?.agentId) params.set('agentId', options.agentId);
     if (options?.payoutId) params.set('payoutId', options.payoutId);
+    if (options?.batchId) params.set('batchId', options.batchId);
+    if (options?.invoiceId) params.set('invoiceId', options.invoiceId);
+    if (options?.walletEntry) params.set('walletEntry', options.walletEntry);
+    if (options?.walletAgency) params.set('walletAgency', options.walletAgency);
     if (options?.refundId) params.set('refundId', options.refundId);
     if (options?.cancellationId) params.set('cancellationId', options.cancellationId);
     if (options?.tab) params.set('tab', options.tab);

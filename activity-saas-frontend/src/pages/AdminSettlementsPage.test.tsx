@@ -21,6 +21,30 @@ function mockFinanceApi() {
 }
 
 describe('Finance configuration role controls', () => {
+  it('loads a selected invoice outside the recent list and follows another Finance record link', async () => {
+    window.history.replaceState({}, '', '/admin/settlements?tab=invoices&invoiceId=older-invoice');
+    const invoice = { id: 'older-invoice', invoiceNumber: 'INV/2627/000021', financialYear: '2627', settlementBatchId: 'older-batch',
+      batchCode: 'SET-0021', vendorLegalName: 'Coastal Adventures', status: 'ISSUED', currency: 'INR',
+      commissionSubtotal: '100', gstOnCommissionAmount: '18', totalAmount: '118' };
+    const responses: Record<string, unknown> = {
+      '/admin/commission-invoices': [{ ...invoice, id: 'recent-invoice', invoiceNumber: 'INV/2627/000222' }],
+      '/admin/commission-invoices?invoiceId=older-invoice': [invoice],
+      '/admin/settlements?batchId=older-batch': [{ id: 'older-batch', batchCode: 'SET-0021', publicCode: 'SET-0021',
+        vendorTenantId: 'vendor-1', currency: 'INR', netPayable: '900', status: 'RECONCILED', lines: [] }],
+    };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => (responses[path] ?? []) as never);
+    render(<AdminSettlements financeStaff />);
+    expect(await screen.findByText('INV/2627/000021')).toBeVisible();
+    expect(screen.getByText('SET-0021')).toBeVisible();
+    expect(screen.queryByText('INV/2627/000222')).not.toBeInTheDocument();
+    window.history.pushState({}, '', '/admin/settlements?batchId=older-batch');
+    fireEvent(window, new PopStateEvent('popstate'));
+    expect(await screen.findByText('Selected payout batch')).toBeVisible();
+    expect(await screen.findByText('SET-0021')).toBeVisible();
+    expect(screen.queryByText('INV/2627/000021')).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/settlements?batchId=older-batch');
+  });
+
   it('lets Finance prepare a due payout from Payout batch for an independent checker', async () => {
     const through = '2031-03-11T10:00:00Z';
     const payable = {

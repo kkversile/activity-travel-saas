@@ -1905,9 +1905,9 @@ export class FinanceService {
     });
   }
 
-  async listBatches(vendorTenantId?: string) {
+  async listBatches(vendorTenantId?: string, batchId?: string) {
     const rows = await this.prisma.settlementBatch.findMany({
-      where: vendorTenantId ? { vendorTenantId } : {},
+      where: { ...(vendorTenantId && { vendorTenantId }), ...(batchId && { id: batchId }) },
       include: {
         lines: {
           include: {
@@ -1974,15 +1974,17 @@ export class FinanceService {
     });
   }
 
-  async commissionInvoices() {
+  async commissionInvoices(invoiceId?: string) {
     const rows = await this.prisma.commissionInvoice.findMany({
-      include: { vendorTenant: { select: { name: true } }, settlementBatch: { select: testPaymentSettlementSelect } },
+      ...(invoiceId && { where: { id: invoiceId } }),
+      include: { vendorTenant: { select: { name: true } }, settlementBatch: { select: { batchCode: true, ...testPaymentSettlementSelect } } },
       orderBy: { createdAt: "desc" },
       take: 200,
     });
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.COMMISSION_INVOICE, rows.map((row) => row.id));
     return rows.map(({ settlementBatch, ...row }) => ({
-      ...row, testPayment: batchHasTestPayments(settlementBatch), publicCode: codes.get(row.id) || row.invoiceNumber,
+      ...row, batchCode: settlementBatch.batchCode, testPayment: batchHasTestPayments(settlementBatch),
+      publicCode: codes.get(row.id) || row.invoiceNumber,
     }));
   }
 
