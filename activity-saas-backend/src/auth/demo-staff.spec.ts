@@ -18,8 +18,12 @@ describe('Demo staff password login', () => {
   it.each([['ADMIN', 'demo-admin'], ['SUPER_ADMIN', 'demo-super']])(
     'checks the password and binds the %s session to the configured account and network', async (role, id) => {
       const credentials = { email: role === 'ADMIN' ? 'admin-preview@voya.demo' : 'superadmin-preview@voya.demo', password: 'fixture-password' };
-      const user = { id, role, active: true, email: credentials.email, passwordHash: await hash(credentials.password, 4) };
-      const db = { portalSession: { findFirst: jest.fn().mockResolvedValue({ verifiedAt: new Date() }) }, user: { findUnique: jest.fn().mockResolvedValue(user), update: jest.fn() } };
+      const user = { id, role, active: true, lastActiveAt: null, email: credentials.email, passwordHash: await hash(credentials.password, 4) };
+      const db = {
+        portalSession: { findFirst: jest.fn().mockResolvedValue({ verifiedAt: new Date() }) },
+        user: { findUnique: jest.fn().mockResolvedValue(user), update: jest.fn() },
+        $executeRaw: jest.fn().mockResolvedValue(1),
+      };
       const jwt = { signAsync: jest.fn().mockResolvedValue('test'), verifyAsync: jest.fn() };
       const staff = { start: jest.fn().mockResolvedValue({ staffChallenge: {} }) };
       const auth = new AuthService(db as any, jwt as any, staff as any);
@@ -66,6 +70,7 @@ describe('Demo staff password login', () => {
       process.env.PORT = '4417';
       delete process.env.VOYA_DEMO_PUBLIC_PREVIEW_LOGIN;
       await expect(guard.canActivate(remoteContext)).rejects.toMatchObject({ status: 401 });
+      expect(db.$executeRaw).toHaveBeenCalledTimes(2);
     },
   );
 });

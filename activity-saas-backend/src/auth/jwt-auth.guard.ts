@@ -1,4 +1,4 @@
-import { SetMetadata, CanActivate, ExecutionContext, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { SetMetadata, CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { ImpersonationSessionStatus, OrganizationRole, UserRole } from '@prisma/client';
 import { demoStaffAllowed, StaffRequest } from './demo-staff';
 import { isPlatformStaff } from './staff-totp';
@@ -8,10 +8,27 @@ import { PrismaService } from '../prisma/prisma.service';
 import { canStartPartnerSupport, PARTNER_SUPPORT_ROUTE } from './partner-support-access';
 
 export const RecentLogin = () => SetMetadata('voya.recentLogin', true);
+const staffActivityIntervalMs = 5 * 60_000;
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
+  private readonly logger = new Logger(JwtAuthGuard.name);
+
   constructor(private readonly jwt: JwtService, private readonly prisma: PrismaService) {}
+
+  private async recordStaffActivity(staff: { id: string; lastActiveAt: Date | null }) {
+    const now = new Date();
+    const cutoff = new Date(now.getTime() - staffActivityIntervalMs);
+    if (staff.lastActiveAt && staff.lastActiveAt > cutoff) return;
+    try {
+      await this.prisma.$executeRaw`UPDATE "User"
+        SET "lastActiveAt" = ${now}
+        WHERE id = ${staff.id} AND active AND role IN ('ADMIN', 'SUPER_ADMIN')
+          AND ("lastActiveAt" IS NULL OR "lastActiveAt" <= ${cutoff})`;
+    } catch {
+      this.logger.warn('Could not update staff activity.');
+    }
+  }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<StaffRequest & { method?: string; originalUrl?: string; user?: AuthUser }>();
@@ -37,7 +54,8 @@ export class JwtAuthGuard implements CanActivate {
     }
     const current = await this.prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { id: true, email: true, fullName: true, role: true, tenantId: true, organizationRole: true, staffRole: true, active: true, mustChangePassword: true },
+      select: { id: true, email: true, fullName: true, role: true, tenantId: true, organizationRole: true, staffRole: true,
+        active: true, mustChangePassword: true, lastActiveAt: true },
     });
     if (!current?.active || current.role !== payload.role || current.tenantId !== payload.tenantId) {
       throw challenge('Session is no longer valid');
@@ -46,6 +64,7 @@ export class JwtAuthGuard implements CanActivate {
     if (current.organizationRole === 'CHECK_IN' && !Reflect.getMetadata('voya.checkIn', context.getHandler())) {
       throw new ForbiddenException('This account is limited to today’s guest list and voucher check-in.');
     }
+    let activeStaff: { id: string; lastActiveAt: Date | null } | undefined;
     if (isPlatformStaff(current.role)) {
       const factor = payload.staffFactorVersion && await this.prisma.staffAuthenticator.findUnique({ where: { userId: current.id }, select: { enabledAt: true } });
       const validFactor = factor && factor.enabledAt.getTime() === payload.staffFactorVersion;
@@ -53,6 +72,7 @@ export class JwtAuthGuard implements CanActivate {
       if (payload.isImpersonating || (!validFactor && !validDemo)) {
         throw challenge('Sign in with your staff authenticator.');
       }
+      activeStaff = current;
     }
     let supportSession: Partial<AuthUser> = {};
     if (payload.isImpersonating) {
@@ -62,7 +82,7 @@ export class JwtAuthGuard implements CanActivate {
       const preview = payload.partnerSupportPreview === true;
       const original = await this.prisma.user.findFirst({
         where: { id: session.originalAdminId, role: preview ? UserRole.ADMIN : UserRole.SUPER_ADMIN, active: true },
-        select: { id: true, email: true, role: true, staffRole: true, authenticator: { select: { enabledAt: true } } },
+        select: { id: true, email: true, role: true, staffRole: true, lastActiveAt: true, authenticator: { select: { enabledAt: true } } },
       });
       const validFactor = original?.authenticator && original.authenticator.enabledAt.getTime() === payload.impersonatorStaffFactorVersion;
       const validDemo = original && payload.demoStaff === true && demoStaffAllowed(original, request);
@@ -77,6 +97,7 @@ export class JwtAuthGuard implements CanActivate {
       if (preview && Reflect.getMetadata(PARTNER_SUPPORT_ROUTE, context.getHandler()) !== true) {
         throw new ForbiddenException('This action is outside the partner support view');
       }
+      activeStaff = original;
       supportSession = {
         isImpersonating: true, partnerSupportPreview: preview, impersonationSessionId: session.id,
         impersonationExpiresAt: session.expiresAt.toISOString(),
@@ -91,6 +112,7 @@ export class JwtAuthGuard implements CanActivate {
       tenantId: current.tenantId, organizationRole: current.organizationRole, active: current.active,
       mustChangePassword: current.mustChangePassword, isImpersonating: false, ...supportSession,
     };
+    if (activeStaff) await this.recordStaffActivity(activeStaff);
     return true;
   }
 }
