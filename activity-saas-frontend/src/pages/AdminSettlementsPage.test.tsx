@@ -27,11 +27,19 @@ describe('Finance configuration role controls', () => {
     const invoice = { id: 'older-invoice', invoiceNumber: 'INV/2627/000021', financialYear: '2627', settlementBatchId: 'older-batch',
       batchCode: 'SET-0021', vendorLegalName: 'Coastal Adventures', status: 'ISSUED', currency: 'INR',
       commissionSubtotal: '100', gstOnCommissionAmount: '18', totalAmount: '118' };
+    const payout = { id: 'older-payout', status: 'READY_TO_RELEASE', amount: '900', publicCode: 'PO-0021' };
+    const batch = { id: 'older-batch', batchCode: 'SET-0021', publicCode: 'SET-0021',
+      vendorTenantId: 'vendor-1', currency: 'INR', netPayable: '900', status: 'READY_FOR_PAYOUT', lines: [], payout };
+    const recentPayout = { ...payout, id: 'recent-payout', publicCode: 'PO-0222' };
     const responses: Record<string, unknown> = {
       '/admin/commission-invoices': [{ ...invoice, id: 'recent-invoice', invoiceNumber: 'INV/2627/000222' }],
       '/admin/commission-invoices?invoiceId=older-invoice': [invoice],
-      '/admin/settlements?batchId=older-batch': [{ id: 'older-batch', batchCode: 'SET-0021', publicCode: 'SET-0021',
-        vendorTenantId: 'vendor-1', currency: 'INR', netPayable: '900', status: 'RECONCILED', lines: [] }],
+      '/admin/settlements': [{ ...batch, id: 'recent-batch', payout: recentPayout }],
+      '/admin/settlements?batchId=older-batch': [batch],
+      '/admin/payouts': [
+        { ...payout, releaseApproval: { status: 'PENDING', requestedBy: { fullName: 'Selected Maker' } } },
+        { ...recentPayout, releaseApproval: { status: 'APPROVED', requestedBy: { fullName: 'Other Maker' } } },
+      ],
     };
     const request = vi.spyOn(api, 'request').mockImplementation(async path => (responses[path] ?? []) as never);
     render(<AdminSettlements financeStaff />);
@@ -43,6 +51,14 @@ describe('Finance configuration role controls', () => {
     expect(await screen.findByText('Selected payout batch')).toBeVisible();
     expect(await screen.findByText('SET-0021')).toBeVisible();
     expect(screen.queryByText('INV/2627/000021')).not.toBeInTheDocument();
+    const workflow = within(screen.getByRole('list', { name: 'Payout workflow' }));
+    expect(workflow.getByText('Prepared by Selected Maker')).toBeVisible();
+    expect(workflow.getByText('0 approved · 1 awaiting approval')).toBeVisible();
+    expect(workflow.queryByText('Prepared by Other Maker')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Payout week' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Prepare weekly payouts' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Show all batches' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Review payout PO-0021' })).toBeVisible();
     expect(request).toHaveBeenCalledWith('/admin/settlements?batchId=older-batch');
   });
 
