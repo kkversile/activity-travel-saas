@@ -1,0 +1,50 @@
+name: Verify fresh database migrations
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/verify-fresh-migrations.yml'
+      - 'activity-saas-backend/prisma/**'
+      - 'activity-saas-backend/scripts/*fresh-database*.cjs'
+      - 'activity-saas-backend/package*.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: activity-saas-backend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run prisma:generate
+      - run: npm run test:operations
+      - name: Start a disposable PostgreSQL 16 database on loopback
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --detach --rm --name voya-replay --publish 127.0.0.1:55439:5432 \
+            --env POSTGRES_PASSWORD --env POSTGRES_USER=voya_local --env POSTGRES_DB=voya_readiness_replay \
+            --health-cmd="pg_isready -h 127.0.0.1 -U voya_local -d voya_readiness_replay" \
+            --health-interval=2s --health-timeout=5s --health-retries=15 postgres:16
+          timeout 60 bash -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" voya-replay)" = healthy ]; do sleep 2; done'
+          echo "DATABASE_URL=postgresql://voya_local:${POSTGRES_PASSWORD}@127.0.0.1:55439/voya_readiness_replay?schema=public" >> "$GITHUB_ENV"
+      - name: Deploy the original SQL on empty PostgreSQL and verify repeat deployment
+        run: |
+          npm run db:migrate:fresh -- --expect-database=voya_readiness_replay
+          npm run db:migrate:fresh -- --expect-database=voya_readiness_replay --apply
+          node scripts/verify-fresh-database.cjs
+          npx --no-install prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code
+      - name: Stop the test database
+        if: always()
+        run: docker stop voya-replay || true
