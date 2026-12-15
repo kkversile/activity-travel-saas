@@ -162,6 +162,40 @@ it('hides marked rows by default and lets staff inspect and clear a flag', async
   expect(request).toHaveBeenCalledWith('/admin/products/qa/test-data', { method: 'PATCH', body: '{"isTestData":false}' });
 });
 
+it('keeps the activity city and category selected when changing test data visibility', async () => {
+  const item = { id: 'retreat', name: 'Hill yoga retreat', productCode: 'ACT-101', productStatus: 'LIVE',
+    city: 'Munnar', vendorCity: 'Kochi', category: 'WELLNESS', vendor: { id: 'v', name: 'Harbour Trails' } };
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    const params = new URLSearchParams(path.split('?')[1]);
+    const hideTestData = params.get('hideTestData') === 'true';
+    if (path.startsWith('/admin/products/filter-options')) return hideTestData
+      ? { cities: ['Munnar'], categories: ['WELLNESS'] }
+      : { cities: ['Delhi', 'Munnar'], categories: ['QA_CHECK', 'WELLNESS'] };
+    const items = params.get('city') === 'Delhi' ? [] : [item];
+    return { items, pagination: { page: 1, total: items.length, totalPages: 1 } };
+  });
+  render(<AdminProducts />);
+  const city = screen.getByRole('combobox', { name: 'City' });
+  const category = screen.getByRole('combobox', { name: 'Category' });
+  const hide = screen.getByRole('checkbox', { name: 'Hide test data' });
+  await within(city).findByRole('option', { name: 'Munnar' });
+  fireEvent.change(city, { target: { value: 'Munnar' } });
+  fireEvent.change(category, { target: { value: 'WELLNESS' } });
+  fireEvent.click(hide);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledWith(
+    '/admin/products?page=1&limit=25&hideTestData=false&tab=ALL&city=Munnar&category=WELLNESS',
+  ));
+  expect(within(await screen.findByRole('row', { name: /Hill yoga retreat/ })).getByText('Munnar')).toBeVisible();
+
+  await within(city).findByRole('option', { name: 'Delhi' });
+  fireEvent.change(city, { target: { value: 'Delhi' } });
+  fireEvent.change(category, { target: { value: 'QA_CHECK' } });
+  fireEvent.click(hide);
+  expect(await screen.findByText('No products match these filters.')).toBeVisible();
+  expect(city).toHaveValue('Delhi');
+  expect(category).toHaveValue('QA_CHECK');
+});
+
 it('keeps each currency paired with its margin, including losses and rates without margin access', async () => {
   const baseQuote = { ratePlanName: 'Standard', channel: { code: 'VOYA_WEB', name: 'Website & App' },
     serviceDate: '2026-12-21', openDated: false, travellers: [{ travellerType: 'ADULT', quantity: 2 }] };
