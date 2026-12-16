@@ -1,6 +1,7 @@
-import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Put, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
-import { ApiBody, ApiConsumes, ApiHeader, ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Put, Query, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { ApiBody, ApiConsumes, ApiHeader, ApiOkResponse, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuthUser } from '../common/auth.types';
@@ -13,7 +14,7 @@ import { AvailabilityChange, VendorAvailabilityService } from './vendor-availabi
 import { RatePlanCalendarService, SaveRatePlanCalendarDto, SaveSellingPeriodDto } from './rate-plan-calendar.service';
 import { CatalogueService } from './catalogue.service';
 import { PRODUCT_PHOTO_UPLOAD_MAX_BYTES } from '../common/product-photo';
-import { ActivityPricesAvailabilityDto, ArchiveVariantDto, BookingQuestionDto, CreateProductDto, CreateProductDraftDto, CreateProductRevisionDto, ImportProductBatchDto, ImportProductJsonDto, ProductListingQueryDto, ProductMediaDto, ProductMediaUploadDto, ProductQcPublishDto, ProductQueryDto, RejectProductRevisionDto, UpdateBookingQuestionDto, UpdateProductCurrencyDto, UpdateProductMediaRankDto, UpdateProductRevisionDto, UpdateVariantDto, VariantDto, VendorBulkRateUpdateDto } from './catalogue.dto';
+import { ActivityPricesAvailabilityDto, ArchiveVariantDto, BookingQuestionDto, CloneProductDto, ConfirmCloneReviewDto, CreateProductDto, CreateProductDraftDto, CreateProductRevisionDto, ImportProductBatchDto, ImportProductJsonDto, ProductListingQueryDto, ProductMediaDto, ProductMediaUploadDto, ProductQcPublishDto, ProductQueryDto, RejectProductRevisionDto, UpdateBookingQuestionDto, UpdateProductCurrencyDto, UpdateProductMediaRankDto, UpdateProductRevisionDto, UpdateVariantDto, VariantDto, VendorBulkRateUpdateDto } from './catalogue.dto';
 import { swaggerExamples } from '../common/swagger-examples';
 
 @Controller()
@@ -55,6 +56,50 @@ export class CatalogueController {
   @Post('products/:id/reactivate') @Permissions('product.edit') reactivate(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.reactivate(user, id); }
   @Post('products') @ApiBody({ description: 'Creates a product and its first draft revision.', schema: { type: 'object', example: swaggerExamples.catalogue.createProduct } }) @Permissions('product.edit') create(@CurrentUser() user: AuthUser, @Body() dto: CreateProductDto, @Query('outletId') outletId?: string) { return this.service.create(user, dto, outletId); }
   @Post('products/drafts') @Permissions('product.edit') createDraft(@CurrentUser() user: AuthUser, @Body() dto: CreateProductDraftDto, @Query('outletId') outletId?: string) { return this.service.createDraft(user, dto, undefined, outletId); }
+  @Post('products/:productId/clone')
+  @Roles(UserRole.VENDOR)
+  @Permissions('product.edit')
+  @ApiHeader({ name: 'Idempotency-Key', required: true, description: 'Keep the same key when retrying the same clone.' })
+  @ApiBody({ type: CloneProductDto })
+  @ApiResponse({ status: 201, description: 'New draft created.' })
+  @ApiResponse({ status: 200, description: 'Existing draft returned for a matching replay.' })
+  @ApiResponse({ status: 202, description: 'Draft created with availability setup pending.' })
+  @ApiResponse({ status: 409, description: 'Source changed, is ineligible, or the idempotency key was used with different input.' })
+  async cloneProduct(
+    @CurrentUser() user: AuthUser,
+    @Param('productId') productId: string,
+    @Headers('idempotency-key') key: string | undefined,
+    @Body() dto: CloneProductDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.service.cloneProduct(user, productId, dto, key);
+    response.status(result.draft.availabilityStatus === 'PENDING' ? 202 : result.replayed ? 200 : 201);
+    return result.draft;
+  }
+
+  @Get('products/:productId/clone/source')
+  @Roles(UserRole.VENDOR)
+  @Permissions('product.edit')
+  cloneSource(@CurrentUser() user: AuthUser, @Param('productId') id: string) {
+    return this.service.cloneSource(user, id);
+  }
+
+  @Patch('products/:productId/clone/review')
+  @Roles(UserRole.VENDOR)
+  @Permissions('product.edit')
+  confirmCloneReview(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: ConfirmCloneReviewDto) {
+    return this.service.confirmCloneReview(user, id, dto);
+  }
+
+  @Post('products/:productId/clone/retry')
+  @Roles(UserRole.VENDOR)
+  @Permissions('product.edit')
+  async retryProductClone(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Res({ passthrough: true }) response: Response) {
+    const result = await this.service.retryProductClone(user, id);
+    response.status(result.availabilityStatus === 'PENDING' ? 202 : 200);
+    return result;
+  }
+
   @Post('products/import/json')
   @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Optional stable key for safe retries. Reusing it with a different payload returns a conflict.' })
   @ApiBody({

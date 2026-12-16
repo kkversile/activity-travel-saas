@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { VendorOutletStatus } from '@prisma/client';
+import { Prisma, VendorOutletStatus } from '@prisma/client';
 import { AuthUser } from '../common/auth.types';
 import { requireTenant } from '../common/tenant';
 import { PrismaService } from '../prisma/prisma.service';
@@ -28,7 +28,7 @@ export class VendorOutletAccessService {
     return { access: 'ASSIGNED' as const, outlets: grants.map((grant) => grant.outlet) };
   }
 
-  async resolve(user: AuthUser, outletId?: string | null, options: { aggregateRead?: boolean; mutation?: boolean; existingObligation?: boolean } = {}): Promise<OutletScope> {
+  async resolve(user: AuthUser, outletId?: string | null, options: { aggregateRead?: boolean; mutation?: boolean; existingObligation?: boolean } = {}, client: Pick<Prisma.TransactionClient, 'vendorOutlet' | 'userOutletAccess'> = this.prisma): Promise<OutletScope> {
     const tenantId = requireTenant(user);
     if (user.role !== 'VENDOR') throw new ForbiddenException('A vendor account is required');
     const selected = this.context?.outletSelection;
@@ -36,7 +36,7 @@ export class VendorOutletAccessService {
     if (selected && outletId && selected !== outletId) throw new NotFoundException('Record not found in the selected outlet.');
     if (this.isOwner(user)) {
       if (!outletId && options.aggregateRead && !options.mutation) return { tenantId, outletIds: null, aggregate: true };
-      const outlets = await this.prisma.vendorOutlet.findMany({ where: { tenantId, ...(options.mutation && !options.existingObligation ? { status: VendorOutletStatus.ACTIVE } : {}) }, select: { id: true } });
+      const outlets = await client.vendorOutlet.findMany({ where: { tenantId, ...(options.mutation && !options.existingObligation ? { status: VendorOutletStatus.ACTIVE } : {}) }, select: { id: true } });
       if (!outletId) {
         if (outlets.length === 1) return { tenantId, outletIds: [outlets[0].id], aggregate: false };
         throw new BadRequestException('Select an outlet for this request.');
@@ -46,7 +46,7 @@ export class VendorOutletAccessService {
       return { tenantId, outletIds: [outletId], aggregate: false };
     }
 
-    const grants = await this.prisma.userOutletAccess.findMany({ where: { tenantId, userId: user.sub, active: true, ...(options.mutation && !options.existingObligation ? { outlet: { status: VendorOutletStatus.ACTIVE } } : {}) }, select: { outletId: true } });
+    const grants = await client.userOutletAccess.findMany({ where: { tenantId, userId: user.sub, active: true, ...(options.mutation && !options.existingObligation ? { outlet: { status: VendorOutletStatus.ACTIVE } } : {}) }, select: { outletId: true } });
     const allowed = grants.map((grant) => grant.outletId);
     if (!allowed.length) throw new ForbiddenException('No active outlet access is assigned to this account.');
     if (outletId) {

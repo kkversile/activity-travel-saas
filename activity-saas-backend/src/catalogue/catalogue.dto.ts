@@ -1,10 +1,53 @@
 import { BookingMode, BookingQuestionType, CapacityUnit, ChargeType, EvidenceMatchMode, FulfilmentEvidenceKind, FulfilmentMode, MeetingModel, MediaKind, OperatingModel, PricingUnit, ProductRevisionStatus, ProductType, SupplierCommercialModel, TravellerType } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import { canonicalDuration, DURATION_UNITS, MONEY_AMOUNT_PATTERN, MONEY_AMOUNT_GUIDANCE } from '../common/product-import-contract';
-import { OmitType, PartialType } from '@nestjs/swagger';
+import { ApiProperty, OmitType, PartialType } from '@nestjs/swagger';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsDefined, IsEnum, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUrl, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { vendorSlotLengths } from '../common/vendor-editor-rules';
 import { productQcChecks } from './product-qc-checklist';
+
+import { cloneReviewSections, type CloneReviewSection } from './product-clone-review';
+
+const cloneText = /^(?=.*\S)[^\x00-\x1f\x7f]+$/;
+
+export class CloneProductDto {
+  @ApiProperty({ example: 'rev-munnar-7' })
+  @IsString() @Matches(cloneText) @MaxLength(128)
+  sourceRevisionId!: string;
+
+  @ApiProperty({ format: 'date-time', example: '2026-12-16T08:30:00.000Z' })
+  @IsDateString({ strict: true, strictSeparator: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/)
+  sourceUpdatedAt!: string;
+
+  @ApiProperty({ example: 'Adventure Zip Line - Thekkady', minLength: 10, maxLength: 80 })
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString() @Matches(/^[^\x00-\x1f\x7f]+$/) @MinLength(10) @MaxLength(80)
+  productName!: string;
+
+  @ApiProperty({ example: 'India' })
+  @IsString() @Matches(cloneText) @MaxLength(100)
+  countryName!: string;
+
+  @ApiProperty({ example: 'Kerala' })
+  @IsString() @Matches(cloneText) @MaxLength(100)
+  stateName!: string;
+
+  @ApiProperty({ example: 'Thekkady' })
+  @IsString() @Matches(cloneText) @MaxLength(100)
+  cityName!: string;
+}
+
+export class ConfirmCloneReviewDto {
+  @IsIn(cloneReviewSections)
+  section!: CloneReviewSection;
+
+  @IsString() @Matches(cloneText) @MaxLength(128)
+  revisionId!: string;
+
+  @IsDateString({ strict: true, strictSeparator: true })
+  revisionUpdatedAt!: string;
+}
 
 export class ProductFulfilmentPolicyDto {
   @IsOptional() @IsEnum(FulfilmentMode) mode?: FulfilmentMode;

@@ -66,6 +66,7 @@ export type ProductRevision = {
   itineraryStops?: RevisionItineraryStop[];
   id: string;
   versionNumber: number;
+  updatedAt?: string;
   status: 'DRAFT' | 'UNDER_REVIEW' | 'PUBLISHED' | 'REJECTED' | 'SUPERSEDED';
   rejectionReason?: string | null;
   productName: string;
@@ -115,7 +116,22 @@ export type ProductRevision = {
 };
 
 export type ProductVariant = { id: string; productId: string; variantCode: string; name: string; description?: string; status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'; version: number; durationMinutes?: number; minPax?: number | null; maxPax?: number | null; cutOffMinutes?: number | null; privateShared?: string; vehicleType?: string; pickupIncluded: boolean; pickupType?: string; pickupInput?: string; pickupTimings?: string; dropoffIncluded: boolean; dropoffTimings?: string; mealIncluded: boolean; mealType?: string; menu?: string[]; mealVariety?: string; pointsOfInterest?: string[]; inclusions: string[]; exclusions: string[]; suitableFor: string[]; sourcePayload?: Record<string, unknown> | null; ticketTypes?: Array<{ id: string; name: string; ageFrom?: number | null; ageTo?: number | null; needsAdult: boolean; countsCapacity: boolean; rank: number }>; unitRows?: Array<{ id: string; name: string; minPax: number; maxPax: number; paxIncluded: number; extraPerPerson?: number | string | null; unitsPerSlot: number; rank: number }>; ratePlans?: RatePlan[]; schedules?: Array<{ id: string; effectiveFrom: string; effectiveTo?: string | null; timezone?: string; operatingDays?: string[]; capacityUnit?: string; defaultCapacity?: number | null; sessions?: Array<{ serviceDate: string; status: string; localStartTime?: string | null; localEndTime?: string | null; inventoryState?: { totalCapacity: number; blockedCapacity: number; heldCapacity: number; confirmedCapacity: number } | null }> }> };
-export type Product = { id: string; tenantId: string; productCode: string; publicCode?: string | null; currency?: string; status: 'DRAFT' | 'LIVE' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId?: string | null; currentRevision?: ProductRevision | null; revisions?: ProductRevision[]; variants?: ProductVariant[]; _count?: { variants: number; bookings: number } };
+export type CloneAvailabilityStatus = 'PENDING' | 'NEEDS_REVIEW' | 'COMPLETE';
+export type CloneReviewSection = 'LOCATION' | 'ITINERARY' | 'MEDIA' | 'RATES' | 'AVAILABILITY' | 'FULFILMENT';
+export type CloneSource = {
+  revisionId: string; versionNumber: number; updatedAt: string; status: ProductRevision['status'];
+  productName: string; countryName: string; stateName: string; cityName: string; hasUnpublishedEdits: boolean;
+};
+export type CloneProductInput = Pick<CloneSource, 'productName' | 'countryName' | 'stateName' | 'cityName'> &
+  { sourceRevisionId: string; sourceUpdatedAt: string };
+export type CloneProductResult = {
+  id: string; revisionId: string; productCode: string; publicCode: string; status: 'DRAFT';
+  availabilityStatus: CloneAvailabilityStatus; reviewRequired: CloneReviewSection[]; warnings?: string[];
+};
+export type CloneSetup = Pick<CloneProductResult, 'availabilityStatus' | 'reviewRequired' | 'warnings'> & {
+  issues: { optionId: string; scheduleId?: string; code: string }[];
+};
+export type Product = { id: string; tenantId: string; productCode: string; publicCode?: string | null; currency?: string; status: 'DRAFT' | 'LIVE' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId?: string | null; currentRevision?: ProductRevision | null; revisions?: ProductRevision[]; variants?: ProductVariant[]; cloneSetup?: CloneSetup; _count?: { variants: number; bookings: number } };
 export type ProductDistribution = { channelCode: 'VOYA_AGENT' | string; ready: boolean; status: 'READY' | 'PENDING'; reasonCodes: string[]; details?: Record<string, unknown> };
 export const distributionReasonLabel: Record<string, string> = {
   CHANNEL_PRODUCT_NOT_MAPPED: 'Not connected to Agent Marketplace',
@@ -130,8 +146,8 @@ export function productFeedIssueLabel(code: string) {
   const words = code.replaceAll('_', ' ').toLowerCase();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
-export type ProductLifecycleAction = 'OPEN' | 'FIX' | 'EDIT' | 'SUBMIT' | 'DELETE' | 'WITHDRAW' | 'DEACTIVATE' | 'REACTIVATE' | 'ARCHIVE';
-export type ProductListingItem = { id: string; productCode: string; publicCode?: string | null; experienceName: string; type: string | null; subType: string | null; destination: string | null; optionCount: number; bookings30d: number; minDurationMinutes?: number | null; maxDurationMinutes?: number | null; startingPrice?: number | null; startingPriceCurrency?: string | null; startingPrices?: { amount: number; currency: string }[]; productStatus: Product['status']; displayStatus: 'PUBLISHED' | 'UNDER_REVIEW' | 'DRAFT' | 'NEEDS_CHANGES' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId: string | null; workingRevisionId: string | null; workingRevisionStatus: ProductRevision['status'] | null; updatedAt: string; bookability: { status: 'BOOKABLE' | 'NOT_BOOKABLE' | 'LOW_INVENTORY' | 'NOT_EVALUATED'; reasonCodes: string[] }; distribution?: ProductDistribution; quality: { score: number | null; status: 'SCORED' | 'NOT_SCORED' }; action: 'OPEN' | 'FIX'; actions?: ProductLifecycleAction[] };
+export type ProductLifecycleAction = 'OPEN' | 'FIX' | 'EDIT' | 'SUBMIT' | 'DELETE' | 'WITHDRAW' | 'DEACTIVATE' | 'REACTIVATE' | 'ARCHIVE' | 'CLONE';
+export type ProductListingItem = { id: string; productCode: string; publicCode?: string | null; experienceName: string; type: string | null; subType: string | null; destination: string | null; optionCount: number; bookings30d: number; minDurationMinutes?: number | null; maxDurationMinutes?: number | null; startingPrice?: number | null; startingPriceCurrency?: string | null; startingPrices?: { amount: number; currency: string }[]; productStatus: Product['status']; displayStatus: 'PUBLISHED' | 'UNDER_REVIEW' | 'DRAFT' | 'NEEDS_CHANGES' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId: string | null; workingRevisionId: string | null; workingRevisionStatus: ProductRevision['status'] | null; updatedAt: string; bookability: { status: 'BOOKABLE' | 'NOT_BOOKABLE' | 'LOW_INVENTORY' | 'NOT_EVALUATED'; reasonCodes: string[] }; distribution?: ProductDistribution; quality: { score: number | null; status: 'SCORED' | 'NOT_SCORED' }; action: 'OPEN' | 'FIX'; actions?: ProductLifecycleAction[]; cloneSource?: CloneSource };
 export type ProductListingResponse = { items: ProductListingItem[]; summary: { live: number; review: number; draft: number }; pagination: { page: number; limit: number; total: number; totalPages: number } };
 export type ProductReadinessSection = { ready: boolean; reasonCodes: string[]; details?: Record<string, unknown> };
 export type ProductReadiness = { productId: string; revisionId: string | null; ready: boolean; sections: { basicInfo: ProductReadinessSection; experience: ProductReadinessSection; policies: ProductReadinessSection; voucher: ProductReadinessSection; options: ProductReadinessSection; rates: ProductReadinessSection; availability: ProductReadinessSection; mediaFulfilment: ProductReadinessSection; distribution: ProductReadinessSection }; distributionReady: boolean; distributionReasonCodes: string[]; reasonCodes: string[]; evaluatedAt: string };

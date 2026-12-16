@@ -27,6 +27,7 @@ export class BrowserSession {
   }
 
   get preview() { return Boolean(sessionStorage.getItem(partner)); }
+  get publicSessionId() { return this.id; }
   get canResume() { return Boolean(this.id || this.token); }
 
   listen() {

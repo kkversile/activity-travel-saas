@@ -181,6 +181,11 @@ export class ProductReadinessService {
       ratesReasons.push('VISITOR_PRICES_MISSING');
     }
     const availabilityReasons: string[] = [];
+    const clone = await client.productCloneRequest?.findUnique({
+      where: { targetProductId: productId }, select: { availabilityStatus: true },
+    });
+    if (clone && clone.availabilityStatus !== 'COMPLETE')
+      availabilityReasons.push('CLONE_AVAILABILITY_' + clone.availabilityStatus);
     const activeSchedules = variants.flatMap((variant) => variant.schedules || []);
     if (!activeSchedules.length) availabilityReasons.push('SCHEDULE_MISSING');
     const commercialResults = await Promise.all(activePlans.map(plan => {

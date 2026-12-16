@@ -10,10 +10,13 @@ import { MaterializeSessionsDto } from './schedules.dto';
 export class SessionMaterializerService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async materialize(scheduleTemplateId: string, dto: MaterializeSessionsDto) {
+  async materialize(scheduleTemplateId: string, dto: MaterializeSessionsDto, before?: (tx: Prisma.TransactionClient) => Promise<void>) {
     const from = isoDate(dto.dateFrom); const to = isoDate(dto.dateTo); const days = Math.round((to.getTime() - from.getTime()) / 86400000) + 1;
     if (days < 1 || days > 367) throw new BadRequestException('Materialization range must be 1-367 days');
-    return this.prisma.$transaction(tx => this.materializeInTransaction(tx, scheduleTemplateId, dto),
+    return this.prisma.$transaction(async tx => {
+      await before?.(tx);
+      return this.materializeInTransaction(tx, scheduleTemplateId, dto);
+    },
       { maxWait: 10000, timeout: 180000 });
   }
 

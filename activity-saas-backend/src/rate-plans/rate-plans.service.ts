@@ -1,5 +1,6 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, VariantStatus } from '@prisma/client';
+import { assertCloneSetupIdle } from '../catalogue/product-clone-availability';
 import { AuthUser } from '../common/auth.types';
 import { requireTenant } from '../common/tenant';
 import { PrismaService } from '../prisma/prisma.service';
@@ -39,6 +40,7 @@ export class RatePlansService {
     let created;
     try {
       created = await this.prisma.$transaction(async (tx) => {
+      if (variant.productId) await assertCloneSetupIdle(tx, variant.productId);
       const created = await tx.ratePlan.create({
       data: {
         ...rest,
@@ -78,6 +80,7 @@ export class RatePlansService {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+      if (existing.variant?.productId) await assertCloneSetupIdle(tx, existing.variant.productId);
       if (travellerRules) {
         await tx.travellerRule.deleteMany({ where: { ratePlanId: id } });
       }

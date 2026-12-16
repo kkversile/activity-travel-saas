@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { money } from '../components/Ui';
 import Products, { formatRelativeTime } from './Products';
 
@@ -51,4 +51,122 @@ describe('Products table', () => {
   it('restores focus to the row trigger after closing the editor', async () => { vi.spyOn(api, 'request').mockResolvedValue(response as never); render(<Products />); const action = await screen.findByRole('button', { name: 'Edit' }); fireEvent.click(action); fireEvent.click(screen.getByRole('button', { name: 'Close editor' })); await waitFor(() => expect(action).toHaveFocus()); });
   it('opens the review step from a list Submit action', async () => { const submitResponse = { ...response, items: [{ ...response.items[0], action: 'SUBMIT' }] }; vi.spyOn(api, 'request').mockResolvedValue(submitResponse as never); render(<Products />); const submit = await screen.findByRole('button', { name: 'Submit' }); fireEvent.click(submit); expect(screen.getByTestId('builder-step')).toHaveTextContent('6'); });
   it('keeps the empty state inside the shell with one create CTA', async () => { vi.spyOn(api, 'request').mockResolvedValue({ ...response, items: [], pagination: { ...response.pagination, total: 0 } } as never); render(<Products />); await waitFor(() => expect(screen.getByText('No products yet')).toBeInTheDocument()); expect(screen.getAllByRole('button', { name: '+ Add product' })).toHaveLength(1); });
+});
+
+
+describe('Clone Activity from Products', () => {
+  const initialSource = {
+    revisionId: 'published-tea', versionNumber: 3, updatedAt: '2026-12-16T10:00:00.000Z', status: 'PUBLISHED',
+    productName: 'Tea Walk', countryName: 'India', stateName: 'Kerala', cityName: 'Munnar', hasUnpublishedEdits: true,
+  };
+  const listing = { ...response, items: [{ ...response.items[0], actions: ['OPEN', 'CLONE'], cloneSource: initialSource }] };
+  const destinations = { destinations: [{ country: 'India', state: 'Kerala', city: 'Munnar' }, { country: 'India', state: 'Kerala', city: 'Thekkady' }] };
+  const result = { id: 'new-draft', revisionId: 'new-revision', status: 'DRAFT', availabilityStatus: 'PENDING', reviewRequired: ['LOCATION'] };
+
+  afterEach(() => sessionStorage.clear());
+
+  it('uses the confirmed published version and new destination, ignores a repeated submit, and opens the returned draft', async () => {
+    const onOpen = vi.fn();
+    let finish!: (value: typeof result) => void;
+    const wait = new Promise<typeof result>(resolve => { finish = resolve; });
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/product-entry/reference') return destinations as never;
+      if (path.endsWith('/clone')) return wait as never;
+      return listing as never;
+    });
+    render(<Products onEditRoute={onOpen} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Clone Activity' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Clone Activity' }));
+    expect(dialog.getByText(/Published version 3/)).toBeInTheDocument();
+    expect(dialog.getByText(/Unpublished edits stay with the original/)).toBeInTheDocument();
+    const title = dialog.getByLabelText('New activity name *');
+    expect(title).toHaveValue('Copy of Tea Walk');
+    expect(title).toHaveFocus();
+    fireEvent.change(title, { target: { value: 'Thekkady Tea Walk' } });
+    const city = dialog.getByRole('combobox', { name: 'Destination city *' });
+    await waitFor(() => expect(city).toHaveValue('Munnar'));
+    fireEvent.focus(city);
+    fireEvent.click(dialog.getByRole('button', { name: 'Thekkady' }));
+    const submit = dialog.getByRole('button', { name: 'Create draft' });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    const posts = request.mock.calls.filter(([path]) => path.endsWith('/clone'));
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({
+      productName: 'Thekkady Tea Walk', countryName: 'India', stateName: 'Kerala', cityName: 'Thekkady',
+      sourceRevisionId: initialSource.revisionId, sourceUpdatedAt: initialSource.updatedAt,
+    });
+    expect(posts[0][1]?.headers).toEqual({ 'Idempotency-Key': expect.any(String) });
+    finish(result);
+    await waitFor(() => expect(onOpen).toHaveBeenCalledExactlyOnceWith('new-draft'));
+  });
+
+  it('reopens an ambiguous request after a reload using the same key and body', async () => {
+    let calls = 0;
+    const onOpen = vi.fn();
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/product-entry/reference') return destinations as never;
+      if (path.endsWith('/clone')) {
+        if (++calls === 1) throw new TypeError('Connection interrupted');
+        return result as never;
+      }
+      return listing as never;
+    });
+    const first = render(<Products />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Clone Activity' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Destination city *' })).toHaveValue('Munnar'));
+    fireEvent.click(screen.getByRole('button', { name: 'Create draft' }));
+    await screen.findByRole('alert');
+    first.unmount();
+    render(<Products onEditRoute={onOpen} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Clone Activity' }));
+    expect(screen.getByLabelText('New activity name *')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry clone' }));
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith('new-draft'));
+    const posts = request.mock.calls.filter(([path]) => path.endsWith('/clone'));
+    expect(posts[0]).toEqual(posts[1]);
+  });
+
+  it('shows a refreshed source after a stale conflict and waits for confirmation with a fresh key', async () => {
+    let calls = 0;
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/product-entry/reference') return destinations as never;
+      if (path.endsWith('/clone/source')) return { ...initialSource, revisionId: 'published-next', versionNumber: 4 } as never;
+      if (path.endsWith('/clone')) {
+        if (++calls === 1) throw new ApiError(409, 'The source changed', 'CLONE_SOURCE_CHANGED');
+        return result as never;
+      }
+      return listing as never;
+    });
+    render(<Products onEditRoute={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Clone Activity' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Destination city *' })).toHaveValue('Munnar'));
+    fireEvent.click(screen.getByRole('button', { name: 'Create draft' }));
+    await screen.findByText(/Published version 4/);
+    expect(calls).toBe(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Create draft' }));
+    const posts = request.mock.calls.filter(([path]) => path.endsWith('/clone'));
+    expect(JSON.parse(String(posts[1][1]?.body)).sourceRevisionId).toBe('published-next');
+    expect(posts[0][1]?.headers).not.toEqual(posts[1][1]?.headers);
+  });
+
+  it('restores focus on cancel and opens a previously saved draft after navigation fails', async () => {
+    const open = vi.fn().mockImplementationOnce(() => { throw new Error('Route failed'); });
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/product-entry/reference') return destinations as never;
+      if (path.endsWith('/clone')) return result as never;
+      return listing as never;
+    });
+    render(<Products onEditRoute={open} />);
+    const action = await screen.findByRole('button', { name: 'Clone Activity' });
+    fireEvent.click(action);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(action).toHaveFocus());
+    fireEvent.click(action);
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Destination city *' })).toHaveValue('Munnar'));
+    fireEvent.click(screen.getByRole('button', { name: 'Create draft' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open saved draft' }));
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls.filter(([path]) => path.endsWith('/clone'))).toHaveLength(1);
+  });
 });
