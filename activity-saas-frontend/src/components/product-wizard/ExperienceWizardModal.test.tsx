@@ -648,6 +648,82 @@ describe('pricing save coordination', () => {
 });
 
 describe('ExperienceWizardModal readiness mapping', () => {
+  it('refreshes clone submission readiness after the refund policy is saved', async () => {
+    const draft: ProductRevision = {
+      ...revision('refund-draft', 'DRAFT'), productName: 'QA garden walk', type: 'ACTIVITY', subType: 'ATTRACTION',
+      sourcePayload: { editorVersion: 2, singleProductSpec: true },
+    };
+    const option = {
+      id: 'garden-option', productId: 'clone', variantCode: 'WALK', name: 'Garden walk', status: 'ACTIVE', version: 1,
+    } as NonNullable<Product['variants']>[number];
+    const product: Product = {
+      id: 'clone', tenantId: 'vendor', productCode: 'PRD-CLONE', status: 'DRAFT', currency: 'INR',
+      revisions: [draft], variants: [option],
+      cloneSetup: { availabilityStatus: 'COMPLETE', reviewRequired: [], issues: [] },
+    };
+    const ready = { ready: true, reasonCodes: [] };
+    const blocked = { ready: false, reasonCodes: ['REFUND_POLICY_REQUIRED'] };
+    let commitPolicy!: () => void;
+    const saving = new Promise<void>(resolve => { commitPolicy = resolve; });
+    let policySaved = false;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+      if (path === '/products/clone') return product as never;
+      if (path === '/products/clone/readiness') {
+        const policies = policySaved ? ready : blocked;
+        const result: ProductReadiness = {
+          productId: product.id, revisionId: draft.id, ...policies,
+          evaluatedAt: '2026-12-16T08:00:00Z', distributionReady: true, distributionReasonCodes: [],
+          sections: {
+            basicInfo: ready, experience: ready, mediaFulfilment: ready, options: ready, rates: ready,
+            availability: ready, policies, voucher: ready, distribution: ready,
+          },
+        };
+        return result as never;
+      }
+      if (path === '/products/clone/prices-availability') return { options: [{
+        variantId: option.id, ratePlans: [{
+          id: 'garden-rate', editable: true, currency: 'INR',
+          schedules: [{ operatingModel: 'DATE_CAPACITY', operatingDays: ['MON'] }],
+          versions: [{
+            id: policySaved ? 'rate-v2' : 'rate-v1', status: 'DRAFT', versionNumber: policySaved ? 2 : 1,
+            pricingUnit: 'PER_PERSON', effectiveFrom: '2026-12-01', effectiveTo: '2027-12-01',
+            travellerPrices: [{ travellerType: 'ADULT', amount: '900' }],
+          }],
+        }],
+      }] } as never;
+      if (path === '/products/clone/prices-availability/preview') return { valid: true, errors: [] } as never;
+      if (path === '/products/clone/prices-availability/apply') {
+        expect(JSON.parse(String(init?.body)).options).toEqual([
+          expect.objectContaining({ refundPolicy: expect.objectContaining({ kind: 'THRESHOLD_REFUND' }) }),
+        ]);
+        await saving;
+        policySaved = true;
+        return { saved: [{ variantId: option.id, commercialVersionId: 'rate-v2' }] } as never;
+      }
+      if (path === '/products/clone/revisions/refund-draft/plan-comparison') return { plans: [] } as never;
+      if (path === '/product-revisions/refund-draft') return draft as never;
+      if (path === '/vendor/profile') return { defaultSupplierModel: 'NET_RATE' } as never;
+      if (path.endsWith('/booking-questions')) return [] as never;
+      if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+      throw new Error('Unexpected request ' + path);
+    });
+
+    render(<ExperienceWizardModal product={product} initialStep={9} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+
+    await screen.findByText('NEEDS REVIEW');
+    expect(screen.getByRole('button', { name: 'Submit for review' })).toBeDisabled();
+    fireEvent.click(await screen.findByRole('button', { name: 'Flexible' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/products/clone/prices-availability/apply', expect.anything()));
+    expect(screen.queryByText('Ready for submission.')).not.toBeInTheDocument();
+
+    await act(async () => commitPolicy());
+    expect(await screen.findByText('Ready for submission.')).toBeInTheDocument();
+    expect(screen.queryByText('Save a refund policy for every option.')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: /I confirm that the listing information/ }));
+    expect(screen.getByRole('button', { name: 'Submit for review' })).toBeEnabled();
+  });
+
   it('keeps saved Photos complete when the only media/fulfilment blocker is FULFILMENT_POLICY_MISSING', async () => {
     const draft: ProductRevision = {
       ...revision('draft-42', 'DRAFT'), productName: 'Saved experience',

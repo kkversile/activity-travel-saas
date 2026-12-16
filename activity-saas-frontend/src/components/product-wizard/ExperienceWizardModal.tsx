@@ -599,7 +599,17 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const completed = new Set<number>(completedSteps);
   if (pricingSaved || snapshot.variants.some((variant) => (variant.ratePlans || []).length)) completed.add(5);
   const contentScore = productSetupProgress(completed, fulfilmentReady);
-  const stepProps = { snapshot, singleProduct: true, editorV2: true, agreement, fieldErrors, locked: locked || pricingBusy, adminContext, viewOnly, vendorNameOverride: adminVendor.name || vendorNameOverride, revisionForm: form, fulfilment, contentSettings, onPricingBusyChange, onSaveDraft: async () => Boolean(await saveDraft()), onSaveDraftWithId: saveDraft, onContentDirty: () => { setDirty(true); setNotice(''); }, onRegisterContentSave: (handler: (() => Promise<boolean>) | null) => { contentSaveRef.current = handler; }, onRegisterPricingSave: (handler: (() => Promise<boolean>) | null) => { pricingSaveRef.current = handler; }, onRevisionChange, onFulfilmentChange: (nextValue: FulfilmentForm) => { setFulfilment(nextValue); setFulfilmentReady(false); setDirty(true); setError(''); setNotice(''); }, onRefresh: refresh, onError, onPricingDirty: () => { setDirty(true); setError(''); setNotice(''); }, onPricingSaved: () => { setPricingSaved(true); setDirty(false); setError(''); setNotice('Draft saved successfully. Pricing and availability saved.'); } };
+  function onPricingSaved() {
+    setPricingSaved(true);
+    setDirty(false);
+    setError('');
+    setNotice('Draft saved successfully. Pricing and availability saved.');
+    // The revision save precedes the commercial write. Refresh from the committed pricing and policies.
+    setReviewCheck('checking');
+    setSavedRevisionTick(value => value + 1);
+  }
+
+  const stepProps = { snapshot, singleProduct: true, editorV2: true, agreement, fieldErrors, locked: locked || pricingBusy, adminContext, viewOnly, vendorNameOverride: adminVendor.name || vendorNameOverride, revisionForm: form, fulfilment, contentSettings, onPricingBusyChange, onSaveDraft: async () => Boolean(await saveDraft()), onSaveDraftWithId: saveDraft, onContentDirty: () => { setDirty(true); setNotice(''); }, onRegisterContentSave: (handler: (() => Promise<boolean>) | null) => { contentSaveRef.current = handler; }, onRegisterPricingSave: (handler: (() => Promise<boolean>) | null) => { pricingSaveRef.current = handler; }, onRevisionChange, onFulfilmentChange: (nextValue: FulfilmentForm) => { setFulfilment(nextValue); setFulfilmentReady(false); setDirty(true); setError(''); setNotice(''); }, onRefresh: refresh, onError, onPricingDirty: () => { setDirty(true); setError(''); setNotice(''); }, onPricingSaved };
   // Keep the navigation wording identical to the Partner Hub prototype.
   const unifiedLabels = vendorSections.map(section => section.label);
   async function saveActiveStep() { await persistStep(); }
