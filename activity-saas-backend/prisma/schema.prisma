@@ -882,6 +882,7 @@ model Tenant {
   reviews                        VendorReview[]
   productViewsAsVendor           ProductViewEvent[]                       @relation("ProductViewVendor")
   productViewsAsViewer           ProductViewEvent[]                       @relation("ProductViewAgent")
+  productCloneRequests           ProductCloneRequest[]
   activityPriceApplyRequests     ActivityPriceApplyRequest[]
   buyBoxOffers                   BuyBoxOffer[]                            @relation("BuyBoxOfferVendor")
   buyBoxBids                     BuyBoxBid[]                              @relation("BuyBoxBidVendor")
@@ -1557,6 +1558,39 @@ model ProductViewEvent {
   @@index([vendorTenantId, viewedAt])
   @@index([productId, viewedAt])
   @@index([viewerTenantId, viewedAt])
+}
+
+enum ProductCloneAvailabilityStatus {
+  PENDING
+  NEEDS_REVIEW
+  COMPLETE
+}
+
+model ProductCloneRequest {
+  id                 String                         @id @default(uuid())
+  tenantId           String
+  tenant             Tenant                         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  outletId           String
+  actorId            String
+  // Keep provenance and idempotency after a source or target is deleted.
+  sourceProductId    String
+  sourceRevisionId   String
+  targetProductId    String?                        @unique
+  targetRevisionId   String?
+  idempotencyKey     String
+  payloadFingerprint String
+  responsePayload    Json?
+  availabilityStatus ProductCloneAvailabilityStatus @default(COMPLETE)
+  reviewRequired     String[]                       @default([])
+  progress           Json?
+  retryCount         Int                            @default(0)
+  nextRetryAt        DateTime?
+  leaseExpiresAt     DateTime?
+  createdAt          DateTime                       @default(now())
+  updatedAt          DateTime                       @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "ProductCloneRequest_tenant_key")
+  @@index([availabilityStatus, nextRetryAt], map: "ProductCloneRequest_availability_retry_idx")
 }
 
 model ActivityPriceApplyRequest {

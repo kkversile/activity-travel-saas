@@ -1,3 +1,4 @@
+import { assertCloneSetupIdle } from '../catalogue/product-clone-availability';
 import { eligibleTicket, previewBasket, type PreviewLimits } from '../catalogue/preview-basket';
 import type { ProductAddOn } from '../common/product-add-ons';
 import { agentPromotion } from './agent-promotion';
@@ -137,7 +138,14 @@ export class CommercialService {
     // editor-owned draft as the submission candidate for vendor readiness;
     // it is still not marketplace-bookable until Admin publishes the product.
     if (!active && !reasonCodes.includes('AMBIGUOUS_RULE') && draft && (draft.sourcePayload as any)?.createdFromActivityEditor === true) {
-      try { active = selectEffectiveVersion([draft] as any, serviceDate); } catch { /* the draft does not cover this service date */ }
+      try { active = selectEffectiveVersion([draft] as any, serviceDate); } catch { /* The latest draft does not cover this service date. */ }
+      if (!active) {
+        active = await client.ratePlanCommercialVersion.findFirst({
+          where: { ratePlanId: id, status: CommercialVersionStatus.DRAFT, ...dateWindow(serviceDate),
+            sourcePayload: { path: ['createdFromActivityEditor'], equals: true } },
+          include: versionSelect, orderBy: { versionNumber: 'desc' },
+        });
+      }
     }
     let resolvedRules: Array<{ rule: any; config: any }> = [];
     if (active || !reasonCodes.includes('AMBIGUOUS_RULE')) {
@@ -164,6 +172,7 @@ export class CommercialService {
     const from = new Date(dto.effectiveFrom); const to = dto.effectiveTo ? new Date(dto.effectiveTo) : null;
     if (to && to <= from) throw new ConflictException('effectiveTo must be after effectiveFrom');
     return this.prisma.$transaction(async (tx) => {
+      if (plan.variant?.productId) await assertCloneSetupIdle(tx, plan.variant.productId);
       await tx.$queryRaw`SELECT "id" FROM "RatePlan" WHERE "id" = ${id} FOR UPDATE`;
       const latest = await tx.ratePlanCommercialVersion.findFirst({ where: { ratePlanId: id }, orderBy: { versionNumber: 'desc' }, select: { versionNumber: true } });
       const version = await tx.ratePlanCommercialVersion.create({ data: { ratePlanId: id, versionNumber: (latest?.versionNumber || 0) + 1, effectiveFrom: from, effectiveTo: to, supplierModel: dto.supplierModel, currency: dto.currency || plan.currency, pricingUnit: dto.pricingUnit, supplierBaseAmount: dto.supplierBaseAmount, supplierCommissionPercent: dto.supplierCommissionPercent, bookingMode: dto.bookingMode, confirmationSlaMinutes: dto.confirmationSlaMinutes, sourcePayload: dto.sourcePayload as Prisma.InputJsonValue | undefined, createdById: user.sub, travellerPrices: dto.travellerPrices?.length ? { create: dto.travellerPrices.map((p) => ({ travellerType: p.travellerType, amount: p.amount })) } : undefined }, include: versionSelect });
@@ -175,10 +184,12 @@ export class CommercialService {
   }
 
   async updateVersion(user: AuthUser, id: string, dto: UpdateCommercialVersionDto) {
-    const version = await this.prisma.ratePlanCommercialVersion.findFirst({ where: { id, ratePlan: { variant: { product: { tenantId: this.tenantId(user) } } } }, include: { ratePlan: true } });
+    const version = await this.prisma.ratePlanCommercialVersion.findFirst({ where: { id, ratePlan: { variant: { product: { tenantId: this.tenantId(user) } } } }, include: { ratePlan: { include: { variant: { select: { productId: true } } } } } });
     if (!version) throw new NotFoundException('Commercial version not found');
     if (this.outletAccess) await this.ownedRatePlan(user, version.ratePlanId);
     return this.prisma.$transaction(async (tx) => {
+      const productId = version.ratePlan?.variant?.productId;
+      if (productId) await assertCloneSetupIdle(tx, productId);
       const locked = await tx.$queryRaw<Array<{ status: string }>>`SELECT "status"::text AS status FROM "RatePlanCommercialVersion" WHERE "id" = ${id} FOR UPDATE`;
       if (locked[0]?.status !== CommercialVersionStatus.DRAFT) throw new ConflictException('Only draft commercial versions are editable');
       const before = await tx.ratePlanCommercialVersion.findUniqueOrThrow({ where: { id }, include: versionSelect });
@@ -211,12 +222,14 @@ export class CommercialService {
   }
 
   async activateVersion(user: AuthUser, id: string) {
-    const version = await this.prisma.ratePlanCommercialVersion.findFirst({ where: { id, ratePlan: { variant: { product: { tenantId: this.tenantId(user) } } } }, include: { travellerPrices: true } });
+    const version = await this.prisma.ratePlanCommercialVersion.findFirst({ where: { id, ratePlan: { variant: { product: { tenantId: this.tenantId(user) } } } }, include: { travellerPrices: true, ratePlan: { include: { variant: { select: { productId: true } } } } } });
     if (!version) throw new NotFoundException('Commercial version not found');
     if (this.outletAccess) await this.ownedRatePlan(user, version.ratePlanId);
     if (version.status !== CommercialVersionStatus.DRAFT) throw new ConflictException('Only draft commercial versions can be activated');
     this.validateActivation(version);
     return this.prisma.$transaction(async (tx) => {
+      const productId = version.ratePlan?.variant?.productId;
+      if (productId) await assertCloneSetupIdle(tx, productId, 'activate-rate');
       await tx.$queryRaw`SELECT "id" FROM "RatePlan" WHERE "id" = ${version.ratePlanId} FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "RatePlanCommercialVersion" WHERE "id" = ${id} FOR UPDATE`;
       const candidate = await tx.ratePlanCommercialVersion.findUniqueOrThrow({ where: { id }, include: { travellerPrices: true } });

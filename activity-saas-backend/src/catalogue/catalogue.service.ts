@@ -5,7 +5,7 @@ import { vendorGuestQuestions } from '../common/guest-question-presets';
 import { sellingAnniversary, vendorConfirmationMinutes } from '../common/vendor-editor-rules';
 import { groupGuestRule } from '../common/vendor-group-pricing';
 import { distantPickupFeePattern, pickupLogistics, pickupZoneError } from '../common/pickup-options';
-import { validMeetingPin } from '../common/single-product-qc';
+import { titleIssue, validMeetingPin } from '../common/single-product-qc';
 import { exceedsTicketMrp } from '../commercial/rate-plan-calendar-pricing';
 import { applyDueVendorCommercialChange } from '../commercial/vendor-commercial-schedule';
 import { rateActivationAudit } from '../commercial/rate-change-audit';
@@ -34,7 +34,13 @@ import {
 } from "@nestjs/common";
 import { createHash, randomUUID } from "crypto";
 import { importMediaIssues, importOptionBookingDefaults, importProductCurrency, isImportDate, isMoneyAmount, MONEY_AMOUNT_GUIDANCE, normalizeImportChoices } from "../common/product-import-contract";
-import { destinationIssue, resolveProductDestination, PRODUCT_IMPORT_REQUIRED_FIELDS } from '../common/product-entry-contract';
+import { destinationIssue, productDestinationKey, resolveProductDestination, PRODUCT_IMPORT_REQUIRED_FIELDS } from '../common/product-entry-contract';
+import { clearCloneOptionLocations, cloneContentInclude, cloneRevisionContent, copyCloneRelations } from './product-clone-content';
+import { copyClonePricing } from './product-clone-pricing';
+import { cloneSetupState, assertCloneSetupIdle, readCloneProgress, retryCloneAvailability } from './product-clone-availability';
+import { assertCloneCommercialCurrent, assertCloneReviewComplete, cloneLocationReviewSections, cloneWarnings } from './product-clone-review';
+import { validVendorPricingAgreement } from './vendor-pricing-agreement';
+import { hasPermission } from '../common/permissions';
 import { ProductDestinationsService } from './product-destinations.service';
 import { lockActivityTaxonomy, protectTaxonomySelection, type TaxonomySelection } from '../common/activity-taxonomy-lock';
 import { assertProductReferencesAvailable, type ProductReferences } from '../common/catalogue-reference-availability';
@@ -48,6 +54,7 @@ import {
   OperatingModel,
   Prisma,
   type ProductRevision,
+  ProductCloneAvailabilityStatus,
   ProductRevisionStatus,
   ProductStatus,
   PricingUnit,
@@ -73,6 +80,8 @@ import {
   ActivityPriceOptionDto,
   ActivityPricesAvailabilityDto,
   ArchiveVariantDto,
+  CloneProductDto,
+  ConfirmCloneReviewDto,
   CreateProductDraftDto,
   CreateProductDto,
   CreateProductRevisionDto,
@@ -245,6 +254,44 @@ const revisionCloneInclude = {
       },
     },
   },
+};
+
+function canCloneActivity(user: AuthUser) {
+  return user.role === UserRole.VENDOR && hasPermission(user, 'product.edit') &&
+    !user.isImpersonating && !user.partnerSupportPreview;
+}
+
+function requireCloneAccess(user: AuthUser) {
+  if (!canCloneActivity(user)) throw new ForbiddenException('Only vendors with product editing access can clone activities.');
+}
+
+function cloneSourceSummary(product: {
+  currentRevision?: Prisma.ProductRevisionGetPayload<{ select: typeof listingRevisionSelect }> | null;
+  revisions: Prisma.ProductRevisionGetPayload<{ select: typeof listingRevisionSelect }>[];
+}) {
+  const { published, working, rejected } = listingRevisions(product);
+  const selected = published ?? working ?? rejected;
+  return selected ? {
+    revisionId: selected.id, versionNumber: selected.versionNumber, updatedAt: selected.updatedAt,
+    status: selected.status, productName: selected.productName, countryName: selected.countryName,
+    stateName: selected.stateName, cityName: selected.cityName,
+    hasUnpublishedEdits: Boolean(published && (working || (rejected && rejected.versionNumber > published.versionNumber))),
+  } : null;
+}
+
+function revisionDestinationKey(revision: { countryName: string; stateName: string; cityName: string }) {
+  return productDestinationKey({ country: revision.countryName, state: revision.stateName, city: revision.cityName });
+}
+
+type ClonedDraft = {
+  id: string;
+  revisionId: string;
+  productCode: string;
+  publicCode: string;
+  status: typeof ProductStatus.DRAFT;
+  availabilityStatus: ProductCloneAvailabilityStatus;
+  reviewRequired: string[];
+  warnings?: string[];
 };
 
 type ImageDimensions = { width: number; height: number };
@@ -988,6 +1035,7 @@ export class CatalogueService {
       where.AND = [...(where.AND || []), { status: ProductStatus.ARCHIVED }];
 
     const include: any = {
+      outlet: { select: { status: true } },
       currentRevision: { select: listingRevisionSelect },
       revisions: { ...listingCandidates, select: listingRevisionSelect },
       variants: {
@@ -1333,6 +1381,9 @@ export class CatalogueService {
             : displayStatus === "ARCHIVED"
               ? ["OPEN", "REACTIVATE"]
               : ["OPEN", "EDIT", "SUBMIT", "DELETE"];
+    const cloneSource = canCloneActivity(user) && product.outlet?.status === 'ACTIVE' &&
+      product.status !== ProductStatus.ARCHIVED ? cloneSourceSummary(product) : null;
+    if (cloneSource) actions.push('CLONE');
     return {
       id: product.id,
       productCode:
@@ -1362,6 +1413,7 @@ export class CatalogueService {
       quality: productContentScore(display),
       action: displayStatus === "NEEDS_CHANGES" ? "FIX" : "OPEN",
       actions,
+      ...(cloneSource ? { cloneSource } : {}),
     };
   }
 
@@ -1569,7 +1621,15 @@ export class CatalogueService {
         ? revisionVariants
         : allVariants;
     result.publicCode = await publicIdentifier(this.prisma, PublicEntity.PRODUCT, result.id);
-    return productForReader(user.role, result);
+    const clone = await this.prisma.productCloneRequest?.findUnique({
+      where: { targetProductId: id },
+      select: { availabilityStatus: true, reviewRequired: true, progress: true, responsePayload: true },
+    });
+    return {
+      ...productForReader(user.role, result),
+      ...(clone ? { cloneSetup: { availabilityStatus: clone.availabilityStatus, reviewRequired: clone.reviewRequired,
+        issues: readCloneProgress(clone.progress).issues, warnings: cloneWarnings(clone.responsePayload) } } : {}),
+    };
   }
 
   async adminItinerary(revisionId: string) {
@@ -1812,88 +1872,58 @@ export class CatalogueService {
         );
       draftIdentity = { sourceImportKey, importFingerprint };
     }
-    const productCode = `PRD-${randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase()}`;
     const suppliedDraft = sourcePayloadForRole(user.role, dto.sourcePayload);
     const draftSourcePayload = suppliedDraft && reviewPayload(suppliedDraft, dto, user.role === UserRole.VENDOR ? user.sub : undefined);
     const created = await this.prisma.$transaction(async (tx) => {
       await this.protectCatalogueSelection(tx, { ...dto, sourcePayload: draftSourcePayload });
-      await allowNew(tx,tenantId,'product');
-      const product = await tx.product.create({
-        data: {
-          tenantId,
-          outletId: selectedOutletId,
-          productCode,
-          currency: dto.currency?.trim().toUpperCase() || "INR",
-          status: ProductStatus.DRAFT,
-          ...(draftIdentity ?? {}),
-        },
-      });
-      await ensurePublicIdentifier(
-        tx,
-        PublicEntity.PRODUCT,
-        product.id,
-        await allocatePublicCode(
-          tx,
-          PublicEntity.PRODUCT,
-          `TA-${stateCode(dto.stateName)}-`,
-          4,
-        ),
-      );
-      const revision = await tx.productRevision.create({
-        data: {
-          productId: product.id,
-          versionNumber: 1,
-          status: ProductRevisionStatus.DRAFT,
-          productName: dto.productName.trim(),
-          type: dto.type,
-          subType: dto.subType.trim(),
-          category: dto.category?.trim() || null,
-          subCategory: dto.subCategory?.trim() || null,
-          shortDescription: dto.shortDescription?.trim() || null,
-          description: dto.description?.trim() || "",
-          highlights: dto.highlights || [],
-          channels: user.role === UserRole.VENDOR ? [] : dto.channels || [],
-          terms: dto.terms || [],
-          importantInfo: dto.importantInfo || [],
-          thingsToCarry: dto.thingsToCarry || [],
-          safetyMeasures: dto.safetyMeasures || [],
-          additionalInfo: dto.additionalInfo || [],
-          howToRedeem: dto.howToRedeem || [],
-          labels: dto.labels || [],
-          metaname: dto.metaname?.trim() || null,
-          cityName: dto.cityName?.trim() || "",
-          stateName: dto.stateName?.trim() || "",
-          countryName: dto.countryName?.trim() || "",
-          address: dto.address?.trim() || null,
-          lat: dto.lat ?? null,
-          lon: dto.lon ?? null,
-          meetingModel: dto.meetingModel,
-          meetingPoint: dto.meetingPoint?.trim() || null,
-          durationValue: dto.durationValue?.trim() || null,
-          durationUnit: dto.durationUnit?.trim() || null,
-          guideIncluded: dto.guideIncluded?.trim() || null,
-          guideLanguages: dto.guideLanguages || [],
-          included: dto.included || [],
-          notIncluded: dto.notIncluded || [],
-          endPoint: dto.endPoint?.trim() || null,
-          thingsToKnow: dto.thingsToKnow?.trim() || null,
-          accessibility: dto.accessibility || [],
-          followItinerary: dto.followItinerary ?? true,
-          voucherCodeSource: dto.voucherCodeSource?.trim() || null,
-          voucherAcceptedAs: dto.voucherAcceptedAs?.trim() || null,
-          voucherInstructions: dto.voucherInstructions?.trim() || null,
-          cancellationPreset: dto.cancellationPreset?.trim() || null,
-          travellerDetails: dto.travellerDetails?.trim() || null,
-          amendmentPolicy: dto.amendmentPolicy?.trim() || null,
-          ...(draftSourcePayload
-            ? { sourcePayload: draftSourcePayload as Prisma.InputJsonValue }
-            : {}),
-          createdById: user.sub,
-        },
-      });
-      await tx.product.update({
-        where: { id: product.id },
-        data: { currentRevisionId: revision.id },
+      const { product, revision } = await this.insertProductDraft(tx, user, {
+        tenantId, outletId: selectedOutletId, currency: dto.currency?.trim().toUpperCase() || "INR",
+        ...draftIdentity,
+      }, {
+        productName: dto.productName.trim(),
+        type: dto.type,
+        subType: dto.subType.trim(),
+        category: dto.category?.trim() || null,
+        subCategory: dto.subCategory?.trim() || null,
+        shortDescription: dto.shortDescription?.trim() || null,
+        description: dto.description?.trim() || "",
+        highlights: dto.highlights || [],
+        channels: user.role === UserRole.VENDOR ? [] : dto.channels || [],
+        terms: dto.terms || [],
+        importantInfo: dto.importantInfo || [],
+        thingsToCarry: dto.thingsToCarry || [],
+        safetyMeasures: dto.safetyMeasures || [],
+        additionalInfo: dto.additionalInfo || [],
+        howToRedeem: dto.howToRedeem || [],
+        labels: dto.labels || [],
+        metaname: dto.metaname?.trim() || null,
+        cityName: dto.cityName?.trim() || "",
+        stateName: dto.stateName?.trim() || "",
+        countryName: dto.countryName?.trim() || "",
+        address: dto.address?.trim() || null,
+        lat: dto.lat ?? null,
+        lon: dto.lon ?? null,
+        meetingModel: dto.meetingModel,
+        meetingPoint: dto.meetingPoint?.trim() || null,
+        durationValue: dto.durationValue?.trim() || null,
+        durationUnit: dto.durationUnit?.trim() || null,
+        guideIncluded: dto.guideIncluded?.trim() || null,
+        guideLanguages: dto.guideLanguages || [],
+        included: dto.included || [],
+        notIncluded: dto.notIncluded || [],
+        endPoint: dto.endPoint?.trim() || null,
+        thingsToKnow: dto.thingsToKnow?.trim() || null,
+        accessibility: dto.accessibility || [],
+        followItinerary: dto.followItinerary ?? true,
+        voucherCodeSource: dto.voucherCodeSource?.trim() || null,
+        voucherAcceptedAs: dto.voucherAcceptedAs?.trim() || null,
+        voucherInstructions: dto.voucherInstructions?.trim() || null,
+        cancellationPreset: dto.cancellationPreset?.trim() || null,
+        travellerDetails: dto.travellerDetails?.trim() || null,
+        amendmentPolicy: dto.amendmentPolicy?.trim() || null,
+        ...(draftSourcePayload
+          ? { sourcePayload: draftSourcePayload as Prisma.InputJsonValue }
+          : {}),
       });
       if (dto.travellerDetails?.trim())
         await this.syncTravellerDetailQuestions(
@@ -1921,6 +1951,211 @@ export class CatalogueService {
       : this.adminDetail(created.id);
   }
 
+  private async insertProductDraft(
+    tx: Prisma.TransactionClient,
+    user: AuthUser,
+    scope: { tenantId: string; outletId: string; currency: string } & Partial<ImportIdentity>,
+    content: Omit<Prisma.ProductRevisionUncheckedCreateInput, 'productId' | 'versionNumber' | 'status' | 'createdById'>,
+  ) {
+    await allowNew(tx, scope.tenantId, 'product');
+    const product = await tx.product.create({ data: {
+      ...scope,
+      productCode: `PRD-${randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase()}`,
+      status: ProductStatus.DRAFT,
+    } });
+    const publicCode = await allocatePublicCode(tx, PublicEntity.PRODUCT, `TA-${stateCode(content.stateName)}-`, 4);
+    await ensurePublicIdentifier(tx, PublicEntity.PRODUCT, product.id, publicCode);
+    const revision = await tx.productRevision.create({ data: {
+      ...content,
+      productId: product.id,
+      versionNumber: 1,
+      status: ProductRevisionStatus.DRAFT,
+      createdById: user.sub,
+    } });
+    await tx.product.update({ where: { id: product.id }, data: { currentRevisionId: revision.id } });
+    return { product, revision, publicCode };
+  }
+
+  async cloneProduct(
+    user: AuthUser, sourceProductId: string, dto: CloneProductDto, idempotencyKey?: string,
+  ): Promise<{ draft: ClonedDraft; replayed: boolean }> {
+    requireCloneAccess(user);
+    const tenantId = requireTenant(user);
+    const key = idempotencyKey?.trim();
+    if (!key || !/^[!-~]{1,128}$/.test(key))
+      throw new BadRequestException({ code: 'INVALID_IDEMPOTENCY_KEY', message: 'Provide an Idempotency-Key of 1–128 printable characters without spaces.' });
+
+    const productName = dto.productName.trim();
+    const titleProblem = titleIssue(productName);
+    if (titleProblem) throw new BadRequestException({ code: 'PRODUCT_TITLE_INVALID', field: 'productName', message: titleProblem });
+    const sourceUpdatedAt = new Date(dto.sourceUpdatedAt);
+    if (!Number.isFinite(sourceUpdatedAt.getTime())) throw new BadRequestException('Provide a valid sourceUpdatedAt timestamp.');
+    const destination = { country: dto.countryName, state: dto.stateName, city: dto.cityName };
+    const destinationKey = productDestinationKey(destination);
+    const payloadFingerprint = fingerprint({ sourceProductId, sourceRevisionId: dto.sourceRevisionId, sourceUpdatedAt, productName, destinationKey });
+    const requestKey = { tenantId_idempotencyKey: { tenantId, idempotencyKey: key } };
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const result = await this.prisma.$transaction(async (tx) => {
+          const prior = await tx.productCloneRequest.findUnique({ where: requestKey });
+          if (prior) {
+            if (prior.actorId !== user.sub) throw new NotFoundException('Clone request not found.');
+            if (!prior.targetProductId || !prior.responsePayload) throw new ConflictException('This clone request has no recoverable draft.');
+            await this.cloneOutletProduct(tx, user, tenantId, prior.targetProductId, prior.outletId, false);
+            if (prior.payloadFingerprint !== payloadFingerprint)
+              throw new ConflictException({ code: 'IDEMPOTENCY_KEY_REUSED', message: 'Use the original clone details or start a new clone request.' });
+            const draft = prior.responsePayload as ClonedDraft;
+            return { draft: { ...draft, availabilityStatus: prior.availabilityStatus, reviewRequired: prior.reviewRequired }, replayed: true };
+          }
+
+          if (this.productDestinations) await lockActivityTaxonomy(tx);
+          await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${sourceProductId} AND "tenantId" = ${tenantId} FOR UPDATE`;
+          const source = await this.cloneOutletProduct(tx, user, tenantId, sourceProductId);
+          if (source.status === ProductStatus.ARCHIVED) {
+            throw new ConflictException({ code: 'CLONE_SOURCE_INELIGIBLE', message: 'Archived activities cannot be cloned.' });
+          }
+          const claim = await tx.productCloneRequest.createMany({ data: {
+            tenantId, outletId: source.outletId, actorId: user.sub, sourceProductId, sourceRevisionId: dto.sourceRevisionId,
+            idempotencyKey: key, payloadFingerprint,
+          }, skipDuplicates: true });
+          if (!claim.count) return null;
+
+          const revisions = await tx.productRevision.findMany({
+            where: { productId: source.id, OR: [{ id: source.currentRevisionId ?? '' }, listingCandidates.where] },
+            select: listingRevisionSelect,
+            orderBy: listingCandidates.orderBy,
+          });
+          const selected = cloneSourceSummary({ currentRevision: revisions.find(revision => revision.id === source.currentRevisionId), revisions });
+          if (!selected)
+            throw new ConflictException({ code: 'CLONE_SOURCE_INELIGIBLE', message: 'This activity has no eligible revision to clone.' });
+          if (selected.revisionId !== dto.sourceRevisionId || selected.updatedAt.getTime() !== sourceUpdatedAt.getTime())
+            throw new ConflictException({ code: 'CLONE_SOURCE_CHANGED', message: 'The source changed. Refresh it and confirm which version to clone.' });
+
+          const available = await this.productDestinations?.list(tx);
+          const place = resolveProductDestination(destination, available);
+          if (!place)
+            throw new BadRequestException({ code: 'CLONE_DESTINATION_INVALID', message: 'Choose a valid country, state and city from the active destinations.' });
+          const revision = await tx.productRevision.findUniqueOrThrow({ where: { id: selected.revisionId }, include: cloneContentInclude });
+          const moved = productDestinationKey({ country: revision.countryName, state: revision.stateName, city: revision.cityName }) !== destinationKey;
+          const ids = new Map(availableProductAddOns(revision.sourcePayload).map(addOn => [addOn.id, randomUUID()]));
+          const content = cloneRevisionContent(revision, {
+            productName, countryName: place.country, stateName: place.state, cityName: place.city,
+          }, moved, ids);
+          await this.protectCatalogueSelection(tx, content);
+          const created = await this.insertProductDraft(tx, user, {
+            tenantId, outletId: source.outletId, currency: source.currency,
+          }, content);
+          const omittedMedia = await copyCloneRelations(tx, revision, created.revision.id, tenantId, moved);
+          const progress = await copyClonePricing(tx, {
+            source, selected: revision, target: created.product, revisionId: created.revision.id,
+            actorId: user.sub, moved, now: new Date(), ids, isProtected: isProtectedLegacyRatePlan,
+          });
+          const availabilityStatus = cloneSetupState(progress);
+          const warnings: string[] = [];
+          if (omittedMedia) warnings.push('Some source media were unavailable to copy. Review the draft gallery.');
+          if (progress.issues.some(issue => issue.code === 'PROTECTED_RATES'))
+            warnings.push('Product-specific or protected rates require fresh approval or re-entry.');
+          const reviewRequired = ['LOCATION'];
+          if (revision.itineraryStops.length) reviewRequired.push('ITINERARY');
+          reviewRequired.push('RATES', 'AVAILABILITY');
+          if (revision.media.length && (moved || omittedMedia)) reviewRequired.push('MEDIA');
+          if (revision.voucherInstructions || revision.howToRedeem.length || revision.fulfilmentPolicy?.emergencyContactName || revision.fulfilmentPolicy?.emergencyContactEmail ||
+              revision.fulfilmentPolicy?.emergencyContactPhone) reviewRequired.push('FULFILMENT');
+
+          const draft: ClonedDraft = {
+            id: created.product.id,
+            revisionId: created.revision.id,
+            productCode: created.product.productCode,
+            publicCode: created.publicCode,
+            status: ProductStatus.DRAFT,
+            availabilityStatus,
+            reviewRequired,
+            ...(warnings.length ? { warnings } : {}),
+          };
+          await this.audit.write(tx, {
+            actor: user, tenantId, action: 'PRODUCT_CLONED', entityType: 'Product', entityId: draft.id,
+            afterState: { outletId: source.outletId, sourceProductId, sourceRevisionId: revision.id, newProductId: draft.id, newRevisionId: draft.revisionId },
+          });
+          await tx.productCloneRequest.update({ where: requestKey, data: {
+            targetProductId: draft.id, targetRevisionId: draft.revisionId, responsePayload: draft, reviewRequired,
+            availabilityStatus, progress, nextRetryAt: progress.jobs.length ? new Date() : null,
+          } });
+          return { draft, replayed: false };
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 15_000 });
+        if (result) return result;
+      } catch (error) {
+        // A concurrent claim or update can invalidate this transaction's snapshot.
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034') throw error;
+      }
+    }
+    throw new ConflictException({ code: 'CLONE_RETRY', message: 'Another change is in progress. Retry the clone with the same Idempotency-Key.' });
+  }
+
+  async cloneSource(user: AuthUser, id: string) {
+    requireCloneAccess(user);
+    const tenantId = requireTenant(user);
+    const product = await this.cloneOutletProduct(this.prisma, user, tenantId, id);
+    if (product.status === ProductStatus.ARCHIVED)
+      throw new ConflictException({ code: 'CLONE_SOURCE_INELIGIBLE', message: 'Archived activities cannot be cloned.' });
+    const source = await this.prisma.product.findUniqueOrThrow({ where: { id }, select: {
+      currentRevision: { select: listingRevisionSelect },
+      revisions: { ...listingCandidates, select: listingRevisionSelect },
+    } });
+    const selected = cloneSourceSummary(source);
+    if (!selected) throw new ConflictException({ code: 'CLONE_SOURCE_INELIGIBLE', message: 'This activity has no eligible revision to clone.' });
+    return selected;
+  }
+
+  async confirmCloneReview(user: AuthUser, productId: string, dto: ConfirmCloneReviewDto) {
+    requireCloneAccess(user);
+    const tenantId = requireTenant(user);
+    return this.prisma.$transaction(async tx => {
+      const target = await this.cloneOutletProduct(tx, user, tenantId, productId);
+      const clone = await tx.productCloneRequest.findUnique({ where: { targetProductId: productId } });
+      if (!clone || clone.tenantId !== tenantId || clone.outletId !== target.outletId)
+        throw new NotFoundException('Clone request not found for this draft.');
+      if (target.status !== ProductStatus.DRAFT)
+        throw new ConflictException('Only draft clones need review confirmations.');
+      await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "ProductRevision" WHERE "id" = ${dto.revisionId} AND "productId" = ${productId} FOR UPDATE`;
+      const revision = await tx.productRevision.findFirst({ where: { id: dto.revisionId, productId, status: ProductRevisionStatus.DRAFT } });
+      if (!revision || revision.updatedAt.getTime() !== new Date(dto.revisionUpdatedAt).getTime())
+        throw new ConflictException({ code: 'CLONE_DRAFT_CHANGED', message: 'The draft changed. Reload it and review the section again.' });
+      if (dto.section === 'RATES' || dto.section === 'AVAILABILITY') await assertCloneSetupIdle(tx, productId, 'submit');
+      // The revision lock serializes reviews and destination changes. The audit
+      // records the precise draft version shown when the vendor confirmed.
+      const current = await tx.productCloneRequest.findUniqueOrThrow({ where: { id: clone.id } });
+      const reviewRequired = current.reviewRequired.filter(section => section !== dto.section);
+      if (reviewRequired.length !== current.reviewRequired.length) {
+        await tx.productCloneRequest.update({ where: { id: clone.id }, data: { reviewRequired } });
+        await this.audit.write(tx, { actor: user, tenantId, action: 'PRODUCT_CLONE_SECTION_REVIEWED', entityType: 'ProductRevision', entityId: revision.id,
+          afterState: { productId, section: dto.section, revisionVersion: revision.versionNumber, revisionUpdatedAt: revision.updatedAt } });
+      }
+      return { availabilityStatus: current.availabilityStatus, reviewRequired, issues: readCloneProgress(current.progress).issues,
+        warnings: cloneWarnings(current.responsePayload) };
+    });
+  }
+
+  async retryProductClone(user: AuthUser, productId: string) {
+    requireCloneAccess(user);
+    const tenantId = requireTenant(user);
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${productId} AND "tenantId" = ${tenantId} FOR UPDATE`;
+      const target = await this.cloneOutletProduct(tx, user, tenantId, productId);
+      return retryCloneAvailability(tx, target, user.sub);
+    });
+  }
+
+  private async cloneOutletProduct(
+    tx: Prisma.TransactionClient, user: AuthUser, tenantId: string, productId: string, outletId?: string, mutation = true,
+  ) {
+    const product = await tx.product.findFirst({ where: { id: productId, tenantId, outletId, deletedAt: null } });
+    if (!product?.outletId || !this.outletAccess) throw new NotFoundException('Product not found.');
+    await this.outletAccess.resolve(user, product.outletId, { mutation }, tx);
+    return { ...product, outletId: product.outletId };
+  }
+
   async updateCurrency(
     user: AuthUser,
     productId: string,
@@ -1929,20 +2164,23 @@ export class CatalogueService {
     const currency = dto.currency.trim().toUpperCase();
     const ownedProduct = await this.product(user, productId);
     const tenantId = ownedProduct.tenantId;
-    const product = await this.prisma.product.findFirst({
-      where: { id: productId, tenantId, deletedAt: null },
-      select: { id: true, status: true },
+    return this.prisma.$transaction(async tx => {
+      await assertCloneSetupIdle(tx, productId);
+      const product = await tx.product.findFirst({
+        where: { id: productId, tenantId, deletedAt: null },
+        select: { id: true, status: true },
+      });
+      if (!product) throw new NotFoundException("Product not found");
+      if (product.status !== ProductStatus.DRAFT)
+        throw new ConflictException(
+          "Product currency can only be changed while the product is a draft",
+        );
+      const updated = await tx.product.update({
+        where: { id: productId },
+        data: { currency },
+      });
+      return { productId: updated.id, currency: updated.currency };
     });
-    if (!product) throw new NotFoundException("Product not found");
-    if (product.status !== ProductStatus.DRAFT)
-      throw new ConflictException(
-        "Product currency can only be changed while the product is a draft",
-      );
-    const updated = await this.prisma.product.update({
-      where: { id: productId },
-      data: { currency },
-    });
-    return { productId: updated.id, currency: updated.currency };
   }
 
   private async importExistingProduct(
@@ -3656,6 +3894,8 @@ export class CatalogueService {
     });
     if (!existing) throw new NotFoundException("Product revision not found");
     const changed = await this.prisma.$transaction(async (tx) => {
+      if (await tx.productCloneRequest?.findUnique({ where: { targetProductId: existing.productId }, select: { id: true } }))
+        await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${existing.productId} FOR UPDATE`;
       await tx.$queryRaw(
         Prisma.sql`SELECT "id" FROM "public"."ProductRevision" WHERE "id" = ${id} FOR UPDATE`,
       );
@@ -3711,6 +3951,33 @@ export class CatalogueService {
         updateData.sourcePayload = reviewPayload(updateData.sourcePayload ?? current.sourcePayload, content,
           user.role === UserRole.VENDOR ? user.sub : undefined, current) as Prisma.InputJsonObject;
       }
+      const destinationChanged = revisionDestinationKey(current) !== revisionDestinationKey({
+        cityName: dto.cityName ?? current.cityName, stateName: dto.stateName ?? current.stateName,
+        countryName: dto.countryName ?? current.countryName,
+      });
+      const clone = destinationChanged ? await tx.productCloneRequest?.findUnique({
+        where: { targetProductId: current.productId }, select: { id: true, reviewRequired: true },
+      }) : null;
+      if (clone) {
+        const payload = (updateData.sourcePayload ?? current.sourcePayload ?? {}) as Record<string, unknown>;
+        const prototype = (payload.prototype ?? {}) as Record<string, unknown>;
+        const { endPoint: savedEndPoint, ...rest } = prototype;
+        const unchangedEndPoint = dto.endPoint === undefined || dto.endPoint === current.endPoint;
+        updateData.sourcePayload = {
+          ...payload, meetingPinConfirmed: false, sameEnd: false,
+          prototype: unchangedEndPoint ? rest : { ...rest, endPoint: savedEndPoint },
+        } as Prisma.InputJsonObject;
+        updateData.cityCode = null;
+        if (unchangedEndPoint) updateData.endPoint = null;
+        if (dto.meetingPoint === undefined || dto.meetingPoint === current.meetingPoint) updateData.meetingPoint = null;
+        if (dto.address === undefined || dto.address === current.address) updateData.address = null;
+        if (dto.lat == null || dto.lon == null || (Number(dto.lat) === Number(current.lat) && Number(dto.lon) === Number(current.lon))) {
+          updateData.lat = null; updateData.lon = null;
+        }
+        await clearCloneOptionLocations(tx, current.productId);
+        await tx.productCloneRequest.update({ where: { id: clone.id },
+          data: { reviewRequired: [...new Set([...clone.reviewRequired, ...cloneLocationReviewSections])] } });
+      }
       const adminActor = user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN;
       const changedFields = Object.keys(dto).filter((field) => field !== "sourcePayload").filter((field) => {
         const before = (current as any)[field] ?? null;
@@ -3746,7 +4013,7 @@ export class CatalogueService {
         where: { id },
         data: updateData,
       });
-      if ([dto.meetingPoint, dto.address, dto.lat, dto.lon].some(value => value === null)) {
+      if (clone || [dto.meetingPoint, dto.address, dto.lat, dto.lon].some(value => value === null)) {
         await tx.productLocationVerification.updateMany({
           where: { productRevisionId: id },
           data: {
@@ -3834,15 +4101,26 @@ export class CatalogueService {
     const tenantId = await this.tenantForRevision(user, id);
     let publishedDirectly = false;
     const submitted = await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.productRevision.findFirst({
+      const selectDraft = () => tx.productRevision.findFirst({
         where: { id, product: { tenantId } },
-        include: { product: { select: { id: true, currentRevisionId: true } } },
+        include: { product: { select: { id: true, currentRevisionId: true, tenantId: true, currency: true, status: true } } },
       });
+      let existing = await selectDraft();
+      if (existing && await tx.productCloneRequest?.findUnique({
+        where: { targetProductId: existing.productId }, select: { id: true },
+      })) {
+        await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${existing.productId} FOR UPDATE`;
+        await tx.$queryRaw`SELECT "id" FROM "ProductRevision" WHERE "id" = ${id} FOR UPDATE`;
+        existing = await selectDraft();
+      }
       if (!existing) throw new NotFoundException("Product revision not found");
       if (existing.status !== ProductRevisionStatus.DRAFT)
         throw new ConflictException(
           `Only DRAFT revisions can be submitted; current status is ${existing.status}`,
         );
+      await assertCloneSetupIdle(tx, existing.productId, 'submit');
+      const isClone = existing.product?.status === ProductStatus.DRAFT && await assertCloneReviewComplete(tx, existing.productId);
+      if (isClone) await assertCloneCommercialCurrent(tx, existing.product, (existing.sourcePayload as Prisma.JsonObject | null)?.editorVersion === 2);
       const vendorSubmission = user.role === UserRole.VENDOR && (existing.sourcePayload as any)?.editorVersion === 2;
       if (verificationPending(existing)) throw new ConflictException('Verify AI-assisted content in Details & photos before submitting.');
       if (vendorSubmission && confirmed !== true) throw new ConflictException('Confirm the listing, prices and availability before submitting.');
@@ -3867,7 +4145,7 @@ export class CatalogueService {
         : {};
       // Only a Super Admin can exercise the direct-publish mode. Other roles
       // continue through the QC queue even if a draft contains this metadata.
-      publishedDirectly = user.role === UserRole.SUPER_ADMIN && adminMetadata.approvalMode === "PUBLISH_DIRECTLY";
+      publishedDirectly = !isClone && user.role === UserRole.SUPER_ADMIN && adminMetadata.approvalMode === "PUBLISH_DIRECTLY";
       if (publishedDirectly) {
         await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${existing.productId} FOR UPDATE`);
         const currentPublished = await tx.productRevision.findFirst({
@@ -4429,6 +4707,10 @@ export class CatalogueService {
       const checklist = productQcChecks.map(check => check.key).filter(key => dto?.checklist?.includes(key));
       const rateParityNote = dto?.rateParityNote?.trim();
       if (decision === "publish") {
+        if (candidate.product.status === ProductStatus.DRAFT && await assertCloneReviewComplete(tx, candidate.productId)) {
+          await assertCloneSetupIdle(tx, candidate.productId, 'submit');
+          await assertCloneCommercialCurrent(tx, candidate.product, editorV2);
+        }
         if (checklist.length !== productQcChecks.length) {
           throw new ConflictException('Complete the product QC checklist before publishing.');
         }
@@ -5552,6 +5834,7 @@ export class CatalogueService {
         // Serialize bulk saves for this product: concurrent identical retries
         // must see the committed result before checking mutable version numbers.
         if (bulk || dto.options.some(option => option.updateMode === 'PATCH' || option.editorV2)) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`);
+        await assertCloneSetupIdle(tx, productId);
         const prior = await tx.activityPriceApplyRequest.findUnique({
           where: { tenantId_idempotencyKey: { tenantId, idempotencyKey: key } },
         });
@@ -5585,9 +5868,7 @@ export class CatalogueService {
         const agreement = usesAgreement ? await tx.vendorProfile.findUnique({
           where: { tenantId }, select: { defaultSupplierModel: true, defaultSupplierCommissionPercent: true },
         }) : null;
-        if (usesAgreement && (!agreement || !['NET_RATE','COMMISSIONABLE'].includes(agreement.defaultSupplierModel || '') ||
-          (agreement.defaultSupplierModel === 'COMMISSIONABLE' && (agreement.defaultSupplierCommissionPercent == null ||
-            Number(agreement.defaultSupplierCommissionPercent) < 0 || Number(agreement.defaultSupplierCommissionPercent) > 50)))) {
+        if (usesAgreement && !validVendorPricingAgreement(agreement)) {
           throw new ConflictException('Ask your account manager to configure the vendor pricing agreement before saving rates.');
         }
         const agreementTerms = (option: ActivityPriceOptionDto) => option.agreementPricing ? {
@@ -6781,6 +7062,7 @@ export class CatalogueService {
       };
     });
     await this.prisma.$transaction(async (tx) => {
+      await assertCloneSetupIdle(tx, variant.productId);
       if (variant.revisionId) {
         await tx.$queryRaw(
           Prisma.sql`SELECT "id" FROM "public"."ProductRevision" WHERE "id" = ${variant.revisionId} FOR UPDATE`,
@@ -6863,6 +7145,7 @@ export class CatalogueService {
     this.validateVariantLogistics(sourcePayload, dto.pickupIncluded, true);
     try {
       const created = await this.prisma.$transaction(async (tx) => {
+        await assertCloneSetupIdle(tx, productId);
         const revision = await tx.productRevision.findFirst({
           where: { productId, status: ProductRevisionStatus.DRAFT },
           orderBy: { versionNumber: "desc" },
@@ -6952,6 +7235,7 @@ export class CatalogueService {
       );
     const { expectedVersion: _expectedVersion, sourcePayload, ...rest } = dto;
     const updatedResult = await this.prisma.$transaction(async (tx) => {
+      await assertCloneSetupIdle(tx, existing.productId);
       if (existing.revisionId) {
         await tx.$queryRaw(
           Prisma.sql`SELECT "id" FROM "public"."ProductRevision" WHERE "id" = ${existing.revisionId} FOR UPDATE`,
@@ -7023,6 +7307,7 @@ export class CatalogueService {
     if (!Number.isInteger(dto.expectedVersion) || dto.expectedVersion < 1)
       throw new BadRequestException("expectedVersion is required");
     const archivedResult = await this.prisma.$transaction(async (tx) => {
+      await assertCloneSetupIdle(tx, existing.productId);
       if (existing.revisionId) {
         await tx.$queryRaw(
           Prisma.sql`SELECT "id" FROM "public"."ProductRevision" WHERE "id" = ${existing.revisionId} FOR UPDATE`,

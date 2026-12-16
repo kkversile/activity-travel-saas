@@ -1,3 +1,4 @@
+import { assertCloneSetupIdle } from './product-clone-availability';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, SessionStatus, TravellerType } from '@prisma/client';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsInt, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
@@ -129,6 +130,7 @@ export class RatePlanCalendarService {
 
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`;
+      await assertCloneSetupIdle(tx, productId);
       await tx.$queryRaw`SELECT "id" FROM "RatePlan" WHERE "id" = ${planId} FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "ScheduleTemplate" WHERE "id" = ${scheduleId} FOR UPDATE`;
       const link = await tx.ratePlanSchedule.findFirst({ where: { ratePlanId: planId, scheduleTemplateId: scheduleId, active: true,
@@ -211,6 +213,7 @@ export class RatePlanCalendarService {
     }
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`;
+      await assertCloneSetupIdle(tx, productId);
       await tx.$queryRaw`SELECT "id" FROM "ScheduleTemplate" WHERE "id" = ${scheduleId} FOR UPDATE`;
       if (dto.published) {
         const product = await tx.product.findFirst({ where: { id: productId, status: 'LIVE', deletedAt: null,

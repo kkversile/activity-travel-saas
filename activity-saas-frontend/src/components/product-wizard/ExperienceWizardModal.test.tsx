@@ -773,3 +773,86 @@ describe('shouldPersistBeforeStepChange', () => {
     expect(shouldPersistBeforeStepChange(false, false)).toBe(true);
   });
 });
+
+
+describe('reviewing an activity clone in the existing wizard', () => {
+  const clonedRevision = {
+    ...revision('clone-r1', 'DRAFT'), versionNumber: 1, updatedAt: '2026-12-16T10:00:00.000Z',
+    productName: 'Thekkady Tea Walk', type: 'ACTIVITY', subType: 'TOUR', countryName: 'India', stateName: 'Kerala', cityName: 'Thekkady',
+    meetingModel: 'FLEXIBLE_ENTRY', sourcePayload: { editorVersion: 2, singleProductSpec: true },
+  } as ProductRevision;
+  const product: Product = {
+    id: 'clone-p1', tenantId: 'vendor', productCode: 'CLONE', status: 'DRAFT', currency: 'INR',
+    revisions: [clonedRevision], variants: [],
+    cloneSetup: { availabilityStatus: 'COMPLETE', reviewRequired: ['LOCATION', 'RATES'], issues: [] },
+  };
+
+  it('confirms the saved revision on the server and restores the remaining tasks on reopening', async () => {
+    let setup = product.cloneSetup!;
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/products/clone-p1') return { ...product, cloneSetup: setup } as never;
+      if (path === '/products/clone-p1/clone/review') {
+        setup = { ...setup, reviewRequired: ['RATES'] };
+        return setup as never;
+      }
+      if (path.endsWith('/booking-questions') || path.endsWith('/activity-categories')) return [] as never;
+      if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+      if (path === '/product-entry/reference') return { destinations: [] } as never;
+      return {} as never;
+    });
+    const first = render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm location review' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Confirm location review' })).not.toBeInTheDocument());
+    const confirmation = request.mock.calls.find(([path]) => path.endsWith('/clone/review'));
+    expect(JSON.parse(String(confirmation?.[1]?.body))).toEqual({
+      section: 'LOCATION', revisionId: clonedRevision.id, revisionUpdatedAt: clonedRevision.updatedAt,
+    });
+    first.unmount();
+    render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+    const panel = within(await screen.findByRole('region', { name: 'Review copied activity' }));
+    expect(panel.queryByText('Location')).not.toBeInTheDocument();
+    expect(panel.getByRole('button', { name: 'Review options and rates' })).toBeInTheDocument();
+  });
+
+  it('preserves copied custom booking questions when saving unrelated edits', async () => {
+    const customQuestions = [{ id: 'question', label: 'Tea preference', code: 'TEA', limitedValues: [] }];
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+      if (path === '/products/clone-p1') return product as never;
+      if (path.endsWith('/booking-questions')) return customQuestions as never;
+      if (path.endsWith('/activity-categories')) return [] as never;
+      if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+      if (path === '/product-entry/reference') return { destinations: [] } as never;
+      if (path === '/product-revisions/clone-r1' && options?.method === 'PATCH') return clonedRevision as never;
+      return {} as never;
+    });
+    render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText(/Product title/), { target: { value: 'Thekkady Tea Estate Walk' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
+    await screen.findByText('Draft saved successfully.');
+    const patch = request.mock.calls.find(([path, options]) => path === '/product-revisions/clone-r1' && options?.method === 'PATCH');
+    expect(JSON.parse(String(patch?.[1]?.body))).not.toHaveProperty('travellerDetails');
+  });
+
+  it('shows setup problems and resumes the same draft through the retry endpoint', async () => {
+    let setup: NonNullable<Product['cloneSetup']> = {
+      availabilityStatus: 'NEEDS_REVIEW', reviewRequired: ['AVAILABILITY'], issues: [{ optionId: 'option', code: 'RESOURCE_REVIEW' }],
+    };
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+      if (path === '/products/clone-p1') return { ...product, cloneSetup: setup } as never;
+      if (path === '/products/clone-p1/clone/retry' && options?.method === 'POST') {
+        setup = { ...setup, availabilityStatus: 'PENDING', issues: [] };
+        return { id: product.id, ...setup } as never;
+      }
+      if (path.endsWith('/booking-questions') || path.endsWith('/activity-categories')) return [] as never;
+      if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+      if (path === '/product-entry/reference') return { destinations: [] } as never;
+      return {} as never;
+    });
+    render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+    const panel = within(await screen.findByRole('region', { name: 'Review copied activity' }));
+    expect(panel.getByText(/Assign resources/)).toBeInTheDocument();
+    fireEvent.click(panel.getByRole('button', { name: 'Retry availability setup' }));
+    expect(await panel.findByText(/Preparing the draft/)).toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/products/clone-p1/clone/retry', { method: 'POST' });
+  });
+});

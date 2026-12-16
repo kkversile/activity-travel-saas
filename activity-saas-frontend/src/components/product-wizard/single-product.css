@@ -639,3 +639,9 @@
 .vendor-editor-v2 .amendment-fields { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); align-items: end; }
 .vendor-editor-v2 .amendment-editor p { overflow-wrap: anywhere; white-space: pre-line; }
 .vendor-editor-v2 .amendment-editor textarea { min-height: 5rem; }
+
+.clone-draft-review { display: grid; gap: 8px; }
+.clone-draft-review h3, .clone-draft-review p { margin: 0; }
+.clone-draft-review > .btn { justify-self: start; }
+.clone-review-list { list-style: none; margin: 0; padding: 0; }
+.clone-review-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 0; }
