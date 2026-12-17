@@ -5,9 +5,8 @@ import ActivityLocationFields from './ActivityLocationFields';
 import ActivityTitleField from './ActivityTitleField';
 import DestinationPicker, { type useDestinationCatalogue } from './DestinationPicker';
 import { activityTaxonomyTags, indexActivityLabels } from '../../../../activity-saas-backend/src/common/activity-taxonomy-labels';
-import { STANDARD_GUIDE_LANGUAGES } from '../../../../activity-saas-backend/src/common/guide-languages';
 import { locationToken, PRODUCT_SUBTYPES } from '../../../../activity-saas-backend/src/common/product-entry-contract';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { Badge, Field, FieldFeedback } from '../Ui';
 import type { WizardStepProps } from './types';
@@ -15,6 +14,7 @@ import type { WizardStepProps } from './types';
 const productTypeCards: Array<[string, string, string, string, string]> = [['ATTRACTION', 'Attraction ticket', 'Theme park, museum, ASI monument', 'ACTIVITY', 'ATTRACTION'], ['GUIDED_TOUR', 'Guided tour', 'Day tour, walking tour, city tour', 'ACTIVITY', 'GUIDED_TOUR'], ['EXPERIENCE', 'Activity', 'Scuba, paragliding, trek, workshop', 'ACTIVITY', 'EXPERIENCE'], ['TRANSFER', 'Transfer / ferry', 'Point-to-point, seat map, sectors', 'TRANSFER', 'POINT_TO_POINT'], ['COMBO', 'Combo', 'Two or more products sold together', 'PACKAGE_ADDON', 'EXCURSION']];
 const subTypeOptions = PRODUCT_SUBTYPES;
 const meetingOptions = [['FIXED_MEETING_POINT', 'Fixed meeting point'], ['PICKUP_AVAILABLE', 'Pickup available'], ['FLEXIBLE_ENTRY', 'Flexible entry']];
+const defaultVisibleLanguages = ['English', 'Hindi'];
 
 function productTypeSelected(cardKey: string, type: string, subType: string) {
   const normalizedSubType = subType.trim().toUpperCase().replaceAll(' ', '_');
@@ -30,11 +30,22 @@ function productTypeSelected(cardKey: string, type: string, subType: string) {
 
 export default function BasicInfoStep({ revisionForm: form, onRevisionChange: set, onSaveMeetingPoint, locked, snapshot, vendorNameOverride, singleProduct, editorV2, fieldErrors, adminContext = false, viewOnly = false, vendorPicker, canPublishDirectly, canManageMargins, catalogue }: WizardStepProps & { vendorNameOverride?: string; vendorPicker?: ReactNode; canPublishDirectly?: boolean; canManageMargins?: boolean; catalogue: ReturnType<typeof useDestinationCatalogue> }) {
   const [taxonomy, setTaxonomy] = useState<Taxonomy[]>([]);
-  const [vendorName, setVendorName] = useState(vendorNameOverride || 'Current vendor account');
   const [otherLanguage, setOtherLanguage] = useState('');
   const otherLanguageInput = useRef<HTMLInputElement>(null);
   const otherLanguageFeedbackId = useId();
-  useEffect(() => { void api.request<Taxonomy[]>('/vendor/activity-categories').then(setTaxonomy).catch(() => undefined); if (vendorNameOverride || viewOnly || adminContext) { setVendorName(vendorNameOverride || 'Vendor'); return; } void api.request<{ displayName?: string | null; legalBusinessName?: string; tenant?: { name?: string }}>('/vendor/profile').then((profile) => setVendorName(profile.displayName || profile.legalBusinessName || profile.tenant?.name || 'Current vendor account')).catch(() => undefined); }, [vendorNameOverride, viewOnly, adminContext]);
+  const languagePicker = useRef<HTMLFieldSetElement>(null);
+  const movedLanguage = useRef<string | null>(null);
+  useEffect(() => { void api.request<Taxonomy[]>('/vendor/activity-categories').then(setTaxonomy).catch(() => undefined); }, []);
+  useLayoutEffect(() => {
+    const language = movedLanguage.current;
+    movedLanguage.current = null;
+    if (language === null || !languagePicker.current) return;
+    const control = Array.from(languagePicker.current.querySelectorAll<HTMLButtonElement>('[data-guide-language]'))
+      .find(button => button.dataset.guideLanguage === language);
+    const moreLanguages = languagePicker.current.querySelector('summary');
+    const next = control && !control.closest('details:not([open])') ? control : moreLanguages;
+    next?.focus();
+  }, [form.guideLanguages]);
   const subtypeOptions = subTypeOptions[form.type] || [];
   const unsupportedLegacySubtype = Boolean(form.subType && !subtypeOptions.includes(form.subType));
   const selectedCategory = taxonomy.find((item) => item.code === form.category);
@@ -47,8 +58,9 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
   }))] : [];
   const guideLanguages = form.guideLanguages.split(',').map((value) => value.trim()).filter(Boolean);
   const languageChoices = [...new Set([...catalogue.guideLanguages, ...guideLanguages])];
-  const primaryGuideLanguages = languageChoices.filter(language => STANDARD_GUIDE_LANGUAGES.includes(language));
-  const moreGuideLanguages = languageChoices.filter(language => !STANDARD_GUIDE_LANGUAGES.includes(language));
+  const primaryGuideLanguages = defaultVisibleLanguages.filter(language => languageChoices.includes(language));
+  primaryGuideLanguages.push(...guideLanguages.filter(language => !primaryGuideLanguages.includes(language)));
+  const moreGuideLanguages = languageChoices.filter(language => !primaryGuideLanguages.includes(language));
   const typedLanguage = otherLanguage.normalize('NFC').trim().replace(/\s+/g, ' ');
   const typedKey = locationToken(typedLanguage);
   const otherLanguageFeedback = !typedKey ? '' : /[,|\x00-\x1f]/.test(otherLanguage)
@@ -74,7 +86,12 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
   function languageButton(language: string) {
     const selected = guideLanguages.includes(language);
     return <button key={language} type="button" className={`product-tag ${selected ? 'selected' : ''}`}
-      aria-pressed={selected} disabled={locked} onClick={() => toggleGuideLanguage(language)}>{language}</button>;
+      data-guide-language={language} aria-pressed={selected} disabled={locked} onClick={event => {
+        if (languagePicker.current && !defaultVisibleLanguages.includes(language) && document.activeElement === event.currentTarget) {
+          movedLanguage.current = language;
+        }
+        toggleGuideLanguage(language);
+      }}>{language}</button>;
   }
   const otherLanguageField = !locked && !viewOnly && <div className="guide-language-other">
     <div className="inline-fields">
@@ -99,8 +116,7 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
         <ActivityTitleField basics value={form.productName} onChange={value => set('productName', value)}
           error={fieldErrors?.productName} locked={locked || viewOnly} />
       </div>
-      {vendorPicker || <Field label="Operated by" hint="🔒 Your business, shown on the listing."><input value={vendorName} readOnly /></Field>}
-      <Field label="Product code" hint="🔒 Generated automatically when the draft is created. Can't be edited."><input className="mono-input" value={snapshot.product?.publicCode || snapshot.product?.productCode || 'Generated when the draft is created'} readOnly /></Field>
+      {vendorPicker || (adminContext && <Field label="Operated by"><input value={vendorNameOverride || 'Vendor'} readOnly /></Field>)}
       {viewOnly ? <Field label="Category"><input value={recordedCategory?.name || form.category || '—'} readOnly /></Field>
       : <Field label="Category *" error={fieldErrors?.category}><select value={form.category} onChange={(e) => { set('category', e.target.value); set('subCategory', ''); set('subCategories', []); if (editorV2 && e.target.value) {
          const categoryName = taxonomy.find(item => item.code === e.target.value)?.name || '';
@@ -126,6 +142,7 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
           {fieldErrors?.subCategories && <small className="field-error" id="product-subcategory-error" role="alert">{fieldErrors.subCategories}</small>}
         </fieldset>
       </div>}
+      <Field label="Product code" hint="🔒 Generated automatically when the draft is created. Can't be edited."><input className="mono-input" value={snapshot.product?.publicCode || snapshot.product?.productCode || 'Generated when the draft is created'} readOnly /></Field>
       {editorV2
         ? <ActivityLocationFields form={form} locked={locked} onChange={set} onSaveMeetingPoint={onSaveMeetingPoint} catalogue={catalogue} fieldErrors={fieldErrors} />
         : <DestinationPicker form={form} locked={locked} onChange={set} fieldErrors={fieldErrors} catalogue={catalogue} />}
@@ -141,7 +158,7 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
             <div className="product-tags">{languageChoices.map(languageButton)}</div>
             {otherLanguageField}
           </div>}
-        </Field> : <fieldset className="field vendor-languages">
+        </Field> : <fieldset className="field vendor-languages" ref={languagePicker}>
           <legend>Languages your staff or guide speak</legend>
           <div className="product-tags">{primaryGuideLanguages.map(languageButton)}</div>
           <details className="advanced-details">

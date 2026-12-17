@@ -10,6 +10,39 @@ function fixture() {
 }
 
 describe('ProductReadinessService', () => {
+  it.each([
+    ['ATTRACTION', ['Admission with access to the garden'], false],
+    ['TICKET_ONLY', ['Admission with access to the garden'], false],
+    ['ATTRACTION', [], true],
+    ['GUIDED_TOUR', ['Small group'], true],
+  ])('evaluates minimum highlights for %s and still requires a cover at review', async (subType, highlights, blocked) => {
+    const s = fixture();
+    s.prisma.product.findFirst.mockResolvedValue({
+      id: 'p1', tenantId: 't1', currentRevisionId: 'r1',
+      revisions: [{ id: 'r1', subType, highlights, status: 'DRAFT', media: [], sourcePayload: { editorVersion: 2, singleProductSpec: true } }],
+      variants: [],
+    });
+    const result = await s.service.evaluate(vendor, 'p1');
+    expect(result.sections.experience.reasonCodes.includes('HIGHLIGHTS_COUNT_INVALID')).toBe(blocked);
+    expect(result.sections.mediaFulfilment.reasonCodes).toContain('COVER_IMAGE_MISSING');
+  });
+
+  it.each([
+    [{ pinRequired: true }, true],
+    [{ useBasics: true, venue: 'Old gate', latitude: '10', longitude: '77' }, true],
+    [{ useBasics: true, venue: 'New gate', latitude: '10.1', longitude: '77' }, false],
+    [{ pinRequired: true, venue: 'Side gate', latitude: '10.2', longitude: '77' }, false],
+  ])('checks the saved option venue against its pin and source', async (editorLogistics, blocked) => {
+    const s = fixture();
+    s.prisma.product.findFirst.mockResolvedValue({
+      id: 'p1', tenantId: 't1', currentRevisionId: 'r1',
+      revisions: [{ id: 'r1', status: 'DRAFT', address: 'New gate', lat: 10.1, lon: 77, sourcePayload: { meetingPinConfirmed: true } }],
+      variants: [{ revisionId: 'r1', pickupIncluded: false, sourcePayload: { editorLogistics } }],
+    });
+    const result = await s.service.evaluate(vendor, 'p1');
+    expect(result.sections.options.reasonCodes.includes('OPTION_VENUE_PIN_REQUIRED')).toBe(blocked);
+  });
+
   it('identifies the precise saved plan, visitor, ticket and field and protects an unreviewed draft', async () => {
     const s = fixture();
     const sourcePayload = { editorVersion: 2, hasDifferentialVisitorPricing: true, listingReview: { fields: ['description'] } };

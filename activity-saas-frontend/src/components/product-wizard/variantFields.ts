@@ -34,6 +34,24 @@ export const ticketPresets = [
 
 export type PlanLogistics = { venue?: string; latitude?: string; longitude?: string; endVenue?: string; reportMinutes?: string; farPickupFee?: string; pickupPostalZones?: PickupPostalZones; pinRequired?: boolean; useBasics?: boolean; sameEnd?: boolean };
 
+export function copyVariantForm(source: VariantForm, variantCode: string): VariantForm {
+  const { venue, latitude, longitude, endVenue, reportMinutes, farPickupFee, pickupPostalZones, useBasics, sameEnd } =
+    (source.sourcePayload.editorLogistics || {}) as PlanLogistics;
+  return {
+    ...source, variantCode, name: (source.name.trim() || 'Rate plan').slice(0, 53).trimEnd() + ' (copy)',
+    minPax: source.minPax || '1', maxPax: source.maxPax || '10', cutOffMinutes: source.cutOffMinutes || '0',
+    sourcePayload: {
+      editorLogistics: { venue, latitude, longitude, endVenue, reportMinutes, farPickupFee, useBasics, sameEnd,
+        ...(pickupPostalZones && { pickupPostalZones: { standard: pickupPostalZones.standard, distant: pickupPostalZones.distant } }) },
+    },
+    ticketTypes: source.ticketTypes.map(({ name, ageFrom, ageTo, needsAdult, countsCapacity }) =>
+      ({ name, ageFrom, ageTo, needsAdult, countsCapacity })),
+    unitsPerSlot: '',
+    unitRows: source.unitRows.map(({ name, minPax, maxPax, paxIncluded, extraPerPerson }) =>
+      ({ name, minPax, maxPax, paxIncluded, extraPerPerson, unitsPerSlot: '' })),
+  };
+}
+
 export function confirmedVenue({ address, lat, lon, meetingPinConfirmed }: RevisionForm) {
   if (!meetingPinConfirmed || !address.trim() || !lat || !lon || !validMeetingPin(lat, lon)) return;
   return { venue: address.trim(), latitude: lat, longitude: lon };

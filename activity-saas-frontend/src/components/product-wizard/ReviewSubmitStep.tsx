@@ -1,3 +1,4 @@
+import { minimumActivityHighlights } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import { amendmentSummary } from '../../../../activity-saas-backend/src/common/amendment-terms';
 import { PlanComparison, scheduleSummary, type PlanSummary } from './PlanComparison';
 import type { VisitorIssue } from '../../../../activity-saas-backend/src/common/visitor-rates';
@@ -22,6 +23,7 @@ const reasonLabels: Record<string, string> = {
   DESCRIPTION_LENGTH: 'Write a full description of at least 100 characters.',
   MEETING_PIN_REQUIRED: 'Confirm the meeting point in Basics.',
   ITINERARY_STOP_TIMES_REQUIRED: 'Enter the time at each stop.',
+  OPTION_VENUE_PIN_REQUIRED: 'Confirm the meeting point on the map for each rate plan without transfers.',
   OPTION_DETAILS_INVALID: 'Give each option a name of up to 60 characters and a positive duration.',
   EACH_OPTION_NEEDS_BOOKABLE_OFFER: 'Each option needs a ready price, refund policy and future bookable capacity.',
   VENDOR_AGREEMENT_RATE_REQUIRED: 'Save rates using your configured pricing agreement.',
@@ -41,7 +43,7 @@ const reasonLabels: Record<string, string> = {
   BOOKING_MODE_MISSING: 'Booking mode is missing', SUPPLIER_BASE_AMOUNT_MISSING: 'Supplier base amount is missing', TRAVELLER_PRICE_MISSING: 'Traveller prices are missing',
   CONFIRMATION_SLA_MISSING: 'Confirmation SLA is required', VOYA_REVENUE_RULE_MISSING: 'Voya revenue rule is not configured', TAX_CONFIGURATION_MISSING: 'Tax configuration is not configured',
   RATE_PLAN_NOT_MAPPED: 'A ready rate plan is not mapped to a schedule', SCHEDULE_MISSING: 'No active operating schedule exists', FUTURE_AVAILABILITY_MISSING: 'No future inventory with available capacity exists',
-  SHORT_SUMMARY_MISSING: 'Short summary is missing', HIGHLIGHTS_COUNT_INVALID: 'Add between 3 and 6 highlights', INCLUDED_MISSING: 'List what the price includes.', NOT_INCLUDED_MISSING: 'List what guests must pay for separately.', END_POINT_MISSING: 'End point is missing', ITINERARY_STOPS_MISSING: 'Enter at least two stops or leave the itinerary blank for a single location', ITINERARY_STOP_NAME_MISSING: 'Every itinerary stop needs a name', CANCELLATION_POLICY_MISSING: 'Cancellation policy is missing', VOUCHER_CONFIGURATION_MISSING: 'Voucher configuration is incomplete', VOUCHER_INSTRUCTIONS_MISSING: 'Redemption instructions are missing', SUPPLIER_VOUCHER_INTEGRATION_MISSING: 'Supplier voucher integration is not configured', COVER_IMAGE_MISSING: 'Cover image is missing', EXTERNAL_IMAGE_QUALITY_UNVERIFIED: 'Upload a validated image to replace the external image', FULFILMENT_POLICY_MISSING: 'Fulfilment policy is missing', CHANNEL_PRODUCT_NOT_MAPPED: 'Product is not connected to the Agent Marketplace',
+  SHORT_SUMMARY_MISSING: 'Short summary is missing', INCLUDED_MISSING: 'List what the price includes.', NOT_INCLUDED_MISSING: 'List what guests must pay for separately.', END_POINT_MISSING: 'End point is missing', ITINERARY_STOPS_MISSING: 'Enter at least two stops or leave the itinerary blank for a single location', ITINERARY_STOP_NAME_MISSING: 'Every itinerary stop needs a name', CANCELLATION_POLICY_MISSING: 'Cancellation policy is missing', VOUCHER_CONFIGURATION_MISSING: 'Voucher configuration is incomplete', VOUCHER_INSTRUCTIONS_MISSING: 'Redemption instructions are missing', SUPPLIER_VOUCHER_INTEGRATION_MISSING: 'Supplier voucher integration is not configured', COVER_IMAGE_MISSING: 'Cover image is missing', EXTERNAL_IMAGE_QUALITY_UNVERIFIED: 'Upload a validated image to replace the external image', FULFILMENT_POLICY_MISSING: 'Fulfilment policy is missing', CHANNEL_PRODUCT_NOT_MAPPED: 'Product is not connected to the Agent Marketplace',
 };
 
 export type ReviewCheck = 'checking' | 'failed' | Pick<ProductReadiness, 'ready' | 'reasonCodes'>;
@@ -54,7 +56,8 @@ function distinctReasons(codes: string[]) {
   return [...unique];
 }
 
-function reasonLabel(code: string) {
+function reasonLabel(code: string, subType?: string) {
+  if (code === 'HIGHLIGHTS_COUNT_INVALID') return 'Enter ' + minimumActivityHighlights(subType) + ' to 6 highlights, each up to 100 characters.';
   return reasonLabels[code] || readinessReasonLabel(code);
 }
 
@@ -64,7 +67,7 @@ const fulfilmentFields: Record<string, string> = {
   emergencyContactPhone: 'emergency phone',
 };
 
-export function submissionHints(check: ReviewCheck, dirty: boolean, fulfilment: FulfilmentForm): string[] {
+export function submissionHints(check: ReviewCheck, dirty: boolean, fulfilment: FulfilmentForm, subType?: string): string[] {
   if (check === 'failed') return ['Unable to check this draft. Select Refresh readiness to try again.'];
   if (check === 'checking') return ['Checking your draft…'];
   const codes = distinctReasons(check.reasonCodes);
@@ -81,7 +84,7 @@ export function submissionHints(check: ReviewCheck, dirty: boolean, fulfilment: 
   if (dirty && !hints.length) hints.push('Select Save draft to check your changes before submitting.');
   if (check.ready) return hints;
   for (const code of codes) {
-    if (code !== 'FULFILMENT_POLICY_MISSING' && code !== 'FULFILMENT_CONTACT_INVALID') hints.push(reasonLabel(code));
+    if (code !== 'FULFILMENT_POLICY_MISSING' && code !== 'FULFILMENT_CONTACT_INVALID') hints.push(reasonLabel(code, subType));
   }
   return hints.length ? [...new Set(hints)] : ['Check the items in Review & submit and select Refresh readiness.'];
 }
@@ -223,7 +226,7 @@ export default function ReviewSubmitStep({ snapshot, revisionForm, confirmed, di
                             {!locked && onPriceFix && <button type="button" className="link-button" aria-label={'Fix ' + label} onClick={() => onPriceFix(issue)}>Fix price</button>}
                           </div>;
                         })}
-                        {codes.length > 0 && <ul>{codes.filter(code => code !== 'VISITOR_PRICES_MISSING' || !issues.length).map(code => <li key={code}>{reasonLabel(code)}</li>)}</ul>}
+                        {codes.length > 0 && <ul>{codes.filter(code => code !== 'VISITOR_PRICES_MISSING' || !issues.length).map(code => <li key={code}>{reasonLabel(code, revisionForm?.subType)}</li>)}</ul>}
                       </div>
                       <button type="button" className="link-button" aria-label={(codes.length && !locked ? 'Fix ' : 'Review ') + group.label} onClick={() => group.step === 4 && issues.length && onPriceFix && !locked ? onPriceFix(issues[0]) : onNavigate(group.step, !locked && codes.length > 0)}>{codes.length && !locked ? 'Fix' : 'Review'}</button>
                     </div>;
@@ -239,14 +242,14 @@ export default function ReviewSubmitStep({ snapshot, revisionForm, confirmed, di
                       <span className={`review-check-icon ${item.ready ? 'ready' : 'attention'}`}>{item.ready ? '✓' : '!'}</span>
                       <div className="review-check-content">
                         <b>{displayLabel}</b>
-                        {item.ready ? <p>Configured and available to submit.</p> : <ul>{item.reasonCodes.map((code) => <li key={code}>{reasonLabel(code)}</li>)}</ul>}
+                        {item.ready ? <p>Configured and available to submit.</p> : <ul>{item.reasonCodes.map((code) => <li key={code}>{reasonLabel(code, revisionForm?.subType)}</li>)}</ul>}
                       </div>
                       {key === 'distribution' && !item.ready ? <span className="experience-help">Configured by admin after approval</span> : <button type="button" className="link-button" onClick={() => { if (key === 'mediaFulfilment' && fixStep === 9 && fulfilmentDetails.current) { fulfilmentDetails.current.open = true; fulfilmentDetails.current.scrollIntoView({ block: 'center' }); fulfilmentDetails.current.querySelector('select')?.focus(); } else onNavigate(fixStep as WizardStep); }}>{item.ready ? 'Review' : 'Fix'}</button>}
                     </div>;
                   })}
                 </div>
                 {singleProduct && data.sections.mediaFulfilment.reasonCodes.some(code => code.startsWith('FULFILMENT_')) && <div className="alert info">
-                  <ul>{data.sections.mediaFulfilment.reasonCodes.filter(code => code.startsWith('FULFILMENT_')).map(code => <li key={code}>{reasonLabel(code)}</li>)}</ul>
+                  <ul>{data.sections.mediaFulfilment.reasonCodes.filter(code => code.startsWith('FULFILMENT_')).map(code => <li key={code}>{reasonLabel(code, revisionForm?.subType)}</li>)}</ul>
                   {!locked && <button type="button" className="link-button" onClick={focusFulfilment}>Fix operations and fulfilment</button>}
                 </div>}
                 {singleProduct && (!adminContext || agreement) && <p><b>Commercial terms</b> · {showAgreement(agreement)}</p>}

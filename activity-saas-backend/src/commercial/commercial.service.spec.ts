@@ -1,4 +1,47 @@
 import { CommercialService } from './commercial.service';
+import { CommercialCalculatorService } from './commercial-calculator.service';
+
+describe('Vendor base price estimate', () => {
+  const scope = { productId: 'p1', tenantId: 'vendor1', revisionId: null };
+  const rule = (kind: string, config: object) => ({
+    id: kind, kind, scopeType: 'GLOBAL',
+    versions: [{ id: kind + '-v1', priority: 0, stackingMode: 'EXCLUSIVE', config }],
+  });
+  const service = (withTax = true) => new CommercialService({
+    distributionChannel: { findUnique: jest.fn().mockResolvedValue(null) },
+    commercialRule: { findMany: jest.fn().mockResolvedValue([
+      rule('VOYA_REVENUE', { model: 'MARKUP_PERCENT', percent: '20' }),
+      ...(withTax ? [rule('TAX', { mode: 'NONE' })] : []),
+    ]) },
+  } as any, {} as any, {} as any, new CommercialCalculatorService());
+
+  it.each(['PER_UNIT', 'GROUP'] as const)('caps guest prices at MRP on %s net rates and keeps the payout separate', async pricingUnit => {
+    const result = await service().vendorBasePricePreview(scope, { serviceDate: '2027-02-01', pricingUnit,
+      rows: [{ ticket: 'GROUP', band: 'indian', amount: '800', mrp: '900' }] },
+    { currency: 'INR', supplierModel: 'NET_RATE', supplierCommissionPercent: null });
+    expect(result).toEqual({ currency: 'INR', commissionPercent: null,
+      rows: [{ ticket: 'GROUP', band: 'indian', guestPays: '900.00', youReceive: '800.00' }] });
+  });
+
+  it('uses agreement rounding and quotes each visitor input independently', async () => {
+    const result = await service().vendorBasePricePreview(scope, { serviceDate: '2027-02-01', pricingUnit: 'PER_PERSON',
+      rows: [
+        { ticket: 'ADULT', band: 'indian', amount: '810' },
+        { ticket: 'ADULT', band: 'saarc', amount: '1100' },
+      ] }, { currency: 'INR', supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: 15 });
+    expect(result.rows).toEqual([
+      { ticket: 'ADULT', band: 'indian', guestPays: '810.00', youReceive: '688.00', commission: '122.00' },
+      { ticket: 'ADULT', band: 'saarc', guestPays: '1100.00', youReceive: '935.00', commission: '165.00' },
+    ]);
+  });
+
+  it('leaves guest price blank when the quote is incomplete', async () => {
+    const result = await service(false).vendorBasePricePreview(scope, { serviceDate: '2027-02-01', pricingUnit: 'PER_PERSON',
+      rows: [{ ticket: 'ADULT', band: 'indian', amount: '800', mrp: '1000' }] },
+    { currency: 'INR', supplierModel: 'NET_RATE', supplierCommissionPercent: null });
+    expect(result.rows[0]).toEqual({ ticket: 'ADULT', band: 'indian', guestPays: null, youReceive: '800.00' });
+  });
+});
 
 describe('CommercialService transaction client seam', () => {
   it('uses date overrides and vendor promotions without reserving promotion inventory', async () => {

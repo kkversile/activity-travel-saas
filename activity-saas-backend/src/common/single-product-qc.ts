@@ -17,6 +17,18 @@ export function summaryIssue(summary: string) {
   return summary.trim().length < 20 || summary.trim().length > 160 ? 'Write a short summary of 20–160 characters.' : '';
 }
 
+export function minimumActivityHighlights(subType?: string | null) {
+  const kind = subType?.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  return kind === 'ATTRACTION' || kind === 'TICKET_ONLY' ? 1 : 3;
+}
+
+export function activityHighlightsIssue(highlights: string[], subType?: string | null, enforceLength = true) {
+  const minimum = minimumActivityHighlights(subType);
+  return highlights.length < minimum || highlights.length > 6 ||
+    (enforceLength && highlights.some(highlight => highlight.trim().length > 100))
+    ? `Enter ${minimum} to 6 highlights, each up to 100 characters.` : '';
+}
+
 export function validMeetingPin(lat: unknown, lon: unknown) {
   return lat != null && lon != null && String(lat).trim() !== '' && String(lon).trim() !== ''
     && Number.isFinite(Number(lat)) && Math.abs(Number(lat)) <= 90 && Number.isFinite(Number(lon)) && Math.abs(Number(lon)) <= 180;

@@ -1,4 +1,5 @@
 import { listingFields as fieldNames, type ListingKey } from '../../../../activity-saas-backend/src/common/listing-draft';
+import { minimumActivityHighlights } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import './vendor-review.css';
 import { useId } from 'react';
 import { FieldFeedback } from '../Ui';
@@ -10,7 +11,7 @@ import type { WizardStepProps } from './types';
 const listingFields = [
   { key: 'shortDescription', rewrite: 'summary', label: 'Short summary', rows: 1, hint: 'Shown on listing cards · 20–160 characters' },
   { key: 'description', rewrite: 'description', label: 'Full description', rows: 5, hint: 'At least 100 characters' },
-  { key: 'highlights', rewrite: 'highlights', label: 'Highlights', rows: 4, hint: '3 to 6 lines · up to 100 characters each' },
+  { key: 'highlights', rewrite: 'highlights', label: 'Highlights', rows: 4, hint: 'One item per line' },
   { key: 'included', rewrite: 'inclusion', label: "What's included", rows: 4, hint: 'One per line' },
   { key: 'notIncluded', rewrite: 'exclusion', label: "What's not included", rows: 3, hint: 'One per line. Be specific to avoid disputes on the day.' },
   { key: 'thingsToKnow', rewrite: 'thingsToKnow', label: 'Know before you go', rows: 3, hint: 'What to carry, dress code, rules' },
@@ -59,7 +60,8 @@ export default function VendorListingFields({ revisionForm: form, onRevisionChan
         </FieldFeedback>
         <div className="vendor-field-tools">
           {review?.fields.includes(key) && <small className="verification-origin">AI-assisted</small>}
-          <small id={id + '-hint'}>{hint}</small>
+          <small id={id + '-hint'}>{key === 'highlights'
+            ? minimumActivityHighlights(form.subType) + ' to 6 lines · up to 100 characters each' : hint}</small>
           {!locked && <ListingRewrite field={rewrite} label={label} value={form[key]}
             context={rewrite === 'thingsToKnow' ? undefined : {
               title: form.productName.length <= 80 ? form.productName : undefined,

@@ -1,7 +1,7 @@
 import { itineraryErrors, itineraryPayload } from './vendorItinerary';
 import { defaultVendorGuestQuestions, normalizeVendorGuestQuestions } from '../../../../activity-saas-backend/src/common/guest-question-presets';
 import { normaliseGuestEligibility } from '../../../../activity-saas-backend/src/common/guest-eligibility';
-import { titleIssue, summaryIssue, validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
+import { titleIssue, activityHighlightsIssue, summaryIssue, validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import './single-product.css';
 import type { VisitorIssue } from '../../../../activity-saas-backend/src/common/visitor-rates';
 import { markCloneDraftOpened } from './cloneAttempt';
@@ -114,6 +114,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const [contentSettings, setContentSettings] = useState<ActivityContentSettings>({ terms: [], howToRedeem: [], bookingQuestions: [] });
   const splitContentList = splitListingLines;
   const [vendorAgreement, setAgreement] = useState<VendorAgreement | null>(null);
+  const [operatorName, setOperatorName] = useState('');
   const creatingForVendor = adminContext && !snapshot.product;
   const adminVendor = useAdminVendor(adminContext && !viewOnly && (creatingForVendor || Boolean(snapshot.product?.tenantId)), snapshot.product?.tenantId, initialVendorId);
   const agreement = adminContext ? adminVendor.agreement : vendorAgreement;
@@ -208,7 +209,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   useEffect(() => { setActiveStep(unifiedInitialStep); if (product?.id) void reload(product.id); else { closeRef.current?.focus(); } }, [product?.id, unifiedInitialStep, preferredRevisionId]);
   useEffect(() => {
     if (adminContext) return;
-    void api.request<{defaultSupplierModel?: string; defaultSupplierCommissionPercent?: string | null; registrationMobile?: string; languages?: string[]; contactDefaults?: Partial<FulfilmentForm>}>('/vendor/profile').then(profile => {
+    void api.request<{defaultSupplierModel?: string; defaultSupplierCommissionPercent?: string | null; registrationMobile?: string; languages?: string[]; contactDefaults?: Partial<FulfilmentForm>; displayName?: string | null; legalBusinessName?: string; tenant?: { name?: string }}>('/vendor/profile').then(profile => {
       if (!product?.id) {
         setForm(current => ({ ...current, guideLanguages: current.guideLanguages || profile.languages?.join(', ') || '' }));
         const defaults = profile.contactDefaults;
@@ -222,6 +223,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
         }));
       }
       setAgreement(agreementOf(profile));
+      setOperatorName(profile.displayName?.trim() || profile.legalBusinessName?.trim() || profile.tenant?.name?.trim() || '');
     }).catch(() => setAgreement(null));
   }, [adminContext, product?.id]);
   useEffect(() => {
@@ -524,11 +526,9 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       if (form.overnight?.nights && (!/^\d+$/.test(form.overnight.nights) || Number(form.overnight.nights) > 30)) errors.overnight = 'Enter between 0 and 30 nights.';
       errors.shortDescription = summaryIssue(form.shortDescription);
       if (form.description.trim().length < 100) errors.description = 'Write at least 100 characters.';
-      const highlights = splitContentList(form.highlights);
-      if (highlights.length < 3 || highlights.length > 6 || highlights.some(value => value.length > 100)) errors.highlights = 'Enter three to six highlights, each up to 100 characters.';
+      errors.highlights = activityHighlightsIssue(splitContentList(form.highlights), form.subType);
       if (!splitContentList(form.included).length) errors.included = 'Add at least one inclusion.';
       if (!splitContentList(form.notIncluded).length) errors.notIncluded = 'Add at least one exclusion.';
-      if (!snapshot.revision?.media?.some(media => media.kind === 'IMAGE' && media.sourceType !== 'AI_GENERATED')) errors.photos = 'Add a cover photo.';
     }
     if (step === 3 && !snapshot.variants.some(variant => variant.status === 'ACTIVE')) {
       errors.ratePlan = 'Add and save at least one rate plan.';
@@ -614,7 +614,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const unifiedLabels = vendorSections.map(section => section.label);
   async function saveActiveStep() { await persistStep(); }
   const submitHints = shows(9) && !locked
-    ? !snapshot.product ? ['Save a draft before submitting for review.'] : submissionHints(reviewCheck, dirty, fulfilment)
+    ? !snapshot.product ? ['Save a draft before submitting for review.'] : submissionHints(reviewCheck, dirty, fulfilment, form.subType)
     : [];
   if (!adminContext && shows(9) && !locked && !confirmed && !submitHints.length)
     submitHints.push('Confirm the listing in Review & submit to continue.');
@@ -699,7 +699,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
         </>
         {fullPage && footer}
       </main>
-      {previewOpen && !adminContext && <GuestPreview form={form} snapshot={snapshot} close={() => setPreviewOpen(false)} />}
+      {previewOpen && !adminContext && <GuestPreview form={form} snapshot={snapshot} operatorName={operatorName} close={() => setPreviewOpen(false)} />}
       {previewOpen && adminContext && (
         <div className="single-product-preview">
           <ProductListingPreview form={form} snapshot={snapshot} editorV2 />

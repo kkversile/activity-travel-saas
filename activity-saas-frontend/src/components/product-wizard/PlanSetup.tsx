@@ -1,7 +1,6 @@
 import { useState, type Dispatch, type SetStateAction } from 'react';
 import { Field, FieldFeedback } from '../Ui';
 import { OnboardingLocationMap } from '../OnboardingLocationMap';
-import { validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import { durationUnits } from './duration';
 import { formatBookingCutoff } from './bookingDefaults';
 import { confirmedVenue, ticketPresets, type PlanLogistics } from './variantFields';
@@ -82,27 +81,35 @@ export function PlanSetup({ form, setForm, validation, revisionForm }: PlanField
       </details>
     </div> : <div className="plan-inset">
       <strong>Where guests meet</strong>
-      {point && <label className="wizard-check"><input type="checkbox" checked={Boolean(logistics.useBasics)}
-        onChange={event => changeLogistics(event.target.checked ? { ...point, useBasics: true } : { useBasics: false })} />
-        Use meeting point from Basics</label>}
+      {point ? <Choices label="Meeting point" options={['Use meeting point from Basics', 'Set a different venue']}
+        value={logistics.useBasics ? 'Use meeting point from Basics' : 'Set a different venue'}
+        onChange={choice => changeLogistics(choice === 'Use meeting point from Basics' ? { ...point, useBasics: true }
+          : { venue: '', latitude: '', longitude: '', useBasics: false })} />
+        : <p className="experience-help">Confirm a meeting point in Basics to reuse it here, or set the venue below.</p>}
       {point && logistics.useBasics ? <div className="plan-venue">
-        <span>{point.venue}</span><small>Latitude {point.latitude} · Longitude {point.longitude}</small>
+        <span>{point.venue}</span><small>Confirmed pin from Basics</small>
       </div> : <>
-            <Field label="Venue address *" error={validation.error("venue")}><input value={logistics.venue || ''} onChange={event => changeLogistics({ venue: event.target.value, latitude: '', longitude: '' })} /></Field>
-            <div className="form-full"><details className="advanced-details" open={!validMeetingPin(logistics.latitude, logistics.longitude)}>
-              <summary>Venue map pin</summary>
-              <div className="experience-form-grid two">
-                <Field label="Venue latitude" error={validation.error("latitude")}><input type="number" step="any" min="-90" max="90" value={logistics.latitude ?? ''} onChange={event => changeLogistics({ latitude: event.target.value })} /></Field>
-                <Field label="Venue longitude" error={validation.error("longitude")}><input type="number" step="any" min="-180" max="180" value={logistics.longitude ?? ''} onChange={event => changeLogistics({ longitude: event.target.value })} /></Field>
-              </div>
-              <OnboardingLocationMap latitude={logistics.latitude} longitude={logistics.longitude} address={logistics.venue} city={revisionForm.cityName} state={revisionForm.stateName} country={revisionForm.countryName}
-                searchId={'rate-plan-venue-' + form.variantCode} mapLabel="Rate plan venue map" searchOnType={false}
-                onChange={(latitude, longitude) => changeLogistics({ latitude, longitude })}
-                onConfirmCandidate={({ address, name, lat, lon }) =>
-                  changeLogistics({ venue: address || name, latitude: String(lat), longitude: String(lon) })}
-                onUsePublishedAddress={venue => changeLogistics({ venue, latitude: '', longitude: '' })}
-                onReverseGeocode={({ address }) => { if (address) changeLogistics({ venue: address }); }} />
-              </details></div>
+        <div data-invalid-field={validation.error('venuePin') ? true : undefined}>
+          <FieldFeedback error={validation.error('venuePin')}>
+            <OnboardingLocationMap latitude={logistics.latitude} longitude={logistics.longitude} address={logistics.venue} city={revisionForm.cityName} state={revisionForm.stateName} country={revisionForm.countryName}
+              searchId={'rate-plan-venue-' + form.variantCode} mapLabel="Rate plan venue map" searchOnType={false}
+              onChange={(latitude, longitude) => changeLogistics({ latitude, longitude })}
+              onConfirmCandidate={({ address, name, lat, lon }) =>
+                changeLogistics({ venue: address || name, latitude: String(lat), longitude: String(lon) })}
+              onUsePublishedAddress={venue => changeLogistics({ venue, latitude: '', longitude: '' })}
+              onReverseGeocode={({ address }) => { if (address) changeLogistics({ venue: address }); }} />
+          </FieldFeedback>
+        </div>
+        <Field label="Venue address *" error={validation.error('venue')}>
+          <input value={logistics.venue || ''} onChange={event => changeLogistics({ venue: event.target.value, latitude: '', longitude: '' })} />
+        </Field>
+        <details className="advanced-details">
+          <summary>Enter coordinates manually</summary>
+          <div className="experience-form-grid two">
+            <Field label="Venue latitude" error={validation.error("latitude")}><input type="number" step="any" min="-90" max="90" value={logistics.latitude ?? ''} onChange={event => changeLogistics({ latitude: event.target.value })} /></Field>
+            <Field label="Venue longitude" error={validation.error("longitude")}><input type="number" step="any" min="-180" max="180" value={logistics.longitude ?? ''} onChange={event => changeLogistics({ longitude: event.target.value })} /></Field>
+          </div>
+        </details>
       </>}
       <div className="experience-form-grid two">
         <Field label="Report this many minutes before start" error={validation.error("reportMinutes")}><input type="number" min="0" max="1440" value={logistics.reportMinutes ?? (revisionForm.subType === 'ATTRACTION' ? '0' : '15')} onChange={event => changeLogistics({ reportMinutes: event.target.value })} /></Field>

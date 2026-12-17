@@ -127,6 +127,20 @@
   padding: 1rem;
   border-radius: 10px;
 }
+.plan-schedule-preview p { margin: .3rem 0 0; }
+.plan-schedule-preview ul { margin-block: .4rem 0; }
+.vendor-price-cards { display: grid; gap: .65rem; }
+.vendor-price-card, .vendor-price-preview { display: grid; gap: .5rem; min-width: 0; }
+.vendor-price-fields, .vendor-price-preview dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem;
+  margin: 0;
+}
+.vendor-price-fields input { min-width: 0; width: 100%; }
+.vendor-price-preview > dl { padding-top: .65rem; border-top: 1px solid var(--voya-border); }
+.vendor-price-preview dd { margin: .15rem 0 0; font-weight: 650; overflow-wrap: anywhere; }
+.vendor-price-preview .advanced-details dl { margin-block: .5rem; }
 .plan-commission-example {
   display: grid;
   gap: .4rem;
@@ -218,11 +232,6 @@
 .plan-card .plan-days { border: 0; padding: 0; min-width: 0; }
 .plan-days legend { padding: 0 0 .5rem; font-weight: 600; font-size: .92rem; }
 .plan-card .table-wrap table { width: 100%; min-width: 0; }
-.plan-card .vendor-price-table :is(th, td) { white-space: normal; padding: .65rem; }
-.plan-card .plan-net-table table { table-layout: fixed; }
-.plan-card .plan-net-table th:first-child { width: 22%; overflow-wrap: anywhere; }
-.plan-card .plan-net-table td input { min-width: 0; }
-.plan-card .vendor-price-table .field-error { display: block; white-space: normal; overflow-wrap: anywhere; }
 .plan-card .plan-slot-table td { padding-inline: .35rem; }
 .plan-slot-table td { padding: .35rem .5rem; }
 .plan-slot-table input { width: 100%; min-width: 6rem; }
@@ -231,7 +240,6 @@
 @media (max-width: 700px) {
   .vendor-editor-v2 .plan-card .experience-form-grid { grid-template-columns: minmax(0, 1fr); }
   .vendor-editor-v2 .plan-inset { padding: .8rem; }
-  .plan-card .vendor-price-table :is(th, td) { padding-inline: .35rem; }
 }
 
 .single-product .voya-experience-ux .single-product-wizard.has-listing-preview {
@@ -417,8 +425,6 @@
 .vendor-slot-table th[scope="row"] { min-width: 7rem; }
 .vendor-price-summary { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; padding-bottom: .75rem; color: var(--muted); }
 
-.vendor-price-table th, .vendor-price-table td { white-space: nowrap; }
-.vendor-price-table td input { min-width: 6rem; width: 100%; }
 .voya-listing-rewrite { margin-block: .25rem .5rem; }
 .voya-listing-rewrite-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .voya-listing-rewrite-controls label { display: inline-flex; align-items: center; gap: .4rem; font-size: .85em; }

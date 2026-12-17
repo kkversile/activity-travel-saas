@@ -1,4 +1,4 @@
-import { titleIssue, summaryIssue, validMeetingPin } from '../common/single-product-qc';
+import { titleIssue, activityHighlightsIssue, summaryIssue, validMeetingPin } from '../common/single-product-qc';
 import { normaliseRefundPolicy } from '../common/activity-refund-policy';
 import { bulkRateHistory } from './bulk-rate-update';
 import { verificationPending } from './listing-verification';
@@ -130,7 +130,7 @@ export class ProductReadinessService {
     if (!revision?.shortDescription?.trim()) experienceReasons.push('SHORT_SUMMARY_MISSING');
     if (!revision?.description?.trim()) experienceReasons.push('EXPERIENCE_DESCRIPTION_MISSING');
     const highlights = Array.isArray(revision?.highlights) ? revision.highlights.filter((item: unknown) => String(item || '').trim()) : [];
-    if (highlights.length < 3 || highlights.length > 6 || (strict && highlights.some((highlight: string) => highlight.trim().length > 100))) experienceReasons.push('HIGHLIGHTS_COUNT_INVALID');
+    if (activityHighlightsIssue(highlights, revision?.subType, strict)) experienceReasons.push('HIGHLIGHTS_COUNT_INVALID');
     if (!Array.isArray(revision?.included) || !revision.included.some((item: unknown) => String(item || '').trim())) experienceReasons.push('INCLUDED_MISSING');
     if (!Array.isArray(revision?.notIncluded) || !revision.notIncluded.some((item: unknown) => String(item || '').trim())) experienceReasons.push('NOT_INCLUDED_MISSING');
     if (!editorV2 && revision?.meetingModel === 'FIXED_MEETING_POINT' && !revision.meetingPoint?.trim()) experienceReasons.push('MEETING_POINT_MISSING');
@@ -154,6 +154,17 @@ export class ProductReadinessService {
     if (!variants.length) optionsReasons.push('OPTIONS_MISSING');
     if (strict && variants.some((option: any) => !option.durationMinutes || option.durationMinutes < 1 || !option.name?.trim() || option.name.trim().length > 60))
       optionsReasons.push('OPTION_DETAILS_INVALID');
+
+    if (revision && ['DRAFT', 'UNDER_REVIEW'].includes(revision.status) && variants.some(option => {
+      const venue = option.sourcePayload?.editorLogistics;
+      if (option.pickupIncluded || (!venue?.pinRequired && !venue?.useBasics)) return false;
+      if (typeof venue.venue !== 'string' || !venue.venue.trim() || !validMeetingPin(venue.latitude, venue.longitude)) return true;
+      return venue.useBasics === true && (
+        revision.sourcePayload?.meetingPinConfirmed !== true || !validMeetingPin(revision.lat, revision.lon) ||
+        venue.venue.trim() !== revision.address?.trim() ||
+        Number(venue.latitude) !== Number(revision.lat) || Number(venue.longitude) !== Number(revision.lon)
+      );
+    })) optionsReasons.push('OPTION_VENUE_PIN_REQUIRED');
 
     const ratesReasons: string[] = [];
     const activePlans = variants.flatMap((variant) => variant.ratePlans || []);

@@ -14,7 +14,7 @@ import { AvailabilityChange, VendorAvailabilityService } from './vendor-availabi
 import { RatePlanCalendarService, SaveRatePlanCalendarDto, SaveSellingPeriodDto } from './rate-plan-calendar.service';
 import { CatalogueService } from './catalogue.service';
 import { PRODUCT_PHOTO_UPLOAD_MAX_BYTES } from '../common/product-photo';
-import { ActivityPricesAvailabilityDto, ArchiveVariantDto, BookingQuestionDto, CloneProductDto, ConfirmCloneReviewDto, CreateProductDto, CreateProductDraftDto, CreateProductRevisionDto, ImportProductBatchDto, ImportProductJsonDto, ProductListingQueryDto, ProductMediaDto, ProductMediaUploadDto, ProductQcPublishDto, ProductQueryDto, RejectProductRevisionDto, UpdateBookingQuestionDto, UpdateProductCurrencyDto, UpdateProductMediaRankDto, UpdateProductRevisionDto, UpdateVariantDto, VariantDto, VendorBulkRateUpdateDto } from './catalogue.dto';
+import { ActivityPricesAvailabilityDto, ArchiveVariantDto, BookingQuestionDto, CloneProductDto, ConfirmCloneReviewDto, CreateProductDto, CreateProductDraftDto, CreateProductRevisionDto, ImportProductBatchDto, ImportProductJsonDto, ProductListingQueryDto, ProductMediaDto, ProductMediaUploadDto, ProductQcPublishDto, ProductQueryDto, RejectProductRevisionDto, UpdateBookingQuestionDto, UpdateProductCurrencyDto, UpdateProductMediaRankDto, UpdateProductRevisionDto, UpdateVariantDto, VariantDto, VendorBulkRateUpdateDto, VendorRatePricePreviewDto } from './catalogue.dto';
 import { swaggerExamples } from '../common/swagger-examples';
 
 @Controller()
@@ -139,6 +139,10 @@ export class CatalogueController {
   @Permissions('product.edit')
   importRateBatch(@CurrentUser() user: AuthUser, @Body() dto: VendorBulkRateUpdateDto) { return this.service.importRateBatch(user, dto); }
   @Post('products/:productId/prices-availability/preview') @ApiBody({ description: 'Validates the simplified prices and availability editor without writing catalogue records.', schema: { type: 'object', example: { options: [{ variantId: 'OPTION_ID', pricingUnit: 'PER_PERSON', effectiveFrom: '2026-10-26', effectiveTo: '2027-10-26', travellerPrices: [{ travellerType: 'ADULT', amount: '1200' }], availability: { operatingModel: 'MULTIPLE_SLOTS', timezone: 'Asia/Kolkata', operatingDays: ['MON', 'TUE', 'WED', 'THU', 'FRI'], capacityUnit: 'PERSON', defaultCapacity: 12, slots: [{ slotCode: '10:00', startTime: '10:00', endTime: '12:00' }] } }] } } }) @Permissions('product.view') previewActivityPricesAvailability(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: ActivityPricesAvailabilityDto) { return this.service.previewActivityPricesAvailability(user, id, dto); }
+  @Post('products/:productId/vendor-rate-preview') @Roles(UserRole.VENDOR) @Permissions('product.edit', 'rateplan.edit')
+  vendorRatePricePreview(@CurrentUser() user: AuthUser, @Param('productId') productId: string, @Body() dto: VendorRatePricePreviewDto) {
+    return this.service.vendorRatePricePreview(user, productId, dto);
+  }
   @Get('products/:productId/revisions/:revisionId/guest-preview') @Permissions('product.view')
   guestPreview(@CurrentUser() user: AuthUser, @Param('productId') productId: string, @Param('revisionId') revisionId: string,
     @Query('choice') choice?: string, @Query('month') month?: string, @Query('basket') basket?: string) {
@@ -174,7 +178,14 @@ export class CatalogueController {
   @Get('products/:productId/variants') @Permissions('product.view') variants(@CurrentUser() user: AuthUser, @Param('productId') id: string) { return this.service.variants(user, id); }
   @Get('variants/:id/blueprint') @Permissions('product.view') variantBlueprint(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.getVariantBlueprint(user, id); }
   @Put('variants/:id/blueprint') @Permissions('product.edit') replaceVariantBlueprint(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: Record<string, unknown>) { return this.service.replaceVariantBlueprint(user, id, body); }
-  @Post('products/:productId/variants') @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.variant } }) @Permissions('product.edit') createVariant(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: VariantDto) { return this.service.createVariant(user, id, dto); }
+  @Post('products/:productId/variants')
+  @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.variant } })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'A UUID for retrying a copied option in the specified draft revision.' })
+  @Permissions('product.edit')
+  createVariant(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: VariantDto,
+    @Query('draftRevisionId') draftRevisionId?: string, @Headers('idempotency-key') copyKey?: string) {
+    return this.service.createVariant(user, id, dto, draftRevisionId, copyKey);
+  }
   @Patch('variants/:id') @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.updateVariant } }) @Permissions('product.edit') updateVariant(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: UpdateVariantDto) { return this.service.updateVariant(user, id, dto); }
   @Post('variants/:id/archive') @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.archiveVariant } }) @Permissions('product.edit') archiveVariant(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: ArchiveVariantDto) { return this.service.archiveVariant(user, id, dto); }
   @Get('admin/product-revisions/review') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('product.view') reviewQueue() { return this.service.listReview(); }
