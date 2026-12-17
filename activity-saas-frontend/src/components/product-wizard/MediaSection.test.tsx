@@ -69,7 +69,8 @@ describe('Activity photo upload', () => {
     expect(prepare).toHaveBeenLastCalledWith(source, { ...centered, x: 80 });
     expect((request.mock.calls[0][1]?.body as FormData).get('file')).toBe(crop);
   });
-  it('previews zoom, reset and independent positions using the same frame as the uploaded file', async () => {
+  it('defaults to crop review on mobile and uses the adjusted preview frame for upload', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
     imageDimensions(6000, 4000);
     const drawImage = vi.fn();
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
@@ -78,7 +79,7 @@ describe('Activity photo upload', () => {
     });
     const request = vi.spyOn(api, 'request').mockResolvedValue({} as never);
     render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByLabelText(/Preview and crop/));
+    expect(screen.getByRole('checkbox', { name: 'Preview and crop before uploading' })).toBeChecked();
     const source = new File(['source'], 'landscape.jpg', { type: 'image/jpeg' });
     fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [source] } });
     fireEvent.click(await screen.findByText('Crop'));
@@ -104,7 +105,23 @@ describe('Activity photo upload', () => {
     expect(request).toHaveBeenCalledOnce();
   });
 
+  it('lets mobile vendors turn off crop review and upload a qualifying photo immediately', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const photo = new File(['photo'], 'original.jpg', { type: 'image/jpeg' });
+    vi.spyOn(photoTools, 'prepareProductPhoto').mockResolvedValue({
+      file: photo, naturalWidth: 1800, naturalHeight: 1200, width: 1800, height: 1200, enlarged: false,
+    });
+    const request = vi.spyOn(api, 'request').mockResolvedValue({} as never);
+    render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={vi.fn()} onError={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Preview and crop before uploading' }));
+    fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [photo] } });
+    await screen.findByText('1 uploaded.');
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it('uploads a selection immediately and retries only the failed photo with the same upload ID', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
     vi.spyOn(photoTools, 'prepareProductPhoto').mockImplementation(async file => ({
       file, naturalWidth: 1800, naturalHeight: 1200, width: 1800, height: 1200, enlarged: false,
     }));
@@ -115,6 +132,7 @@ describe('Activity photo upload', () => {
     render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={refresh} onError={vi.fn()} onUploadBusyChange={onUploadBusyChange} />);
 
     const picker = screen.getByRole('button', { name: 'Choose photos' });
+    expect(screen.getByRole('checkbox', { name: 'Preview and crop before uploading' })).not.toBeChecked();
     expect(picker).toHaveAccessibleDescription(/first photo is the cover/);
     fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [
       new File(['photo'], 'cover.heic', { type: 'image/heic' }),

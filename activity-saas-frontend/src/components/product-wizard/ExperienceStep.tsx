@@ -162,7 +162,9 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
     crop?: PhotoCrop;
   };
   const [batch, setBatch] = useState<UploadItem[]>([]);
-  const [reviewPhotos, setReviewPhotos] = useState(false);
+  const [reviewPhotos, setReviewPhotos] = useState(() =>
+    window.matchMedia?.('(max-width: 640px), (hover: none) and (pointer: coarse)').matches ?? false,
+  );
   const [batchStatus, setBatchStatus] = useState('');
   const [dragActive, setDragActive] = useState(false);
   const [previewUrl, setPreviewUrl] = useState('');
