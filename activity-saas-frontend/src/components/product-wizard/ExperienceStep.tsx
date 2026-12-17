@@ -152,7 +152,15 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
   const [url, setUrl] = useState('');
   const [description, setDescription] = useState('');
   const [file, setFile] = useState<File | null>(null);
-  type UploadItem = { id: string; file: File; error?: string; preview?: PreparedPhoto; ready?: File; crop?: number };
+ type UploadItem = {
+  id: string;
+  file: File;
+  error?: string;
+  preview?: PreparedPhoto;
+  ready?: File;
+  crop?: number;
+  zoom?: number;
+};
   const [batch, setBatch] = useState<UploadItem[]>([]);
   const [reviewPhotos, setReviewPhotos] = useState(false);
   const [batchStatus, setBatchStatus] = useState('');
@@ -217,14 +225,39 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
       for (const item of items) {
         let ready = item.ready;
         try {
-          if (!ready) {
-            const photo = await prepareProductPhoto(item.file, item.crop);
-            if (item.crop == null && (photo.enlarged || reviewPhotos)) {
-              pending.push({ ...item, preview: photo, error: undefined });
-              continue;
-            }
-            ready = photo.file;
-          }
+if (!ready) {
+const photo = await prepareProductPhoto(
+  item.file,
+  item.crop,
+  item.zoom ?? 1
+);
+
+  const isOversized =
+    photo.naturalWidth > PRODUCT_PHOTO_MIN_WIDTH ||
+    photo.naturalHeight > PRODUCT_PHOTO_MIN_HEIGHT;
+
+  const requiresCrop =
+    photo.naturalWidth * PRODUCT_PHOTO_MIN_HEIGHT !==
+    photo.naturalHeight * PRODUCT_PHOTO_MIN_WIDTH;
+
+  const shouldReview =
+    photo.enlarged ||
+    reviewPhotos ||
+    isOversized ||
+    requiresCrop;
+
+  if (item.crop == null && shouldReview) {
+    pending.push({
+      ...item,
+      preview: photo,
+      error: undefined
+    });
+
+    continue;
+  }
+
+  ready = photo.file;
+}
           const body = new FormData();
           body.append('file', ready);
           body.append('uploadId', item.id);
@@ -363,7 +396,19 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
     {batch.length > 0 && <div className="product-photo-failures">
       {batch.map(item => item.preview
         ? <PhotoAdjustment key={item.id} photo={item.preview} disabled={busy || locked}
-            onApply={crop => void uploadBatch([{ ...item, crop, ready: crop == null ? item.preview?.file : undefined }])}
+onApply={(crop, zoom = 1) =>
+  void uploadBatch([
+    {
+      ...item,
+      crop,
+      zoom,
+      ready:
+        crop == null
+          ? item.preview?.file
+          : undefined
+    }
+  ])
+}
             onReplace={file => replacePhoto(item.id, file)} onDismiss={() => dismissPhoto(item.id)} />
         : <fieldset key={item.id} disabled={busy || locked} className="photo-actions photo-failure">
             <div><b>{item.file.name}</b><small className="field-error">{item.error}</small></div>

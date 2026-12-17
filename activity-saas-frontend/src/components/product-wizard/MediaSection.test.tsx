@@ -23,6 +23,63 @@ function renderMedia() {
   return { input, refresh };
 }
 describe('Activity photo upload', () => {
+  it('crops excess width from a large landscape photo', () => {
+    const frame = photoTools.photoFrame(
+      4000,
+      2000,
+      50
+    );
+
+    expect(frame.w).toBe(3000);
+    expect(frame.h).toBe(2000);
+    expect(frame.x).toBe(500);
+    expect(frame.y).toBe(0);
+  });
+  it('crops excess height from a large portrait photo', () => {
+    const frame = photoTools.photoFrame(
+      2000,
+      4000,
+      50
+    );
+
+    expect(frame.w).toBe(2000);
+    expect(frame.h).toBeCloseTo(1333.33, 2);
+    expect(frame.y).toBeCloseTo(1333.33, 2);
+  });
+  it('allows zoom cropping for a 3:2 photo', () => {
+    const frame = photoTools.photoFrame(
+      6000,
+      4000,
+      50,
+      2
+    );
+
+    expect(frame.w).toBe(3000);
+    expect(frame.h).toBe(2000);
+    expect(frame.x).toBe(1500);
+    expect(frame.y).toBe(1000);
+  });
+  it('prevents zoom from reducing image quality below the minimum', () => {
+    const frame = photoTools.photoFrame(
+      3000,
+      2000,
+      50,
+      10
+    );
+
+    expect(frame.width).toBeGreaterThanOrEqual(1500);
+    expect(frame.height).toBeGreaterThanOrEqual(1000);
+  });
+  it('keeps the crop position within the image', () => {
+    const frame = photoTools.photoFrame(
+      4000,
+      2000,
+      150
+    );
+
+    expect(frame.x).toBe(1000);
+    expect(frame.y).toBe(0);
+  });
   it('fits common wide originals without stretching and crops from the selected edge', () => {
     const frame = photoTools.photoFrame(1599, 899);
     expect(frame).toMatchObject({ width: 1779, height: 1000, enlarged: true });

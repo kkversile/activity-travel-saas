@@ -5,10 +5,16 @@ export type PreparedPhoto = Awaited<ReturnType<typeof prepareProductPhoto>>;
 
 export default function PhotoAdjustment({ photo, disabled, onApply, onReplace, onDismiss }: {
   photo: PreparedPhoto; disabled: boolean;
-  onApply: (position?: number) => void; onReplace: (file: File) => void; onDismiss: () => void;
+ onApply: (
+  position?: number,
+  zoom?: number
+) => void;
+
+onReplace: (file: File) => void; onDismiss: () => void;
 }) {
   const [crop, setCrop] = useState(false);
-  const [position, setPosition] = useState(50);
+const [position, setPosition] = useState(50);
+const [zoom, setZoom] = useState(1);
   const [url, setUrl] = useState('');
   useEffect(() => {
     const src = URL.createObjectURL(photo.file);
@@ -27,14 +33,71 @@ export default function PhotoAdjustment({ photo, disabled, onApply, onReplace, o
       <p>{crop ? 'Crop to a 3:2 frame. Move the slider to choose what stays in the photo.'
         : photo.enlarged ? 'Auto-adjust keeps the full photo and resizes it to ' + width + ' × ' + height + ' px. Check that it still looks sharp.'
         : 'Keep the full photo or choose a 3:2 crop.'}</p>
-      {crop && <label>{wide ? 'Horizontal position' : 'Vertical position'}
-        <input type="range" min="0" max="100" value={position} onChange={e => setPosition(Number(e.target.value))} />
-      </label>}
+      {crop && (
+  <>
+    <label>
+      {wide ? 'Horizontal position' : 'Vertical position'}
+
+      <input
+        type="range"
+        min="0"
+        max="100"
+        value={position}
+        onChange={e =>
+          setPosition(Number(e.target.value))
+        }
+      />
+    </label>
+
+    <label>
+      Zoom ({zoom.toFixed(2)}×)
+
+      <input
+        type="range"
+        min="1"
+        max={Math.max(
+          1,
+          Math.min(
+            naturalWidth / 1500,
+            naturalHeight / 1000
+          )
+        )}
+        step="0.01"
+        value={zoom}
+        onChange={e =>
+          setZoom(Number(e.target.value))
+        }
+      />
+    </label>
+
+    <button
+      type="button"
+      className="btn small"
+      onClick={() => {
+        setPosition(50);
+        setZoom(1);
+      }}
+    >
+      Reset crop
+    </button>
+  </>
+)}
       <div className="photo-actions">
-        <button className="btn primary small" type="button" onClick={() => onApply(crop ? position : undefined)}>
+        <button className="btn primary small" type="button" onClick={() =>
+  onApply(
+    crop ? position : undefined,
+    crop ? zoom : 1
+  )
+}>
           {crop ? 'Crop & upload' : photo.enlarged ? 'Auto-adjust & upload' : 'Upload photo'}
         </button>
-        {naturalWidth * 2 !== naturalHeight * 3 && <button type="button" className="btn small" onClick={() => setCrop(!crop)}>{crop ? 'Full photo' : 'Crop'}</button>}
+<button
+  type="button"
+  className="btn small"
+  onClick={() => setCrop(current => !current)}
+>
+  {crop ? 'Full photo' : 'Crop'}
+</button>
         <ReplacePhoto onReplace={onReplace} />
         <button type="button" className="link-button" onClick={onDismiss}>Dismiss</button>
       </div>
