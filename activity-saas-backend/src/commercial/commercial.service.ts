@@ -15,7 +15,8 @@ import type { AgentTierDefault } from '../common/agent-tier-defaults';
 import { commissionBoostVersionWhere, currentCommissionBoost } from './current-commission-boost';
 import { openDatedValidity } from "../bookings/open-dated";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { CommercialRuleKind, CommercialRuleVersionStatus, CommercialScopeType, CommercialStackingMode, CommercialVersionStatus, DistributionChannelType, Prisma, TenantKind } from '@prisma/client';
+import { CommercialRuleKind, CommercialRuleVersionStatus, CommercialScopeType, CommercialStackingMode, CommercialVersionStatus, DistributionChannelType, Prisma, SupplierCommercialModel, TenantKind } from '@prisma/client';
+import type { VendorRatePricePreviewDto } from '../catalogue/catalogue.dto';
 import { AuthUser } from '../common/auth.types';
 import { requireTenant } from '../common/tenant';
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier, publicIdentifierMap } from '../common/public-identifiers';
@@ -60,6 +61,9 @@ const loadQuoteData: QuoteRead = (_key, lookup) => lookup();
 type CommissionBoostPreview = { versionId: string; expectedBookings?: number };
 type CommercialPreview = { vendorPromotion?: VendorPromotionPreviewDto | null; commissionBoost?: CommissionBoostPreview;
   agentTier?: Pick<AgentTierDefault, 'name' | 'commissionPercent'> };
+type PricingScope = {
+  productId: string; tenantId: string; revisionId: string | null; variantId?: string; ratePlanId?: string;
+};
 type CalculatedQuote = ReturnType<CommercialCalculatorService['calculate']>;
 type CommissionBoostEstimate =
   | { status: 'OUTSIDE_BOOST' | 'QUOTE_UNAVAILABLE' }
@@ -254,7 +258,7 @@ export class CommercialService {
   }
 
   private async resolveRules(input: QuoteDto, client: PrismaService | Prisma.TransactionClient = this.prisma,
-    read: QuoteRead = loadQuoteData, previewAgentTier?: string) {
+    read: QuoteRead = loadQuoteData, previewAgentTier?: string, scope?: PricingScope) {
     const date = new Date(input.serviceDate);
     const channel = input.channel ? await read('channel:' + input.channel, () =>
       client.distributionChannel.findUnique({ where: { code: input.channel }, select: { id: true, code: true, type: true, active: true } })) : null;
@@ -265,12 +269,18 @@ export class CommercialService {
       where: { archivedAt: null, versions: { some: active } },
       include: { versions: { where: active, orderBy: { versionNumber: 'desc' } }, agentGroup: { include: { members: true } } },
     }));
-    const plan = await read('plan:' + input.ratePlanId, () => client.ratePlan.findUnique({
-      where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } },
-    }));
-    if (!plan) throw new NotFoundException('Rate plan not found');
+    if (!scope) {
+      const plan = await read('plan:' + input.ratePlanId, () => client.ratePlan.findUnique({
+        where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } },
+      }));
+      if (!plan) throw new NotFoundException('Rate plan not found');
+      scope = {
+        productId: plan.variant.productId, tenantId: plan.variant.product.tenantId,
+        revisionId: plan.variant.product.currentRevisionId, variantId: plan.variantId, ratePlanId: plan.id,
+      };
+    }
     const groupIds = input.agentTenantId ? (await client.agentGroupMember.findMany({ where: { agentTenantId: input.agentTenantId, agentGroup: { active: true } }, select: { agentGroupId: true } })).map((g) => g.agentGroupId) : [];
-    const revisionId = plan.variant.product.currentRevisionId;
+    const revisionId = scope.revisionId;
     const categoryCity = revisionId && candidates.some(rule => rule.scopeType === 'CATEGORY_CITY')
       ? await read('commercial-scope-listing:' + revisionId, () => client.productRevision.findFirst({
           where: { id: revisionId, status: 'PUBLISHED' }, select: categoryCitySelect,
@@ -282,8 +292,8 @@ export class CommercialService {
           where: { tenantId: agentTenantId }, select: { tier: true },
         })) : null;
     const tier = (previewAgentTier ?? agent?.tier)?.trim().toLowerCase();
-    const ids: Record<string, string | undefined> = { VENDOR: plan.variant.product.tenantId, PRODUCT: plan.variant.productId,
-      VARIANT: plan.variantId, RATE_PLAN: plan.id, AGENT: agentTenantId };
+    const ids: Record<string, string | undefined> = { VENDOR: scope.tenantId, PRODUCT: scope.productId,
+      VARIANT: scope.variantId, RATE_PLAN: scope.ratePlanId, AGENT: agentTenantId };
     const specificity: Record<CommercialScopeType, number> = {
       GLOBAL: 0, VENDOR: 1, CATEGORY_CITY: 2, PRODUCT: 3, VARIANT: 4, RATE_PLAN: 5, AGENT_TIER: 6, AGENT_GROUP: 7, AGENT: 8,
     };
@@ -314,6 +324,35 @@ export class CommercialService {
       selected.push(...top.map((x) => ({ rule: { ...x.r, versions: [x.v] }, config: x.v.config })));
     }
     return selected;
+  }
+
+  async vendorBasePricePreview(scope: PricingScope, dto: VendorRatePricePreviewDto, agreement: {
+    currency: string; supplierModel: SupplierCommercialModel; supplierCommissionPercent: number | null;
+    agreementCommissionBeforeBoost?: number | null;
+  }) {
+    const channel = 'VOYA_AGENT';
+    const ratePlanId = scope.ratePlanId ?? '';
+    const serviceDate = new Date(dto.serviceDate + 'T00:00:00Z');
+    const rules = (await this.resolveRules({ ratePlanId, serviceDate: serviceDate.toISOString(), channel } as QuoteDto,
+      this.prisma, loadQuoteData, undefined, scope)).filter(item => item.rule.kind !== 'PROMOTION');
+    const perPerson = dto.pricingUnit === 'PER_PERSON';
+    const rows = dto.rows.map(({ ticket, band, amount, mrp }) => {
+      const quote = this.calculator.calculate({
+        ratePlanId, serviceDate, units: 1, channel, agentFacingRequired: false,
+        travellers: perPerson ? [{ travellerType: ticket, quantity: 1 }] : [],
+      }, {
+        ...agreement, pricingUnit: dto.pricingUnit, bookingMode: 'INSTANT',
+        travellerPrices: perPerson ? [{ travellerType: ticket, amount }] : [],
+        supplierBaseAmount: amount,
+        sourcePayload: { editorV2: true, agreementPricing: true, ...(mrp !== undefined && { ticketMrp: { [ticket]: mrp } }) },
+      }, rules);
+      return {
+        ticket, band, guestPays: quote.ready ? quote.finalAmount : null,
+        youReceive: quote.supplier!.vendorPayable,
+        ...(agreement.supplierModel === 'COMMISSIONABLE' && { commission: quote.supplier!.commission }),
+      };
+    });
+    return { currency: agreement.currency, commissionPercent: agreement.supplierCommissionPercent, rows };
   }
 
   async guestListingPrices(input: { activityStartsAt?: Date | null; ratePlanId: string; serviceDate: Date; slotCode?: string; scheduleTemplateId: string },

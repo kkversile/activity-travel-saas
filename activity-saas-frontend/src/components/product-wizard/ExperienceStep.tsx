@@ -1,7 +1,8 @@
+import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from '../../../../activity-saas-backend/src/common/product-photo';
 import SuggestedPhotos from './SuggestedPhotos';
 import IllustrationPicker from './IllustrationPicker';
 import PhotoAdjustment, { ReplacePhoto, type PreparedPhoto } from './PhotoAdjustment';
-import { prepareProductPhoto, PRODUCT_PHOTO_ACCEPT } from './prepareProductPhoto';
+import { prepareProductPhoto, PRODUCT_PHOTO_ACCEPT, PRODUCT_PHOTO_SOURCE_MAX_MB } from './prepareProductPhoto';
 import VendorItineraryField from './VendorItineraryField';
 import { loadItinerary } from './vendorItinerary';
 import { useInlineValidation, type FieldErrors } from './inline-validation';
@@ -138,14 +139,13 @@ export function ItinerarySection({ revisionId, locked, singleProduct, adminConte
   return <section ref={itineraryRef} className="experience-subcard itinerary-section"><div className="experience-card-heading"><div><h4>Itinerary stops</h4><p>In visiting order.</p></div>{!locked && <div><FieldFeedback error={validation.error('stops')}><button type="button" className="btn small" disabled={busy || !loaded} onClick={() => { onContentDirty?.(); setStops((current) => [...current, emptyItineraryStop()]); }}>+ Add stop</button></FieldFeedback></div>}</div>{loaded && <div className="itinerary-table-wrap"><table className="itinerary-table"><thead><tr><th>#</th><th>Stop</th><th>Nature of stop</th><th>Time at stop</th><th>Travel to next</th><th>Ticket</th><th /></tr></thead><tbody>{stops.map((stop, index) => <tr key={stop.id || index}><td>{index + 1}</td><td><FieldFeedback error={validation.error("name-" + index)}><input aria-label={"Stop name " + (index + 1)} value={stop.stopName} disabled={locked} onChange={(e) => update(index, 'stopName', e.target.value)} placeholder="Meeting point or attraction" /></FieldFeedback></td><td><select value={stop.stopType} disabled={locked} onChange={(e) => update(index, 'stopType', e.target.value)}><option value="entry">Entry</option><option value="guided">Guided</option><option value="free_time">Free time</option><option value="photo">Photo stop</option><option value="pass_by">Pass by</option><option value="MEETING_POINT">Meeting point (legacy)</option><option value="ACTIVITY">Activity (legacy)</option><option value="MEAL">Meal (legacy)</option><option value="TRANSFER">Transfer (legacy)</option><option value="ATTRACTION">Attraction (legacy)</option><option value="FREE_TIME">Free time (legacy)</option></select></td><td><FieldFeedback error={validation.error("stay-" + index)}><input aria-label={"Time at stop " + (index + 1)} type="number" min="0" value={stop.stayDurationMinutes} disabled={locked} onChange={(e) => update(index, 'stayDurationMinutes', e.target.value)} placeholder="min" /></FieldFeedback></td><td><input type="number" min="0" value={stop.travelTimeToNextMinutes} disabled={locked} onChange={(e) => update(index, 'travelTimeToNextMinutes', e.target.value)} placeholder="min" /></td><td><input value={stop.ticketPolicy} disabled={locked} onChange={(e) => update(index, 'ticketPolicy', e.target.value)} placeholder="Included / own expense" /></td><td>{!locked && <button type="button" className="link-button" onClick={() => { onContentDirty?.(); setStops((current) => current.filter((_, stopIndex) => stopIndex !== index)); }}>Remove</button>}</td></tr>)}</tbody></table></div>}{loaded && !stops.length && <p className="experience-help">No itinerary stops yet. Add only supplier-confirmed stops.</p>}{loaded && <details className="advanced-details"><summary>Replacement stops (optional)</summary><div className="experience-advanced-content">{stops.map((stop, index) => <Field key={stop.id || index} label={`${index + 1}. ${stop.stopName || 'Unnamed stop'}`} hint="Use only a supplier-confirmed replacement."><input value={stop.replacementStop} disabled={locked} onChange={(e) => update(index, 'replacementStop', e.target.value)} placeholder="If unavailable" /></Field>)}</div></details>}{!locked && <div className="experience-footer-actions"><button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save itinerary'}</button></div>}<p className="experience-help">Replacement stop if one is closed: <b>Enter a supplier-confirmed replacement.</b></p></section>;
 }
 
-export function MediaSection({ form, revision, locked, editorV2, onRefresh, onError, onUploadBusyChange, coverError }: {
+export function MediaSection({ form, revision, locked, editorV2, onRefresh, onError, onUploadBusyChange }: {
   editorV2?: boolean;
   form?: WizardStepProps['revisionForm'];
   revision: NonNullable<WizardStepProps['snapshot']['revision']>;
   locked: boolean;
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
-  coverError?: string;
   onUploadBusyChange?: (busy: boolean) => void;
 }) {
   const [kind, setKind] = useState<'IMAGE' | 'VIDEO'>('IMAGE');
@@ -327,12 +327,16 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
         sources: orderedMedia.flatMap(media => media.sourceUrl ? [media.sourceUrl] : []),
         onBusy: value => { setBusy(value); onUploadBusyChange?.(value); } }} />}
     {editorV2 && !locked ? <>
+      <p className="experience-help" id="photo-upload-requirements">
+        Aim for at least {PRODUCT_PHOTO_MIN_WIDTH} × {PRODUCT_PHOTO_MIN_HEIGHT} px. JPEG, PNG, WebP, HEIC or HEIF · up to {PRODUCT_PHOTO_SOURCE_MAX_MB} MB each.
+        {' '}Use originals without watermarks. You can save and continue without a cover photo. Add one before submitting for review.
+      </p>
       <input ref={uploadInputRef} type="file" multiple hidden aria-label="Photo files" disabled={busy}
         accept={PRODUCT_PHOTO_ACCEPT} onChange={event => selectBatch(event.target.files)} />
       <label className="wizard-check photo-review-choice"><input type="checkbox" checked={reviewPhotos} disabled={busy}
         onChange={event => setReviewPhotos(event.target.checked)} /> Preview and crop before uploading</label>
       <button type="button" className={`product-photo-picker${dragActive ? ' is-dragging' : ''}`} disabled={busy}
-        aria-labelledby="photo-upload-label" aria-invalid={coverError ? true : undefined} aria-describedby={"photo-upload-hint photo-upload-requirements" + (coverError ? " photo-cover-error" : "")} onClick={() => uploadInputRef.current?.click()}
+        aria-labelledby="photo-upload-label" aria-describedby="photo-upload-hint photo-upload-requirements" onClick={() => uploadInputRef.current?.click()}
         onDragOver={event => {
           if (!event.dataTransfer.types.includes('Files')) return;
           event.preventDefault();
@@ -350,10 +354,6 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
         <span id="photo-upload-label"><span aria-hidden="true">↑ </span>Choose photos</span>
         <small id="photo-upload-hint">or drop several at once · first photo is the cover</small>
       </button>
-      {coverError && <small className="field-error" role="alert" id="photo-cover-error">{coverError}</small>}
-      <p className="experience-help" id="photo-upload-requirements">
-        JPEG, PNG, WebP, HEIC or HEIF · up to 30 MB each. Use original photos without watermarks. We optimise uploads and offer adjustments for photos just below 1500 × 1000 px.
-      </p>
     </> : !editorV2 && <div className="experience-notice"><b>Image requirements:</b> JPEG, PNG or WebP · 1500 × 1000 px minimum · 1–10 MB per image. No watermarks or generic destination shots.</div>}
     {!firstPhotoId && !editorV2 && <p id="photo-step-next-hint" className="experience-step-requirement" role="note">Add at least one qualifying image to enable Next.</p>}
     {mediaError && <div id="media-upload-error" className="media-local-error" role="alert">{mediaError}</div>}

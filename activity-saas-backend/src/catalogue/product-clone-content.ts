@@ -95,14 +95,16 @@ export function cloneRevisionContent(
 }
 
 export async function clearCloneOptionLocations(tx: Prisma.TransactionClient, productId: string) {
-  const variants = await tx.productVariant.findMany({ where: { productId, archivedAt: null }, select: { id: true, sourcePayload: true } });
+  const variants = await tx.productVariant.findMany({ where: { productId, archivedAt: null }, select: { id: true, pickupIncluded: true, sourcePayload: true } });
   for (const variant of variants) {
     const source = jsonObject(variant.sourcePayload);
     const logistics = jsonObject(source.editorLogistics);
     const { venue, latitude, longitude, endVenue, farPickupFee, pickupPostalZones, useBasics, sameEnd, ...settings } = logistics;
     await tx.productVariant.update({ where: { id: variant.id }, data: {
       pickupInput: null, pickupTimings: null, dropoffTimings: null, version: { increment: 1 },
-      ...(source.editorLogistics ? { sourcePayload: { ...source, editorLogistics: settings } as Prisma.InputJsonObject } : {}),
+      ...((source.editorLogistics || !variant.pickupIncluded) ? { sourcePayload: {
+        ...source, editorLogistics: { ...settings, ...(!variant.pickupIncluded ? { pinRequired: true } : {}) },
+      } as Prisma.InputJsonObject } : {}),
     } });
   }
 }

@@ -20,8 +20,8 @@ function time(value?: string) {
   return (Number(hour) % 12 || 12) + ':' + minute + (Number(hour) >= 12 ? ' PM' : ' AM');
 }
 
-export default function GuestPreview({ form, snapshot, close }: {
-  form: RevisionForm; snapshot: WizardSnapshot; close: () => void;
+export default function GuestPreview({ form, snapshot, operatorName, close }: {
+  form: RevisionForm; snapshot: WizardSnapshot; operatorName?: string; close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [month, setMonth] = useState(() => new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Kolkata'}).slice(0,7));
@@ -87,6 +87,7 @@ export default function GuestPreview({ form, snapshot, close }: {
               {item.sourceType === 'AI_GENERATED' ? 'AI illustration' : 'Photo'} {index + 1}</button>)}</div>}
           <h2>{form.productName}</h2>
           <small>{[form.cityName, form.stateName, session?.duration && session.duration + ' min'].filter(Boolean).join(' · ')}</small>
+          {operatorName && <p>Operated by {operatorName}</p>}
           <p>{form.shortDescription}</p>
           {text.map(([label,value]) => typeof label === 'string' && value && <details key={label}>
             <summary>{label}</summary><p>{value}</p></details>)}

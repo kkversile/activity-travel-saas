@@ -33,13 +33,14 @@ import {
   Optional,
 } from "@nestjs/common";
 import { createHash, randomUUID } from "crypto";
+import { isUUID } from "class-validator";
 import { importMediaIssues, importOptionBookingDefaults, importProductCurrency, isImportDate, isMoneyAmount, MONEY_AMOUNT_GUIDANCE, normalizeImportChoices } from "../common/product-import-contract";
 import { destinationIssue, productDestinationKey, resolveProductDestination, PRODUCT_IMPORT_REQUIRED_FIELDS } from '../common/product-entry-contract';
 import { clearCloneOptionLocations, cloneContentInclude, cloneRevisionContent, copyCloneRelations } from './product-clone-content';
 import { copyClonePricing } from './product-clone-pricing';
 import { cloneSetupState, assertCloneSetupIdle, readCloneProgress, retryCloneAvailability } from './product-clone-availability';
 import { assertCloneCommercialCurrent, assertCloneReviewComplete, cloneLocationReviewSections, cloneWarnings } from './product-clone-review';
-import { validVendorPricingAgreement } from './vendor-pricing-agreement';
+import { assertExpectedSupplierModel, validVendorPricingAgreement } from './vendor-pricing-agreement';
 import { hasPermission } from '../common/permissions';
 import { ProductDestinationsService } from './product-destinations.service';
 import { lockActivityTaxonomy, protectTaxonomySelection, type TaxonomySelection } from '../common/activity-taxonomy-lock';
@@ -1297,6 +1298,46 @@ export class CatalogueService {
       } } } },
     });
     return this.commercial?.listingPrices(variants, guestEligibilityOf(revision.sourcePayload)?.minAge) ?? [];
+  }
+
+  async vendorRatePricePreview(user: AuthUser, productId: string, dto: import('./catalogue.dto').VendorRatePricePreviewDto) {
+    const product = await this.product(user, productId);
+    if (dto.variantId || dto.ratePlanId) {
+      const variant = dto.variantId && await this.prisma.productVariant.findFirst({
+        where: {
+          id: dto.variantId, productId, archivedAt: null,
+          ...(dto.ratePlanId && { ratePlans: { some: { id: dto.ratePlanId, status: 'ACTIVE' } } }),
+        },
+        select: { id: true },
+      });
+      if (!variant) throw new NotFoundException('Rate plan option not found');
+    }
+    const agreement = await this.prisma.vendorProfile.findUnique({
+      where: { tenantId: product.tenantId },
+      select: { defaultSupplierModel: true, defaultSupplierCommissionPercent: true },
+    });
+    if (!agreement?.defaultSupplierModel || !validVendorPricingAgreement(agreement) || !this.commercial) {
+      throw new ConflictException('A vendor pricing agreement is required to preview rates.');
+    }
+    assertExpectedSupplierModel(dto.expectedSupplierModel, agreement.defaultSupplierModel);
+    const net = agreement.defaultSupplierModel === 'NET_RATE';
+    const basePercent = net ? null : Number(agreement.defaultSupplierCommissionPercent);
+    const boost = basePercent !== null && dto.commissionPercent !== undefined && dto.commissionPercent > basePercent
+      ? dto.commissionPercent : undefined;
+    if (dto.rows.some(row => (row.ticket === 'GROUP') === (dto.pricingUnit === 'PER_PERSON') ||
+      !Number.isInteger(Number(row.amount)) || Number(row.amount) < (row.ticket === 'INFANT' ? 0 : 1) ||
+      (net && row.mrp == null) || (row.mrp != null && Number(row.mrp) < Number(row.amount)))) {
+      throw new BadRequestException('Enter a valid base price and MRP for each ticket.');
+    }
+    return this.commercial.vendorBasePricePreview({
+      productId, tenantId: product.tenantId, revisionId: product.currentRevisionId,
+      variantId: dto.variantId, ratePlanId: dto.ratePlanId,
+    }, dto, {
+      currency: product.currency,
+      supplierModel: agreement.defaultSupplierModel,
+      supplierCommissionPercent: boost ?? basePercent,
+      agreementCommissionBeforeBoost: boost === undefined ? undefined : basePercent,
+    });
   }
 
   private async toListingItem(user: AuthUser, product: any) {
@@ -5871,6 +5912,9 @@ export class CatalogueService {
         if (usesAgreement && !validVendorPricingAgreement(agreement)) {
           throw new ConflictException('Ask your account manager to configure the vendor pricing agreement before saving rates.');
         }
+        for (const option of dto.options) {
+          assertExpectedSupplierModel(option.expectedSupplierModel, option.agreementPricing ? agreement?.defaultSupplierModel : null);
+        }
         const agreementTerms = (option: ActivityPriceOptionDto) => option.agreementPricing ? {
           supplierModel: agreement!.defaultSupplierModel!,
           supplierCommissionPercent: agreement!.defaultSupplierModel === 'COMMISSIONABLE' ? agreement!.defaultSupplierCommissionPercent : null,
@@ -6343,12 +6387,11 @@ export class CatalogueService {
             effectiveFrom,effectiveTo,value:{kind:'candidate',option,data:candidateData},
           });
           const used = new Set<string>();
-          let latestNumber = Math.max(
-            latestKnownVersion,
-            ...editableVersions.map((version: any) =>
-              Number(version.versionNumber || 0),
-            ),
-          );
+          // Retired versions still reserve their numbers, even though the editor cannot load them.
+          const numbering = await tx.ratePlanCommercialVersion.aggregate({
+            where: { ratePlanId: plan.id }, _max: { versionNumber: true },
+          });
+          let latestNumber = numbering._max.versionNumber ?? 0;
           const versionIds: string[] = [];
           let candidateVersion: any;
           for (const range of desired) {
@@ -7139,20 +7182,26 @@ export class CatalogueService {
     }
   }
 
-  async createVariant(user: AuthUser, productId: string, dto: VariantDto) {
+  async createVariant(user: AuthUser, productId: string, dto: VariantDto, draftRevisionId?: string, copyKey?: string) {
     const product = await this.product(user, productId);
+    if (draftRevisionId !== undefined && (typeof draftRevisionId !== 'string' || !draftRevisionId.trim())) {
+      throw new BadRequestException('Provide the draft revision ID for the copied option.');
+    }
+    if (copyKey !== undefined && (!draftRevisionId || !isUUID(copyKey, '4'))) {
+      throw new BadRequestException('Retrying a copied option requires a draft revision ID and a UUID idempotency key.');
+    }
     const { sourcePayload, ...rest } = dto;
     this.validateVariantLogistics(sourcePayload, dto.pickupIncluded, true);
     try {
-      const created = await this.prisma.$transaction(async (tx) => {
+      const result = await this.prisma.$transaction(async (tx) => {
         await assertCloneSetupIdle(tx, productId);
         const revision = await tx.productRevision.findFirst({
-          where: { productId, status: ProductRevisionStatus.DRAFT },
+          where: { productId, status: ProductRevisionStatus.DRAFT, ...(draftRevisionId && { id: draftRevisionId }) },
           orderBy: { versionNumber: "desc" },
         });
         if (!revision)
           throw new ConflictException(
-            "Start a draft revision before adding options",
+            draftRevisionId ? "The source draft changed. Reload it before copying the option." : "Start a draft revision before adding options",
           );
         await tx.$queryRaw(
           Prisma.sql`SELECT "id" FROM "public"."ProductRevision" WHERE "id" = ${revision.id} FOR UPDATE`,
@@ -7161,11 +7210,22 @@ export class CatalogueService {
           where: { id: revision.id },
         });
         this.assertMutableRevision(lockedRevision);
+        if (copyKey) {
+          const existing = await tx.productVariant.findUnique({ where: { id: copyKey } });
+          if (existing) {
+            if (existing.productId !== productId || existing.revisionId !== revision.id ||
+              existing.variantCode !== dto.variantCode || existing.archivedAt || existing.status === VariantStatus.ARCHIVED) {
+              throw new ConflictException('This option copy key has already been used.');
+            }
+            return { variant: existing, replayed: true };
+          }
+        }
         const created = await tx.productVariant.create({
           data: {
             productId,
             revisionId: revision.id,
             ...rest,
+            ...(copyKey && { id: copyKey }),
             ...(sourcePayload
               ? { sourcePayload: sourcePayload as Prisma.InputJsonValue }
               : {}),
@@ -7195,10 +7255,11 @@ export class CatalogueService {
           },
         });
         await this.tagAdminRevisionEdit(tx, revision.id, user, [`options.${created.variantCode}`]);
-        return created;
+        return { variant: created, replayed: false };
       });
-      if (created.revisionId) await this.notifyAdminRevisionEdited(created.revisionId, user);
-      return created;
+      if (result.replayed) return { ...result.variant, replayed: true };
+      if (result.variant.revisionId) await this.notifyAdminRevisionEdited(result.variant.revisionId, user);
+      return result.variant;
     } catch (error: any) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&

@@ -18,6 +18,36 @@ function service() {
   return { service: catalogue, prisma, tx, audit, outbox, storage };
 }
 
+describe('Vendor rate price preview', () => {
+  const dto = { pricingUnit: 'PER_PERSON', serviceDate: '2027-05-01', variantId: 'v1', ratePlanId: 'rate1',
+    commissionPercent: 18, rows: [{ ticket: 'ADULT', band: 'indian', amount: '1200' }] } as const;
+
+  it('uses the verified product and active vendor agreement without saving changes', async () => {
+    const s = service();
+    s.prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1', outletId: 'outlet', currency: 'INR', currentRevisionId: 'r1' });
+    s.prisma.productVariant.findFirst.mockResolvedValue({ id: 'v1' });
+    s.prisma.vendorProfile = { findUnique: jest.fn().mockResolvedValue({
+      defaultSupplierModel: 'COMMISSIONABLE', defaultSupplierCommissionPercent: 20,
+    }) };
+    const vendorBasePricePreview = jest.fn().mockResolvedValue({ rows: [] });
+    Object.assign(s.service, { commercial: { vendorBasePricePreview } });
+    await s.service.vendorRatePricePreview(vendor, 'p1', { ...dto, rows: [...dto.rows] });
+    expect(s.prisma.product.findFirst).toHaveBeenCalledWith({ where: { id: 'p1', tenantId: 't1', deletedAt: null } });
+    expect(s.prisma.productVariant.findFirst).toHaveBeenCalledWith({
+      where: { id: 'v1', productId: 'p1', archivedAt: null, ratePlans: { some: { id: 'rate1', status: 'ACTIVE' } } },
+      select: { id: true },
+    });
+    expect(vendorBasePricePreview).toHaveBeenCalledWith({
+      productId: 'p1', tenantId: 't1', revisionId: 'r1', variantId: 'v1', ratePlanId: 'rate1',
+    }, expect.anything(), expect.objectContaining({ currency: 'INR', supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: 20 }));
+    expect(s.prisma.$transaction).not.toHaveBeenCalled();
+
+    s.prisma.productVariant.findFirst.mockResolvedValue(null);
+    await expect(s.service.vendorRatePricePreview(vendor, 'p1', { ...dto, rows: [...dto.rows] })).rejects.toThrow('Rate plan option not found');
+    expect(vendorBasePricePreview).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('catalogue hierarchy and revision state machine', () => {
   describe('draft itinerary', () => {
     function draft() {

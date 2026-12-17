@@ -19,8 +19,9 @@ it('switches departure and category, labels AI images and clears stale quotes', 
     return { sessions, selected: later ? 'b' : 'a', prices: [{ ticket: 'ADULT', band: 'indian', amount: '810' },
       { ticket: 'ADULT', band: 'saarc', amount: later ? null : '920', mrp: '980' }], cancellation: 'Refund up to 24 hours before.', amendments: later ? 'No date changes.' : undefined } as never;
   });
-  render(<GuestPreview snapshot={snapshot} form={{ ...emptyRevisionForm, productName: 'Walk' }} close={vi.fn()}/>);
+  render(<GuestPreview snapshot={snapshot} form={{ ...emptyRevisionForm, productName: 'Walk' }} operatorName="Sunrise Experiences" close={vi.fn()}/>);
   const preview = within(screen.getByRole('dialog'));
+  expect(preview.getByText('Operated by Sunrise Experiences')).toBeVisible();
   expect(await preview.findByText('₹810')).toBeVisible();
   const choices = preview.getAllByRole('button',{name:/01-01-27/});
   expect(choices.map(button => button.textContent?.split('01-01-27')[0])).toEqual(['Morning','Midday','Afternoon']);

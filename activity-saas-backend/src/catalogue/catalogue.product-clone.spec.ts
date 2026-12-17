@@ -328,6 +328,99 @@ describeDatabase('clone through HTTP and PostgreSQL', () => {
       data: { nextRetryAt: new Date(now.getTime() - 600_000) } });
   }
 
+  it('saves an option copy in the same draft with its own rates and inventory', async () => {
+    const fixture = await v2Fixture(6);
+    const draft = await db.productRevision.findFirstOrThrow({ where: { productId: fixture.source.id, status: 'DRAFT' } });
+    await db.productVariant.update({ where: { id: fixture.option.id }, data: { revisionId: draft.id } });
+    const source = await getClonedOption(fixture.source.id);
+    const sourceSession = source.schedules[0].sessions[0];
+    const asVendor = (path: string) => request(app.getHttpServer()).post(path).set('x-test-user', vendor.sub);
+    const productPath = '/products/' + fixture.source.id;
+    const variantPath = productPath + '/variants?draftRevisionId=';
+    const optionDetails = {
+      variantCode: 'RP-COPY', name: source.name + ' (copy)', durationMinutes: source.durationMinutes,
+      inclusions: ['Garden entry'],
+      sourcePayload: { editorLogistics: { v2: true, venue: 'East Gate', latitude: '10.1', longitude: '77.1' } },
+    };
+    const copyKey = randomUUID();
+    const createCopy = (revisionId: string) => asVendor(variantPath + revisionId).set('Idempotency-Key', copyKey);
+    await createCopy(fixture.data.sourceRevisionId).send(optionDetails).expect(409);
+    const results = await Promise.all([createCopy(draft.id).send(optionDetails).expect(201), createCopy(draft.id).send(optionDetails).expect(201)]);
+    const copiedOption = results[0].body;
+    expect(results[1].body.id).toBe(copiedOption.id);
+    expect(results.filter(response => response.body.replayed === true)).toHaveLength(1);
+    await createCopy(draft.id).send({ ...optionDetails, variantCode: 'OTHER-COPY' }).expect(409);
+    expect(copiedOption).toMatchObject({ revisionId: draft.id, variantCode: 'RP-COPY', inclusions: ['Garden entry'] });
+    expect(copiedOption.id).not.toBe(source.id);
+    await request(app.getHttpServer()).put('/variants/' + copiedOption.id + '/blueprint').set('x-test-user', vendor.sub)
+      .send({ ticketTypes: [{ name: 'Adult', ageFrom: '18', countsCapacity: true }] }).expect(200);
+    const from = dateKey(addDays(fixture.today, 1));
+    const to = dateKey(addDays(fixture.today, 3));
+    const prices = (expectedSupplierModel: string) => ({ options: [{
+      variantId: copiedOption.id, editorV2: true, agreementPricing: true, expectedSupplierModel, pricingUnit: 'PER_PERSON',
+      effectiveFrom: from, effectiveTo: to, travellerPrices: [{ travellerType: 'ADULT', amount: '1500' }],
+      ticketMrp: { ADULT: '2000' }, availabilityBookingType: 'DATE',
+      availability: { operatingModel: 'DATE_CAPACITY', timezone: 'Asia/Kolkata', effectiveFrom: from, effectiveTo: to,
+        operatingStart: '09:00', operatingEnd: '12:00', defaultCapacity: 3, updateCapacity: true, capacityUnit: 'PERSON',
+        operatingDays: ['MON','TUE','WED','THU','FRI','SAT','SUN'], slots: [],
+      },
+    }] });
+    const apply = () => asVendor(productPath + '/prices-availability/apply').set('Idempotency-Key', randomUUID());
+    await apply().send(prices('NET_RATE')).expect(409).expect(response => {
+      expect(response.body.code).toBe('VENDOR_PRICING_AGREEMENT_CHANGED');
+    });
+    expect(await db.ratePlan.count({ where: { variantId: copiedOption.id } })).toBe(0);
+    await apply().send(prices('COMMISSIONABLE')).expect(201);
+    const copy = await db.productVariant.findUniqueOrThrow({ where: { id: copiedOption.id }, include: {
+      ticketTypes: true, ratePlans: { include: { calendarPrices: true, commercialVersions: true } },
+      schedules: { include: { exceptions: true, sessions: { include: { inventoryState: true } } } },
+    } });
+    expect(copy.ticketTypes[0].id).not.toBe(source.ticketTypes[0].id);
+    expect(copy.ratePlans[0].id).not.toBe(source.ratePlans[0].id);
+    expect(copy.ratePlans[0].calendarPrices).toEqual([]);
+    expect(copy.ratePlans[0].commercialVersions[0].status).toBe('DRAFT');
+    expect(copy.schedules[0].id).not.toBe(source.schedules[0].id);
+    expect(copy.schedules[0].exceptions).toEqual([]);
+    expect(copy.schedules[0].sessions.length).toBeGreaterThan(0);
+    for (const session of copy.schedules[0].sessions) expect(session.inventoryState).toMatchObject({
+      totalCapacity: 3, heldCapacity: 0, confirmedCapacity: 0, blockedCapacity: 0,
+    });
+    expect(await db.inventoryState.findUnique({ where: { id: sourceSession.inventoryState!.id } })).toMatchObject({
+      heldCapacity: 2, confirmedCapacity: 15, blockedCapacity: 1,
+    });
+    expect(await db.productRevision.findUnique({ where: { id: draft.id } })).toMatchObject({ status: 'DRAFT' });
+    expect(await db.product.findUnique({ where: { id: fixture.source.id } })).toMatchObject({ currentRevisionId: fixture.data.sourceRevisionId });
+  });
+
+  it('retains the existing open-dated booking mode and validity on an editor price patch', async () => {
+    const fixture = await v2Fixture(6);
+    const draft = await db.productRevision.findFirstOrThrow({ where: { productId: fixture.source.id, status: 'DRAFT' } });
+    await db.productVariant.update({ where: { id: fixture.option.id }, data: { revisionId: draft.id } });
+    await db.scheduleTemplate.update({ where: { id: fixture.schedule.id }, data: { operatingModel: 'ALL_DAY' } });
+    await db.ratePlanCommercialVersion.updateMany({ where: { ratePlanId: fixture.plan.id }, data: {
+      sourcePayload: { editorV2: true, agreementPricing: true, ticketMrp: { ADULT: '2000' },
+        availabilityBookingType: 'OPEN', openDatedValidityDays: 45 },
+    } });
+    const apply = () => request(app.getHttpServer()).post('/products/' + fixture.source.id + '/prices-availability/apply')
+      .set('x-test-user', vendor.sub).set('Idempotency-Key', randomUUID());
+    const option = {
+      variantId: fixture.option.id, ratePlanId: fixture.plan.id, expectedVersion: 4, updateMode: 'PATCH',
+      editorV2: true, agreementPricing: true, pricingUnit: 'PER_PERSON',
+      effectiveFrom: dateKey(fixture.today), effectiveTo: dateKey(fixture.end),
+      travellerPrices: [{ travellerType: 'ADULT', amount: '1600' }], ticketMrp: { ADULT: '2000' },
+    };
+    await apply().send({ options: [option] }).expect(201);
+    const applicable = await db.ratePlanCommercialVersion.findFirstOrThrow({
+      where: { ratePlanId: fixture.plan.id, status: 'DRAFT', effectiveFrom: fixture.today }, include: { travellerPrices: true },
+    });
+    expect(applicable.sourcePayload).toMatchObject({ availabilityBookingType: 'OPEN', openDatedValidityDays: 45 });
+    expect(Number(applicable.travellerPrices[0].amount)).toBe(1600);
+    expect(await db.ratePlanCommercialVersion.count({
+      where: { ratePlanId: fixture.plan.id, versionNumber: { gt: 5 }, status: 'DRAFT' },
+    })).toBeGreaterThan(0);
+    expect(await db.scheduleTemplate.findUnique({ where: { id: fixture.schedule.id } })).toMatchObject({ operatingModel: 'ALL_DAY' });
+  });
+
   it('creates distinct draft IDs and safe content from the published revision', async () => {
     const key = randomUUID();
     const { body: result } = await clone(body(), key).expect(201);
@@ -543,6 +636,26 @@ describeDatabase('clone through HTTP and PostgreSQL', () => {
     expect(after.sourcePayload).not.toHaveProperty('editorLogistics.latitude');
     expect(after.sourcePayload).not.toHaveProperty('editorLogistics.pickupPostalZones');
     expect(await db.productVariant.findUnique({ where: { id: fixture.option.id } })).toMatchObject({ pickupInput: 'Munnar collection' });
+  });
+
+  it('requires a fresh venue pin when a meeting-point clone moves to a different destination', async () => {
+    const fixture = await v2Fixture(5);
+    await db.productVariant.update({ where: { id: fixture.option.id }, data: {
+      pickupIncluded: false, sourcePayload: { editorLogistics: { v2: true, venue: 'Old gate', latitude: '10', longitude: '77' } },
+    } });
+    const { body: draft } = await clone(fixture.data, randomUUID(), vendor, fixture.source.id).expect(202);
+    const target = await getClonedOption(draft.id);
+    expect(target.sourcePayload).toHaveProperty('editorLogistics.pinRequired', true);
+    expect(target.sourcePayload).not.toHaveProperty('editorLogistics.latitude');
+    const readiness = () => request(app.getHttpServer()).get('/products/' + draft.id + '/readiness').set('x-test-user', vendor.sub).expect(200);
+    expect((await readiness()).body.sections.options.reasonCodes).toContain('OPTION_VENUE_PIN_REQUIRED');
+    await prioritizeDraft(draft.id);
+    await worker.runNext();
+    await request(app.getHttpServer()).patch('/variants/' + target.id).set('x-test-user', vendor.sub)
+      .send({ expectedVersion: target.version, sourcePayload: {
+        editorLogistics: { v2: true, pinRequired: true, venue: 'New gate', latitude: '9.59', longitude: '77.16' },
+      } }).expect(200);
+    expect((await readiness()).body.sections.options.reasonCodes).not.toContain('OPTION_VENUE_PIN_REQUIRED');
   });
 
   it('rolls back activation and stock on worker failure, then resumes only the unfinished date range', async () => {

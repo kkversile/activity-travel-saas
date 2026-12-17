@@ -423,6 +423,25 @@ export class ActivityCommissionBoostDto {
   @IsOptional() @IsArray() @IsIn(['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'], { each: true }) weekdays?: string[];
 }
 
+class VendorPricePreviewRow {
+  @IsEnum(TravellerType) ticket!: TravellerType;
+  @IsIn(['indian', 'foreign', 'saarc']) band!: 'indian' | 'foreign' | 'saarc';
+  @IsString() @Matches(MONEY) amount!: string;
+  @IsOptional() @IsString() @Matches(MONEY) mrp?: string;
+}
+
+export class VendorRatePricePreviewDto {
+  @IsOptional() @IsString() @MaxLength(128) variantId?: string;
+  @IsOptional() @IsString() @MaxLength(128) ratePlanId?: string;
+  @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}$/) serviceDate!: string;
+  @IsEnum(PricingUnit) pricingUnit!: PricingUnit;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(40) commissionPercent?: number;
+  @IsOptional() @IsIn(['NET_RATE', 'COMMISSIONABLE']) expectedSupplierModel?: SupplierCommercialModel;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(18)
+  @ValidateNested({ each: true }) @Type(() => VendorPricePreviewRow)
+  rows!: VendorPricePreviewRow[];
+}
+
 export class ActivityPriceOptionDto {
   @IsOptional() @IsBoolean() editorV2?: boolean;
   @IsOptional() @IsObject() ticketMrp?: Record<string, string>;
@@ -430,6 +449,7 @@ export class ActivityPriceOptionDto {
   @IsOptional() @IsObject() amendmentTerms?: import('../common/amendment-terms').AmendmentTerms;
   @IsOptional() @IsObject() refundPolicy?: import('../common/activity-refund-policy').ActivityRefundPolicy;
   @IsOptional() @IsBoolean() agreementPricing?: boolean;
+  @IsOptional() @IsIn(['NET_RATE', 'COMMISSIONABLE']) expectedSupplierModel?: SupplierCommercialModel;
   @IsString() variantId!: string;
   /** Explicit existing offer; ownership and contract protection are checked server-side. */
   @IsOptional() @IsString() ratePlanId?: string;

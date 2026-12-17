@@ -302,7 +302,9 @@ export async function copyClonePricing(
       menu: option.menu, mealVariety: option.mealVariety, pointsOfInterest: option.pointsOfInterest,
       inclusions: option.inclusions, exclusions: option.exclusions, suitableFor: option.suitableFor,
       sourcePayload: { ...copyJson(option.sourcePayload, ['ticketTypeId', 'unitId', 'ratePlanId', 'scheduleId'], ids),
-        ...(object(option.sourcePayload).editorLogistics ? { editorLogistics: logistics } : {}),
+        ...((object(option.sourcePayload).editorLogistics || (moved && !option.pickupIncluded)) ? { editorLogistics: {
+          ...logistics, ...(moved && !option.pickupIncluded ? { pinRequired: true } : {}),
+        } } : {}),
         ...(prototype ? { prototype } : {}) },
       ticketTypes: { create: option.ticketTypes.map(row => ({
         id: toId(row.id), name: row.name, ageFrom: row.ageFrom, ageTo: row.ageTo,

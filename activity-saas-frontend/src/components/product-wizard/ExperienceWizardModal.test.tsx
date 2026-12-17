@@ -49,7 +49,10 @@ it.each(['WITH_GUIDE', 'WITHOUT_GUIDE'])('edits staff languages without changing
   expect(languages.getByRole('button', { name: 'English', pressed: true })).toBeEnabled();
   fireEvent.click(languages.getByRole('button', { name: 'Hindi', pressed: true }));
   fireEvent.click(languages.getByText('More languages'));
-  fireEvent.click(languages.getByRole('button', { name: 'French', pressed: false }));
+  const french = languages.getByRole('button', { name: 'French', pressed: false });
+  french.focus();
+  fireEvent.click(french);
+  expect(languages.getByRole('button', { name: 'French', pressed: true })).toHaveFocus();
   fireEvent.click(await languages.findByRole('button', { name: 'Swahili', pressed: false }));
   fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
   expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
@@ -648,6 +651,42 @@ describe('pricing save coordination', () => {
 });
 
 describe('ExperienceWizardModal readiness mapping', () => {
+  it.each([
+    ['ATTRACTION', true],
+    ['GUIDED_TOUR', false],
+  ])('lets %s continue without a cover only when the highlights are valid', async (subType, canContinue) => {
+    const draft: ProductRevision = {
+      ...revision('mobile-revision', 'DRAFT'),
+      productName: 'Munnar garden admission', type: 'ACTIVITY', subType,
+      shortDescription: 'Walk among the terraces and see how tea is grown.',
+      description: 'Guests can visit the garden at their own pace and explore the terraces. Follow the signs along the accessible lower path to the visitor centre.',
+      highlights: ['Walk through the tea terraces'], included: ['Admission'], notIncluded: ['Meals'],
+      media: [], followItinerary: false, sourcePayload: { editorVersion: 2, singleProductSpec: true },
+    };
+    const product: Product = { id: 'mobile-listing', tenantId: 'vendor', productCode: 'QA-MOBILE', currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/products/mobile-listing') return product as never;
+      if (path === '/product-revisions/mobile-revision') return draft as never;
+      if (path.endsWith('/booking-questions') || path.endsWith('/activity-categories')) return [] as never;
+      if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+      if (path === '/product-entry/reference') return { destinations: [] } as never;
+      return {} as never;
+    });
+
+    render(<ExperienceWizardModal product={product} initialStep={2} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+    expect(await screen.findByText(canContinue ? '1 to 6 lines · up to 100 characters each' : '3 to 6 lines · up to 100 characters each')).toBeVisible();
+    expect(screen.getByText(/You can save and continue without a cover photo/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+    if (canContinue) {
+      const pricing = within(screen.getByRole('navigation', { name: 'Experience setup steps' })).getByRole('button', { name: /Rate plans & pricing/ });
+      await waitFor(() => expect(pricing).toHaveAttribute('aria-current', 'step'));
+      expect(request).toHaveBeenCalledWith('/product-revisions/mobile-revision', expect.objectContaining({ method: 'PATCH' }));
+    } else {
+      expect(await screen.findByText('Enter 3 to 6 highlights, each up to 100 characters.')).toBeVisible();
+      expect(request).not.toHaveBeenCalledWith('/product-revisions/mobile-revision', expect.anything());
+    }
+  });
+
   it('refreshes clone submission readiness after the refund policy is saved', async () => {
     const draft: ProductRevision = {
       ...revision('refund-draft', 'DRAFT'), productName: 'QA garden walk', type: 'ACTIVITY', subType: 'ATTRACTION',
