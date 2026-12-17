@@ -45,21 +45,43 @@ function encodePhoto(canvas: HTMLCanvasElement, mimeType: string, quality: numbe
   });
 }
 
-export function photoFrame(width: number, height: number, cropPosition?: number) {
-  const aspect = PRODUCT_PHOTO_MIN_WIDTH / PRODUCT_PHOTO_MIN_HEIGHT;
-  const crop = cropPosition != null;
-  const w = crop ? Math.min(width, height * aspect) : width;
-  const h = crop ? Math.min(height, width / aspect) : height;
-  const offset = (cropPosition ?? 50) / 100;
-  const minScale = Math.max(PRODUCT_PHOTO_MIN_WIDTH / w, PRODUCT_PHOTO_MIN_HEIGHT / h);
-  if (minScale > 1.25) {
-    throw new Error(`This photo is ${width} × ${height} px. Choose a larger original (ideally 1500 × 1000 px or more). Avoid screenshots and compressed copies.`);
-  }
-  const scale = Math.max(minScale, Math.min(1, TARGET_LONG_EDGE / Math.max(w, h)));
-  return { x: (width - w) * offset, y: (height - h) * offset, w, h, width: Math.round(w * scale), height: Math.round(h * scale), enlarged: minScale > 1 };
+export type PhotoCrop = { x: number; y: number; zoom: number };
+
+export function maxPhotoZoom(width: number, height: number) {
+  return Math.max(1, Math.min(width / PRODUCT_PHOTO_MIN_WIDTH, height / PRODUCT_PHOTO_MIN_HEIGHT));
 }
 
-export async function prepareProductPhoto(source: File, cropPosition?: number) {
+function offset(percent: number) {
+  return Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) / 100 : 0.5;
+}
+
+export function photoFrame(width: number, height: number, crop?: PhotoCrop) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    throw new Error('Invalid photo dimensions.');
+  }
+
+  const aspect = PRODUCT_PHOTO_MIN_WIDTH / PRODUCT_PHOTO_MIN_HEIGHT;
+  const zoom = crop && Number.isFinite(crop.zoom)
+    ? Math.min(maxPhotoZoom(width, height), Math.max(1, crop.zoom))
+    : 1;
+  const w = crop ? Math.min(width, height * aspect) / zoom : width;
+  const h = crop ? Math.min(height, width / aspect) / zoom : height;
+  const minScale = Math.max(PRODUCT_PHOTO_MIN_WIDTH / w, PRODUCT_PHOTO_MIN_HEIGHT / h);
+  if (minScale > 1.25) {
+    throw new Error(`This photo is ${width} × ${height} px. Choose a larger original or reduce the crop.`);
+  }
+  const scale = Math.max(minScale, Math.min(1, TARGET_LONG_EDGE / Math.max(w, h)));
+  return {
+    x: crop ? (width - w) * offset(crop.x) : 0,
+    y: crop ? (height - h) * offset(crop.y) : 0,
+    w, h,
+    width: Math.round(w * scale),
+    height: Math.round(h * scale),
+    enlarged: minScale > 1,
+  };
+}
+
+export async function prepareProductPhoto(source: File, crop?: PhotoCrop) {
   const heic = /^image\/(?:heic|heif)(?:-sequence)?$/i.test(source.type) || /\.(?:heic|heif)$/i.test(source.name);
   if (!heic && !Object.hasOwn(EXTENSIONS, source.type)) {
     throw new Error('Choose a JPEG, PNG, WebP or HEIC/HEIF image.');
@@ -81,7 +103,7 @@ export async function prepareProductPhoto(source: File, cropPosition?: number) {
       throw new Error('This photo is too large to process. Choose one under 60 megapixels and 12,000 px on each side.');
     }
 
-    const frame = photoFrame(naturalWidth, naturalHeight, cropPosition);
+    const frame = photoFrame(naturalWidth, naturalHeight, crop);
     const { width, height } = frame;
     const canvas = document.createElement('canvas');
     canvas.width = width;

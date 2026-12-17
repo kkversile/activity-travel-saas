@@ -180,7 +180,14 @@ describe('Phase 2.2 revision and media immutability', () => {
     const photos = ['old', 'new'].map(id => ({ ...photoFixture(), id, title: id, license: 'CC0',
       sourceUrl: 'https://commons.wikimedia.org/wiki/File:' + id + '.jpg' }));
     const result = await s.service.importSuggestedPhotos(vendor, 'r1', {ids:['old','new'], confirmed:true, coverId:'new'}, photos as any);
-    expect(result).toEqual({ added: 1, cover: 'new' });
+    expect(result).toEqual({
+      added: 1,
+      cover: 'new',
+      imported: [
+        { photoId: 'old', mediaId: existing.id },
+        { photoId: 'new', mediaId: 'new' },
+      ],
+    });
     expect(s.storage.remove).toHaveBeenCalledWith('duplicate');
     expect(s.tx.productMedia.create).toHaveBeenCalledTimes(1);
     expect(s.tx.productMedia.update).toHaveBeenCalledWith({ where: { id: 'new' }, data: { rank: 1 } });

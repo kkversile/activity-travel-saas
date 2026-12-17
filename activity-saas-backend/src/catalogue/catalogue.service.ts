@@ -7592,7 +7592,12 @@ export class CatalogueService {
               id: p.id, page: p.webSource, original: p.sourceUrl, credit: p.credit,
               mediaId: mediaIds.get(p.id),
             })) } });
-        return { added: added.length, cover };
+        const imported = selection.ids.map(photoId => {
+          const mediaId = mediaIds.get(photoId);
+          if (!mediaId) throw new ConflictException('One or more selected photos could not be imported.');
+          return { photoId, mediaId };
+        });
+        return { added: added.length, cover, imported };
       });
       committed = true;
       return result;
