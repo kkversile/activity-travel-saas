@@ -7593,25 +7593,11 @@ export class CatalogueService {
               mediaId: mediaIds.get(p.id),
             })) } });
         const imported = selection.ids.map(photoId => {
-  const mediaId = mediaIds.get(photoId);
-
-  if (!mediaId) {
-    throw new ConflictException(
-      'One or more selected photos could not be imported.'
-    );
-  }
-
-  return {
-    photoId,
-    mediaId
-  };
-});
-
-return {
-  added: added.length,
-  cover,
-  imported
-};
+          const mediaId = mediaIds.get(photoId);
+          if (!mediaId) throw new ConflictException('One or more selected photos could not be imported.');
+          return { photoId, mediaId };
+        });
+        return { added: added.length, cover, imported };
       });
       committed = true;
       return result;

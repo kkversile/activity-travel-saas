@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, type Product, type ProductReadiness, type ProductRevision } from '../../api';
 import ExperienceWizardModal, { activityContentSettingsPath, productBuilderStatus, productSetupProgress, selectProductRevision, shouldPersistBeforeStepChange } from './ExperienceWizardModal';
+import * as photoTools from './prepareProductPhoto';
 import { BEFORE_OUTLET_CHANGE } from './outletNavigation';
 
 const revision = (id: string, status: string) => ({ id, status } as ProductRevision);
@@ -651,7 +652,7 @@ describe('pricing save coordination', () => {
 });
 
 describe('ExperienceWizardModal readiness mapping', () => {
-  it.each(['Next', 'Save draft', 'Rate plans & pricing'])('keeps pending online photos through %s and imports only after confirmation', async action => {
+  function renderPhotoDraft(failImport = false) {
     const draft: ProductRevision = {
       ...revision('photo-draft', 'DRAFT'), productName: 'Munnar garden admission', type: 'ACTIVITY', subType: 'ATTRACTION',
       shortDescription: 'Walk among the terraces and see how tea is grown.',
@@ -665,7 +666,6 @@ describe('ExperienceWizardModal readiness mapping', () => {
       previewUrl: 'https://commons.wikimedia.org/preview.jpg', sourceUrl: 'https://commons.wikimedia.org/garden',
     };
     let media: ProductRevision['media'] = [];
-    let failImport = action === 'Next';
     const apiRequest = vi.spyOn(api, 'request').mockImplementation(async path => {
       if (path === '/products/photo-product') return { ...product, revisions: [{ ...draft, media }] } as never;
       if (path === '/product-revisions/photo-draft') return draft as never;
@@ -682,6 +682,33 @@ describe('ExperienceWizardModal readiness mapping', () => {
     });
 
     render(<ExperienceWizardModal product={product} initialStep={2} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+    return { apiRequest, draft, photo };
+  }
+
+  it.each(['Next', 'Save draft', 'Rate plans & pricing'])('keeps local photos pending through %s and restores online confirmation after dismissal', async action => {
+    const { apiRequest } = renderPhotoDraft();
+    vi.spyOn(photoTools, 'prepareProductPhoto').mockImplementation(async file => ({
+      file, naturalWidth: 1800, naturalHeight: 1200, width: 1800, height: 1200, enlarged: false,
+    }));
+    const button = () => screen.getAllByRole('button', { name: new RegExp(action) })[0];
+    fireEvent.click(await screen.findByRole('button', { name: 'Find photos online' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Select photo Munnar garden photo' }));
+    fireEvent.click(screen.getByLabelText(/Preview and crop before uploading/));
+    const file = new File(['photo'], 'local.jpg', { type: 'image/jpeg' });
+    fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [file] } });
+    await screen.findByText('0 uploaded · 1 to review.');
+    fireEvent.click(button());
+    expect(await screen.findByRole('alert')).toHaveTextContent('upload or dismiss');
+    expect(screen.getByText('local.jpg')).toBeVisible();
+    expect(screen.getByRole('button', { name: /Details & photos/ })).toHaveAttribute('aria-current', 'step');
+    expect(apiRequest).not.toHaveBeenCalledWith(expect.stringMatching(/media\/upload|photos\/import/), expect.anything());
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(button());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Confirm usage rights');
+  });
+
+  it.each(['Next', 'Save draft', 'Rate plans & pricing'])('keeps pending online photos through %s and imports only after confirmation', async action => {
+    const { apiRequest, draft, photo } = renderPhotoDraft(action === 'Next');
     const button = () => screen.getAllByRole('button', { name: new RegExp(action) })[0];
     fireEvent.click(await screen.findByRole('button', { name: 'Find photos online' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Select photo Munnar garden photo' }));

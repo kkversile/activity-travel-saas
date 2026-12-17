@@ -2,7 +2,7 @@ import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from '../../../../a
 import SuggestedPhotos from './SuggestedPhotos';
 import IllustrationPicker from './IllustrationPicker';
 import PhotoAdjustment, { ReplacePhoto, type PreparedPhoto } from './PhotoAdjustment';
-import { prepareProductPhoto, PRODUCT_PHOTO_ACCEPT, PRODUCT_PHOTO_SOURCE_MAX_MB } from './prepareProductPhoto';
+import { type PhotoCrop, prepareProductPhoto, PRODUCT_PHOTO_ACCEPT, PRODUCT_PHOTO_SOURCE_MAX_MB } from './prepareProductPhoto';
 import VendorItineraryField from './VendorItineraryField';
 import { loadItinerary } from './vendorItinerary';
 import { useInlineValidation, type FieldErrors } from './inline-validation';
@@ -153,15 +153,14 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
   const [url, setUrl] = useState('');
   const [description, setDescription] = useState('');
   const [file, setFile] = useState<File | null>(null);
- type UploadItem = {
-  id: string;
-  file: File;
-  error?: string;
-  preview?: PreparedPhoto;
-  ready?: File;
-  crop?: number;
-  zoom?: number;
-};
+  type UploadItem = {
+    id: string;
+    file: File;
+    error?: string;
+    preview?: PreparedPhoto;
+    ready?: File;
+    crop?: PhotoCrop;
+  };
   const [batch, setBatch] = useState<UploadItem[]>([]);
   const [reviewPhotos, setReviewPhotos] = useState(false);
   const [batchStatus, setBatchStatus] = useState('');
@@ -176,6 +175,17 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
   const [removeTarget, setRemoveTarget] = useState<NonNullable<typeof revision.media>[number] | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
+  // Resolve local reviews and failed uploads before allowing the online selection to save.
+  const hasPendingUploads = batch.length > 0;
+  useEffect(() => {
+    if (!hasPendingUploads || !onRegisterPhotoSave) return;
+    onRegisterPhotoSave(async () => {
+      setMediaError('Please upload or dismiss your pending photos before continuing.');
+      return false;
+    });
+    return () => onRegisterPhotoSave(null);
+  }, [hasPendingUploads, onRegisterPhotoSave]);
+
   async function selectFile(next: File | null) {
     const sequence = ++selectionSequence.current;
     setMediaError(''); setFile(null); setPreviewUrl(''); setFileDetails(''); setValidating(false);
@@ -207,6 +217,7 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
   }
 
   function dismissPhoto(id: string) {
+    setMediaError('');
     setBatch(entries => entries.filter(entry => entry.id !== id));
     setBatchStatus('');
   }
@@ -226,39 +237,14 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
       for (const item of items) {
         let ready = item.ready;
         try {
-if (!ready) {
-const photo = await prepareProductPhoto(
-  item.file,
-  item.crop,
-  item.zoom ?? 1
-);
-
-  const isOversized =
-    photo.naturalWidth > PRODUCT_PHOTO_MIN_WIDTH ||
-    photo.naturalHeight > PRODUCT_PHOTO_MIN_HEIGHT;
-
-  const requiresCrop =
-    photo.naturalWidth * PRODUCT_PHOTO_MIN_HEIGHT !==
-    photo.naturalHeight * PRODUCT_PHOTO_MIN_WIDTH;
-
-  const shouldReview =
-    photo.enlarged ||
-    reviewPhotos ||
-    isOversized ||
-    requiresCrop;
-
-  if (item.crop == null && shouldReview) {
-    pending.push({
-      ...item,
-      preview: photo,
-      error: undefined
-    });
-
-    continue;
-  }
-
-  ready = photo.file;
-}
+          if (!ready) {
+            const photo = await prepareProductPhoto(item.file, item.crop);
+            if (!item.crop && (photo.enlarged || reviewPhotos)) {
+              pending.push({ ...item, preview: photo, error: undefined });
+              continue;
+            }
+            ready = photo.file;
+          }
           const body = new FormData();
           body.append('file', ready);
           body.append('uploadId', item.id);
@@ -359,7 +345,7 @@ const photo = await prepareProductPhoto(
     {editorV2 && form && !locked && <SuggestedPhotos key={revision.id} title={form.productName} city={form.cityName}
       disabled={busy} manual={{ revisionId: revision.id, hasCover: !!firstPhotoId, refresh: onRefresh,
         sources: orderedMedia.flatMap(media => media.sourceUrl ? [media.sourceUrl] : []),
-        registerPendingSave: onRegisterPhotoSave,
+        registerPendingSave: hasPendingUploads ? undefined : onRegisterPhotoSave,
         onBusy: value => { setBusy(value); onUploadBusyChange?.(value); } }} />}
     {editorV2 && !locked ? <>
       <p className="experience-help" id="photo-upload-requirements">
@@ -398,19 +384,7 @@ const photo = await prepareProductPhoto(
     {batch.length > 0 && <div className="product-photo-failures">
       {batch.map(item => item.preview
         ? <PhotoAdjustment key={item.id} photo={item.preview} disabled={busy || locked}
-onApply={(crop, zoom = 1) =>
-  void uploadBatch([
-    {
-      ...item,
-      crop,
-      zoom,
-      ready:
-        crop == null
-          ? item.preview?.file
-          : undefined
-    }
-  ])
-}
+            onApply={crop => void uploadBatch([{ ...item, crop, ready: crop ? undefined : item.preview?.file }])}
             onReplace={file => replacePhoto(item.id, file)} onDismiss={() => dismissPhoto(item.id)} />
         : <fieldset key={item.id} disabled={busy || locked} className="photo-actions photo-failure">
             <div><b>{item.file.name}</b><small className="field-error">{item.error}</small></div>

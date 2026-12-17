@@ -1,103 +1,66 @@
 import { useEffect, useState } from 'react';
-import type { prepareProductPhoto } from './prepareProductPhoto';
+import { maxPhotoZoom, photoFrame, type PhotoCrop, type prepareProductPhoto } from './prepareProductPhoto';
 
 export type PreparedPhoto = Awaited<ReturnType<typeof prepareProductPhoto>>;
 
+const centered: PhotoCrop = { x: 50, y: 50, zoom: 1 };
+
 export default function PhotoAdjustment({ photo, disabled, onApply, onReplace, onDismiss }: {
   photo: PreparedPhoto; disabled: boolean;
- onApply: (
-  position?: number,
-  zoom?: number
-) => void;
-
-onReplace: (file: File) => void; onDismiss: () => void;
+  onApply: (crop?: PhotoCrop) => void; onReplace: (file: File) => void; onDismiss: () => void;
 }) {
-  const [crop, setCrop] = useState(false);
-const [position, setPosition] = useState(50);
-const [zoom, setZoom] = useState(1);
+  const [cropping, setCropping] = useState(false);
+  const [crop, setCrop] = useState(centered);
   const [url, setUrl] = useState('');
   useEffect(() => {
     const src = URL.createObjectURL(photo.file);
     setUrl(src);
     return () => URL.revokeObjectURL(src);
   }, [photo.file]);
+
   const { naturalWidth, naturalHeight, width, height } = photo;
-  const wide = naturalWidth / naturalHeight > 1.5;
+  const maxZoom = maxPhotoZoom(naturalWidth, naturalHeight);
+  const frame = cropping ? photoFrame(naturalWidth, naturalHeight, crop) : undefined;
+  const canCrop = maxZoom > 1 || naturalWidth * 2 !== naturalHeight * 3;
+
   return <fieldset className="photo-adjust" disabled={disabled}>
     <legend>{photo.file.name}</legend>
-    {url && <img alt="Photo preview" src={url} style={crop
-      ? { aspectRatio: '3 / 2', objectFit: 'cover', objectPosition: position + '% ' + position + '%' }
-      : { aspectRatio: '3 / 2', objectFit: 'contain' }} />}
+    {url && <div className="photo-adjust-preview">
+      <img alt="Photo preview" src={url} style={frame ? {
+        position: 'absolute',
+        width: (naturalWidth / frame.w) * 100 + '%',
+        height: (naturalHeight / frame.h) * 100 + '%',
+        left: -(frame.x / frame.w) * 100 + '%',
+        top: -(frame.y / frame.h) * 100 + '%',
+      } : { objectFit: 'contain' }} />
+    </div>}
     <div>
       <strong>Original size {naturalWidth} × {naturalHeight} px</strong>
-      <p>{crop ? 'Crop to a 3:2 frame. Move the slider to choose what stays in the photo.'
+      <p>{cropping ? 'Crop to a 3:2 frame. Adjust the photo to choose what stays in the frame.'
         : photo.enlarged ? 'Auto-adjust keeps the full photo and resizes it to ' + width + ' × ' + height + ' px. Check that it still looks sharp.'
-        : 'Keep the full photo or choose a 3:2 crop.'}</p>
-      {crop && (
-  <>
-    <label>
-      {wide ? 'Horizontal position' : 'Vertical position'}
-
-      <input
-        type="range"
-        min="0"
-        max="100"
-        value={position}
-        onChange={e =>
-          setPosition(Number(e.target.value))
-        }
-      />
-    </label>
-
-    <label>
-      Zoom ({zoom.toFixed(2)}×)
-
-      <input
-        type="range"
-        min="1"
-        max={Math.max(
-          1,
-          Math.min(
-            naturalWidth / 1500,
-            naturalHeight / 1000
-          )
-        )}
-        step="0.01"
-        value={zoom}
-        onChange={e =>
-          setZoom(Number(e.target.value))
-        }
-      />
-    </label>
-
-    <button
-      type="button"
-      className="btn small"
-      onClick={() => {
-        setPosition(50);
-        setZoom(1);
-      }}
-    >
-      Reset crop
-    </button>
-  </>
-)}
+        : canCrop ? 'Keep the full photo or choose a 3:2 crop.' : 'Review the full photo before uploading.'}</p>
+      {frame && <>
+        {maxZoom > 1 && <label>Zoom ({crop.zoom.toFixed(2)}×)
+          <input type="range" min="1" max={maxZoom} step="0.01" value={crop.zoom}
+            onChange={e => setCrop({ ...crop, zoom: Number(e.target.value) })} />
+        </label>}
+        {frame.w < naturalWidth && <label>Horizontal position
+          <input type="range" min="0" max="100" value={crop.x}
+            onChange={e => setCrop({ ...crop, x: Number(e.target.value) })} />
+        </label>}
+        {frame.h < naturalHeight && <label>Vertical position
+          <input type="range" min="0" max="100" value={crop.y}
+            onChange={e => setCrop({ ...crop, y: Number(e.target.value) })} />
+        </label>}
+        <button type="button" className="btn small" onClick={() => setCrop(centered)}>Reset crop</button>
+      </>}
       <div className="photo-actions">
-        <button className="btn primary small" type="button" onClick={() =>
-  onApply(
-    crop ? position : undefined,
-    crop ? zoom : 1
-  )
-}>
-          {crop ? 'Crop & upload' : photo.enlarged ? 'Auto-adjust & upload' : 'Upload photo'}
+        <button className="btn primary small" type="button" onClick={() => onApply(cropping ? crop : undefined)}>
+          {cropping ? 'Crop & upload' : photo.enlarged ? 'Auto-adjust & upload' : 'Upload photo'}
         </button>
-<button
-  type="button"
-  className="btn small"
-  onClick={() => setCrop(current => !current)}
->
-  {crop ? 'Full photo' : 'Crop'}
-</button>
+        {canCrop && <button type="button" className="btn small" onClick={() => setCropping(!cropping)}>
+          {cropping ? 'Full photo' : 'Crop'}
+        </button>}
         <ReplacePhoto onReplace={onReplace} />
         <button type="button" className="link-button" onClick={onDismiss}>Dismiss</button>
       </div>

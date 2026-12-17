@@ -213,7 +213,8 @@
 }
 .photo-adjust { display: grid; grid-template-columns: minmax(160px, 32%) minmax(0, 1fr); gap: 18px; align-items: center; }
 .photo-adjust legend { max-width: 100%; padding: 0 6px; font-weight: 600; }
-.photo-adjust img { width: 100%; border-radius: 6px; background: var(--voya-page); }
+.photo-adjust-preview { position: relative; overflow: hidden; aspect-ratio: 3 / 2; border-radius: 6px; background: var(--voya-page); }
+.photo-adjust-preview img { display: block; width: 100%; height: 100%; max-width: none; max-height: none; }
 .photo-adjust input[type=range] { display: block; width: 100%; accent-color: var(--voya-primary); }
 .photo-adjust .photo-actions { margin-top: 12px; }
 .photo-failure > div { flex: 1 1 220px; }
