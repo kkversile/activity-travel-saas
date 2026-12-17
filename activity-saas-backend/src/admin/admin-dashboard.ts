@@ -2,8 +2,13 @@ import { BookingStatus, Prisma } from '@prisma/client';
 import type { AuthUser } from '../common/auth.types';
 import { hasPermission } from '../common/permissions';
 import { productionBookingWhere } from '../common/booking-reporting';
+import { reportingSource } from '../distribution/reporting-source';
 import { referenceVendorAcceptance, referenceVendorMetrics } from '../experience-matching/reference-selection-metrics';
 import type { PrismaService } from '../prisma/prisma.service';
+import { readAdminOperationalAlerts } from './admin-operational-alerts';
+import { agencyApplicationReady, agencyDirectoryApplications } from './agent-application-readiness';
+import { readProductQcSummary } from './admin-product-qc-report';
+import { countVendorDirectoryStages } from './vendor-directory';
 
 const msPerDay = 24 * 60 * 60 * 1000;
 const indiaOffset = 330 * 60 * 1000;
@@ -22,33 +27,68 @@ function bounds(period: string, now: Date) {
   return { label: 'last 30 days', start: new Date(today - 29 * msPerDay) };
 }
 
+function gmvComparison(period: string, start: Date, now: Date) {
+  if (period !== 'month' && period !== 'fy') {
+    return {
+      label: 'previous 30 days',
+      from: new Date(start.getTime() - 30 * msPerDay),
+      through: new Date(now.getTime() - 30 * msPerDay),
+    };
+  }
+  const yearShift = period === 'fy' ? -1 : 0;
+  const monthShift = period === 'month' ? -1 : 0;
+  const periodStart = new Date(start.getTime() + indiaOffset);
+  const local = new Date(now.getTime() + indiaOffset);
+  const year = local.getUTCFullYear() + yearShift;
+  const month = local.getUTCMonth() + monthShift;
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  local.setUTCFullYear(year, month, Math.min(local.getUTCDate(), lastDay));
+  return {
+    label: period === 'month' ? 'previous month to date' : 'same point last FY',
+    from: new Date(Date.UTC(periodStart.getUTCFullYear() + yearShift, periodStart.getUTCMonth() + monthShift, 1) - indiaOffset),
+    through: new Date(local.getTime() - indiaOffset),
+  };
+}
+
 const liveProducts = { status: 'LIVE', deletedAt: null, isTestData: false, tenant: { kind: 'VENDOR' } } satisfies Prisma.ProductWhereInput;
+
+async function liveProductHealth(prisma: PrismaService, start: Date, now: Date) {
+  const monthStart = bounds('month', now).start;
+  const publishedRevision = { status: { in: ['PUBLISHED', 'SUPERSEDED'] } } satisfies Prisma.ProductRevisionWhereInput;
+  const [live, revisedThisPeriod, firstPublishedThisMonth] = await prisma.$transaction([
+    prisma.product.count({ where: liveProducts }),
+    prisma.product.count({ where: { ...liveProducts, currentRevision: { reviewedAt: { gte: start, lte: now } } } }),
+    prisma.product.count({ where: { ...liveProducts, revisions: {
+      some: { ...publishedRevision, reviewedAt: { gte: monthStart, lte: now } },
+      // An undated published revision cannot establish that the first publication was this month.
+      none: { ...publishedRevision, OR: [{ reviewedAt: { lt: monthStart } }, { reviewedAt: null }] },
+    } } }),
+  ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  return { liveProducts: live, revisedThisPeriod, firstPublishedThisMonth };
+}
 
 type MoneyBasis = { gmv: number; bookings: number; cancelled: number; netRevenue: number; revenueRecorded: number };
 type CurrencyMarket = MoneyBasis & {
   daily: Map<string, number>;
-  channels: Map<string, { value: number; count: number }>;
+  channels: Map<string, { value: number; count: number; name?: string }>;
   vendors: Map<string, { name: string; city?: string | null; value: number; bookings: number }>;
 };
-const channelAliases: Record<string, string> = {
-  VOYA_WEB: 'VOYA_WEB', VOYA_WEBSITE: 'VOYA_WEB', VOYA_APP: 'VOYA_WEB',
-  MMT: 'MMT', MAKE_MY_TRIP: 'MMT', MAKEMYTRIP: 'MMT',
-};
-type DashboardAlert = { count: number; singular: string; plural: string; page: 'bookings' | 'distribution' | 'vendors'; q?: string; vendorId?: string; section?: 'sync-errors' };
 
-async function marketplace(prisma: PrismaService, start: Date, now: Date, compare: boolean, showRevenue: boolean, showDisputes: boolean) {
+async function marketplace(prisma: PrismaService, start: Date, now: Date,
+  comparison: ReturnType<typeof gmvComparison>, showRevenue: boolean, showDisputes: boolean) {
   const [bookings, previous] = await Promise.all([
     prisma.booking.findMany({
       where: { ...productionBookingWhere, createdAt: { gte: start, lte: now } },
       select: { id: true, vendorTenantId: true, createdAt: true, amount: true, currency: true, status: true, channel: true,
+        distributionChannel: { select: { code: true, name: true } },
         vendorTenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true, operatingCity: true } } } },
         ...(showRevenue ? { economicsSnapshot: { select: { voyaRevenue: true } } } : {}),
       },
     }),
-    compare ? prisma.booking.groupBy({
-      by: ['currency'], where: { ...productionBookingWhere, createdAt: { gte: new Date(start.getTime() - 30 * msPerDay), lt: start } },
+    prisma.booking.groupBy({
+      by: ['currency'], where: { ...productionBookingWhere, createdAt: { gte: comparison.from, lte: comparison.through } },
       orderBy: { currency: 'asc' }, _sum: { amount: true },
-    }) : [],
+    }),
   ]);
   const previousAmount = new Map(previous.map(row => [row.currency, Number(row._sum.amount ?? 0)]));
   const rows = new Map<string, CurrencyMarket>();
@@ -60,8 +100,11 @@ async function marketplace(prisma: PrismaService, start: Date, now: Date, compar
     const vendorTotal = market.vendors.get(booking.vendorTenantId) ?? {
       name: vendor.vendorProfile?.legalBusinessName || vendor.name, city: vendor.vendorProfile?.operatingCity, value: 0, bookings: 0,
     };
-    const channelCode = channelAliases[booking.channel.toUpperCase()] ?? booking.channel;
+    const recordedCode = (booking.distributionChannel?.code ?? booking.channel).trim();
+    const source = reportingSource(recordedCode);
+    const channelCode = source?.key ?? recordedCode;
     const channel = market.channels.get(channelCode) ?? { value: 0, count: 0 };
+    if (!source) channel.name ??= booking.distributionChannel?.name.trim() || undefined;
     vendorTotal.value += amount;
     vendorTotal.bookings++;
     channel.value += amount;
@@ -121,50 +164,25 @@ export async function readAdminDashboard(prisma: PrismaService, actor: AuthUser,
   const showBookings = unrestricted || ['SUPPLY', 'OPERATIONS', 'FINANCE', 'REVENUE', 'AGENT_MANAGER'].includes(role);
   const showRevenue = hasPermission(actor, 'commercial.internal.view') || role === 'FINANCE';
   const showDisputes = unrestricted || role === 'OPERATIONS';
-  const watchBookings = unrestricted || role === 'OPERATIONS' || role === 'SUPPLY';
-  const watchDocuments = hasPermission(actor, 'document.review');
-  const watchChannels = hasPermission(actor, 'distribution.view');
   const seeVendorHealth = hasPermission(actor, 'vendor.profile.view') || role === 'OPERATIONS' || role === 'FINANCE';
   const seeAgentHealth = hasPermission(actor, 'agent.governance.view') || role === 'OPERATIONS';
   const seeQc = unrestricted || role === 'SUPPLY' || role === 'QC';
-  const [market, live, liveSinceStart, vendors, pendingVendors, agents, pendingAgents, reviewTimes, nearDue, docs, syncErrors, vendorAcceptance] = await Promise.all([
-    showBookings ? marketplace(prisma, start, now, period === '30d', showRevenue, showDisputes) : undefined,
-    hasPermission(actor, 'product.view') ? prisma.product.count({ where: liveProducts }) : undefined,
-    hasPermission(actor, 'product.view') ? prisma.product.count({ where: { ...liveProducts, currentRevision: { reviewedAt: { gte: start, lte: now } } } }) : undefined,
-    seeVendorHealth ? prisma.vendorProfile.count({ where: { verificationStatus: 'VERIFIED' } }) : undefined,
-    seeVendorHealth ? prisma.vendorProfile.count({ where: { verificationStatus: 'PENDING' } }) : undefined,
-    seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'APPROVED' } }) : undefined,
-    seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'PENDING' } }) : undefined,
-    seeQc ? prisma.$queryRaw<Array<{ average: number | null }>>`
-      SELECT (AVG(EXTRACT(EPOCH FROM (r."reviewedAt" - r."submittedAt"))) / 3600)::float AS average
-      FROM "ProductRevision" r JOIN "Product" p ON p.id=r."productId" JOIN "Tenant" t ON t.id=p."tenantId"
-      WHERE t.kind='VENDOR' AND NOT p."isTestData" AND r."reviewedAt" BETWEEN ${start} AND ${now}
-        AND r."submittedAt" <= r."reviewedAt"
-    ` : undefined,
-    watchBookings ? prisma.booking.count({ where: { ...productionBookingWhere, status: 'PENDING_VENDOR_CONFIRMATION',
-      confirmationDueAt: { gte: now, lte: new Date(now.getTime() + 2 * 3600000) } } }) : 0,
-    watchDocuments ? prisma.$queryRaw<Array<{ vendorId: string; name: string; count: number }>>`
-      SELECT t.id AS "vendorId", COALESCE(NULLIF(vp."legalBusinessName", ''), t.name) AS name, COUNT(*)::int count
-      FROM "VendorDocument" d JOIN "Tenant" t ON t.id=d."tenantId"
-      LEFT JOIN "VendorProfile" vp ON vp."tenantId" = t.id
-      JOIN LATERAL (
-        SELECT v."expiresAt", v.status FROM "VendorDocumentVersion" v
-        WHERE v."vendorDocumentId"=d.id ORDER BY v."versionNumber" DESC LIMIT 1
-      ) current_version ON true
-      WHERE current_version.status='VERIFIED' AND current_version."expiresAt" BETWEEN ${now} AND ${new Date(now.getTime() + 30 * msPerDay)}
-      GROUP BY t.id, t.name, vp."legalBusinessName" ORDER BY name, t.id
-    ` : [],
-    watchChannels ? prisma.distributionProjectionFailure.count() : 0,
+  const comparison = gmvComparison(period, start, now);
+  const [market, supply, vendors, agents, pendingAgents, openApplications, qc, alerts, vendorAcceptance] = await Promise.all([
+    showBookings ? marketplace(prisma, start, now, comparison, showRevenue, showDisputes) : undefined,
+    hasPermission(actor, 'product.view') ? liveProductHealth(prisma, start, now) : undefined,
+    seeVendorHealth ? countVendorDirectoryStages(prisma) : undefined,
+    seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'APPROVED', tenant: { kind: 'TRAVEL_AGENT' } } }) : undefined,
+    seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'PENDING', tenant: agencyApplicationReady } }) : undefined,
+    seeAgentHealth ? prisma.tenant.count({ where: agencyDirectoryApplications }) : undefined,
+    seeQc ? readProductQcSummary(prisma, start, now) : undefined,
+    readAdminOperationalAlerts(prisma, actor, now),
     seeVendorHealth ? referenceVendorAcceptance(prisma, now) : undefined,
   ]);
-  const alerts: DashboardAlert[] = [];
-  if (nearDue) alerts.push({ count: nearDue, singular: 'booking is close to vendor confirmation expiry', plural: 'bookings are close to vendor confirmation expiry', page: 'bookings' });
-  if (syncErrors) alerts.push({ count: syncErrors, singular: 'feed sync error', plural: 'feed sync errors', page: 'distribution', section: 'sync-errors' });
-  for (const doc of docs) alerts.push({ count: doc.count, singular: `document for ${doc.name} expires within 30 days`,
-    plural: `documents for ${doc.name} expire within 30 days`, page: 'vendors', q: doc.name, vendorId: doc.vendorId });
-  return { periodLabel: label, market, alerts, health: {
-    liveProducts: live, revisedThisPeriod: liveSinceStart, verifiedVendors: vendors, vendorOnboarding: pendingVendors,
-    activeAgents: agents, pendingApplications: pendingAgents, averageQcHours: reviewTimes?.[0]?.average ?? null, vendorAcceptance,
+  return { periodLabel: label, market, comparison: showBookings ? comparison : undefined, alerts, health: {
+    ...supply, verifiedVendors: vendors?.active, vendorOnboarding: vendors?.onboarding,
+    activeAgents: agents, pendingApplications: pendingAgents, openApplications, averageQcHours: qc?.averageQcHours ?? null,
+    qcTargetHours: qc?.qcTargetHours, vendorAcceptance,
   } };
 }
 

@@ -18,6 +18,36 @@ function service() {
   return { service: catalogue, prisma, tx, audit, outbox, storage };
 }
 
+describe('Vendor rate price preview', () => {
+  const dto = { pricingUnit: 'PER_PERSON', serviceDate: '2027-05-01', variantId: 'v1', ratePlanId: 'rate1',
+    commissionPercent: 18, rows: [{ ticket: 'ADULT', band: 'indian', amount: '1200' }] } as const;
+
+  it('uses the verified product and active vendor agreement without saving changes', async () => {
+    const s = service();
+    s.prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1', outletId: 'outlet', currency: 'INR', currentRevisionId: 'r1' });
+    s.prisma.productVariant.findFirst.mockResolvedValue({ id: 'v1' });
+    s.prisma.vendorProfile = { findUnique: jest.fn().mockResolvedValue({
+      defaultSupplierModel: 'COMMISSIONABLE', defaultSupplierCommissionPercent: 20,
+    }) };
+    const vendorBasePricePreview = jest.fn().mockResolvedValue({ rows: [] });
+    Object.assign(s.service, { commercial: { vendorBasePricePreview } });
+    await s.service.vendorRatePricePreview(vendor, 'p1', { ...dto, rows: [...dto.rows] });
+    expect(s.prisma.product.findFirst).toHaveBeenCalledWith({ where: { id: 'p1', tenantId: 't1', deletedAt: null } });
+    expect(s.prisma.productVariant.findFirst).toHaveBeenCalledWith({
+      where: { id: 'v1', productId: 'p1', archivedAt: null, ratePlans: { some: { id: 'rate1', status: 'ACTIVE' } } },
+      select: { id: true },
+    });
+    expect(vendorBasePricePreview).toHaveBeenCalledWith({
+      productId: 'p1', tenantId: 't1', revisionId: 'r1', variantId: 'v1', ratePlanId: 'rate1',
+    }, expect.anything(), expect.objectContaining({ currency: 'INR', supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: 20 }));
+    expect(s.prisma.$transaction).not.toHaveBeenCalled();
+
+    s.prisma.productVariant.findFirst.mockResolvedValue(null);
+    await expect(s.service.vendorRatePricePreview(vendor, 'p1', { ...dto, rows: [...dto.rows] })).rejects.toThrow('Rate plan option not found');
+    expect(vendorBasePricePreview).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('catalogue hierarchy and revision state machine', () => {
   describe('draft itinerary', () => {
     function draft() {
@@ -199,6 +229,68 @@ describe('catalogue hierarchy and revision state machine', () => {
   it('publishes a ready draft directly only when a Super Admin selected that approval mode', async () => { const s = service(); const directDraft = { ...revision, sourcePayload: { admin: { approvalMode: 'PUBLISH_DIRECTLY' } }, product: { id: 'p1', currentRevisionId: null } }; s.prisma.productRevision.findFirst.mockResolvedValue({ product: { tenantId: 't1' } }); s.tx.productRevision.findFirst.mockResolvedValueOnce(directDraft).mockResolvedValueOnce(null); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.productRevision.findUniqueOrThrow.mockResolvedValue({ ...directDraft, status: ProductRevisionStatus.PUBLISHED }); await expect(s.service.submitRevision(admin, 'r1')).resolves.toMatchObject({ status: ProductRevisionStatus.PUBLISHED }); expect(s.tx.$queryRaw).toHaveBeenCalledTimes(1); expect(s.tx.product.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { currentRevisionId: 'r1', status: ProductStatus.LIVE } }); expect(s.audit.write).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: 'PRODUCT_REVISION_DIRECTLY_PUBLISHED' })); expect(s.outbox.enqueue).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ eventType: 'PRODUCT_PUBLISHED', aggregateType: 'Product', aggregateId: 'p1' })); });
   it('routes a normal Admin draft through QC even if its metadata requests direct publication', async () => { const s = service(); const normalAdmin = { ...admin, role: UserRole.ADMIN }; const directDraft = { ...revision, sourcePayload: { admin: { approvalMode: 'PUBLISH_DIRECTLY' } }, product: { id: 'p1', currentRevisionId: null } }; s.prisma.productRevision.findFirst.mockResolvedValue({ product: { tenantId: 't1' } }); s.tx.productRevision.findFirst.mockResolvedValue(directDraft); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.productRevision.findUniqueOrThrow.mockResolvedValue({ ...directDraft, status: ProductRevisionStatus.UNDER_REVIEW }); await expect(s.service.submitRevision(normalAdmin, 'r1')).resolves.toMatchObject({ status: ProductRevisionStatus.UNDER_REVIEW }); expect(s.tx.$queryRaw).not.toHaveBeenCalled(); expect(s.outbox.enqueue).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ eventType: 'PRODUCT_SUBMITTED', aggregateType: 'ProductRevision' })); });
   it('does not turn a committed submission into a failure when email delivery is unavailable', async () => { const s = service(); (s.service as any).catalogueEmail = { notifySubmitted: jest.fn().mockRejectedValue(new Error('Email delivery is not configured')) }; s.tx.productRevision.findFirst.mockResolvedValue(revision); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.productRevision.findUniqueOrThrow.mockResolvedValue({ ...revision, status: ProductRevisionStatus.UNDER_REVIEW }); await expect(s.service.submitRevision(vendor, 'r1')).resolves.toMatchObject({ status: ProductRevisionStatus.UNDER_REVIEW }); });
+  it('keeps closed sessions in the calendar and limits supplier comparisons to vendors', async () => {
+    const s = service();
+    jest.spyOn(s.service, 'product').mockResolvedValue({ id:'p' } as any);
+    s.prisma.productRevision.findFirst.mockResolvedValue({ sourcePayload:{} });
+    const quote = jest.fn().mockResolvedValue({prices:[]});
+    Object.assign(s.service,{ commercial:{ guestListingPrices:quote } });
+    const session = { serviceDate:new Date('2030-01-05'), inventoryState:{
+      totalCapacity:5, blockedCapacity:1, heldCapacity:1, confirmedCapacity:1 } };
+    s.prisma.productVariant.findMany.mockResolvedValue([{ id:'v', name:'Day trip',
+      ratePlans:[{ id:'rp', travellerRules:[], commercialVersions:[] }],
+      schedules:[{ id:'s',effectiveFrom:new Date('2030-01-01'), ratePlanMappings:[{ratePlanId:'rp'}],
+        sessions:[{ ...session, id:'blocked', status:'BLACKOUT' },{ ...session, id:'open', status:'OPEN' },
+          { ...session, id:'sold', status:'OPEN', inventoryState:{...session.inventoryState,confirmedCapacity:3} }] }] }]);
+    const result = await s.service.guestPreview(vendor,'p','r',undefined,'2030-01');
+    expect(result.sessions).toMatchObject([{status:'Blackout'},{status:'Available',available:2},{status:'Sold out'}]);
+    expect(result).toMatchObject({selected:'rp.open'});
+    expect(quote).toHaveBeenCalledTimes(1);
+    await s.service.guestPreview(vendor,'p','r','rp.blocked','2030-01');
+    expect(quote).toHaveBeenCalledTimes(1);
+    await expect(s.service.guestPreview(vendor,'p','r',undefined,'2030-15')).rejects.toThrow();
+    await expect(s.service.guestPreview({...vendor,role:'TRAVEL_AGENT'} as any,'p','r',undefined,undefined,undefined,true)).rejects.toThrow();
+    expect((await s.service.guestPreview(vendor,'p','r',undefined,undefined,undefined,true)).plans).toHaveLength(1);
+  });
+
+  it('limits the guest preview to mapped departures with inventory and never returns private rates', async () => {
+    const s = service();
+    jest.spyOn(s.service, 'product').mockResolvedValue({ id: 'p1' } as any);
+    s.prisma.productRevision.findFirst.mockResolvedValue({ sourcePayload: {} });
+    const quote = jest.fn().mockResolvedValue({ prices: [{ amount: '1120', mrp: '1250' }] });
+    Object.assign(s.service, { commercial: { guestListingPrices: quote } });
+    const session = { serviceDate: new Date('2027-06-12'), localStartTime: '12:00', localEndTime: '13:30',
+      inventoryState: { totalCapacity: 2, heldCapacity: 1, confirmedCapacity: 0, blockedCapacity: 0 } };
+    s.prisma.productVariant.findMany.mockResolvedValue([{ name: 'Noon', durationMinutes: 90,
+      ratePlans: [{ id: 'rp2', commercialVersions: [{ supplierBaseAmount: '950' }] }, { id: 'other' }],
+      schedules: [{ id: 'sched', ratePlanMappings: [{ ratePlanId: 'rp2' }], sessions: [
+        { ...session, id: 'sold', inventoryState: { ...session.inventoryState, confirmedCapacity: 1 } },
+        { ...session, id: 'open' }, { ...session, id: 'next' },
+      ] }] }]);
+    const preview = await s.service.guestPreview(vendor, 'p1', 'r1');
+    expect(s.prisma.productVariant.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ productId: 'p1', revisionId: 'r1' }),
+    }));
+    expect(preview.sessions).toEqual([{ choice: 'rp2.open', name: 'Noon', duration: 90, date: '2027-06-12', start: '12:00', end: '13:30' }]);
+    expect(JSON.stringify(preview)).not.toContain('950');
+    expect((await s.service.guestPreview(vendor, 'p1', 'r1', 'other.open')).prices).toEqual([]);
+    expect(quote).toHaveBeenCalledTimes(1);
+  });
+  it('requires verification and records final confirmation for the vendor editor', async () => {
+    const s = service();
+    const draft = { ...revision, sourcePayload: { editorVersion: 2 } };
+    s.tx.productRevision.findFirst.mockResolvedValue({ ...draft, sourcePayload: { ...draft.sourcePayload, listingReview: { fields: ['description'] } } });
+    await expect(s.service.submitRevision(vendor, 'r1', true)).rejects.toThrow(/Verify AI/);
+    s.tx.productRevision.findFirst.mockResolvedValue(draft);
+    await expect(s.service.submitRevision(vendor, 'r1')).rejects.toThrow(/Confirm the listing/);
+    expect(s.tx.productRevision.updateMany).not.toHaveBeenCalled();
+    s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 });
+    s.tx.productRevision.findUniqueOrThrow.mockResolvedValue({ ...draft, status: ProductRevisionStatus.UNDER_REVIEW });
+    await s.service.submitRevision(vendor, 'r1', true);
+    expect(s.audit.write).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      afterState: expect.objectContaining({ listingConfirmed: true, confirmedBy: vendor.sub }),
+    }));
+  });
   it('rejects non-draft submission without mutating state', async () => { const s = service(); s.tx.productRevision.findFirst.mockResolvedValue({ ...revision, status: ProductRevisionStatus.PUBLISHED }); await expect(s.service.submitRevision(vendor, 'r1')).rejects.toMatchObject({ status: 409 }); expect(s.tx.productRevision.updateMany).not.toHaveBeenCalled(); });
   it('publishes a submitted revision and supersedes the previous current revision', async () => { const s = service(); const candidate = { ...revision, status: ProductRevisionStatus.UNDER_REVIEW, product: { id: 'p1', tenantId: 't1', currentRevisionId: 'old' } }; s.tx.productRevision.findFirst.mockImplementation(async (args: any) => args.where.id === 'r1' ? candidate : { id: 'old' }); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.productRevision.update.mockResolvedValue({}); s.tx.product.update.mockResolvedValue({}); s.tx.product.findUniqueOrThrow.mockResolvedValue({ id: 'p1', status: ProductStatus.LIVE, currentRevisionId: 'r1' }); await expect(s.service.review(admin, 'r1', 'publish', qcApproval)).resolves.toMatchObject({ status: ProductStatus.LIVE }); expect(s.tx.productRevision.updateMany).toHaveBeenNthCalledWith(1, { where: { id: 'old', productId: 'p1', status: ProductRevisionStatus.PUBLISHED }, data: { status: ProductRevisionStatus.SUPERSEDED } }); expect(s.tx.productRevision.updateMany).toHaveBeenNthCalledWith(2, { where: { id: 'r1', productId: 'p1', status: ProductRevisionStatus.UNDER_REVIEW }, data: expect.objectContaining({ status: ProductRevisionStatus.PUBLISHED }) }); expect(s.tx.product.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { currentRevisionId: 'r1', status: ProductStatus.LIVE } }); });
   it('publishes a first revision when no previous published revision exists', async () => { const s = service(); const candidate = { ...revision, status: ProductRevisionStatus.UNDER_REVIEW, product: { id: 'p1', tenantId: 't1', currentRevisionId: 'r1' } }; s.tx.productRevision.findFirst.mockImplementation(async (args: any) => args.where.id === 'r1' ? candidate : null); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.product.update.mockResolvedValue({}); s.tx.product.findUniqueOrThrow.mockResolvedValue({ id: 'p1', status: ProductStatus.LIVE, currentRevisionId: 'r1' }); await expect(s.service.review(admin, 'r1', 'publish', qcApproval)).resolves.toMatchObject({ status: ProductStatus.LIVE }); expect(s.tx.productRevision.updateMany).toHaveBeenCalledTimes(1); expect(s.tx.productRevision.updateMany).toHaveBeenCalledWith({ where: { id: 'r1', productId: 'p1', status: ProductRevisionStatus.UNDER_REVIEW }, data: expect.objectContaining({ status: ProductRevisionStatus.PUBLISHED }) }); });

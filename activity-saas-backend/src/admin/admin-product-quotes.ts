@@ -1,14 +1,14 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { openDatedValidity } from '../bookings/open-dated';
-import { platformNetMarginPercent } from '../commercial/commercial-margin';
+import { checkPlatformMargin, readPlatformMarginPolicy } from '../commercial/commercial-margin';
 import { cacheQuoteReads, CommercialService } from '../commercial/commercial.service';
 import { groupGuestRule, vendorGroupPricing } from '../common/vendor-group-pricing';
 import { PrismaService } from '../prisma/prisma.service';
 
 type QuoteInput = Parameters<CommercialService['evaluateInternal']>[0];
 type ProductPlans = { id: string; planIds: string[]; previewOnly: boolean };
-type Departure = Pick<QuoteInput, 'serviceDate' | 'activityStartsAt' | 'slotCode' | 'scheduleTemplateId'>;
+type Departure = Pick<QuoteInput, 'serviceDate' | 'activityStartsAt' | 'slotCode' | 'scheduleTemplateId'> & { sessionId?: string };
 type Channel = { code: string; name: string };
 
 const website = { code: 'VOYA_WEB', name: 'Website & App' };
@@ -27,12 +27,14 @@ export type AdminProductQuote = {
   currency: string;
   amount: number;
   marginPercent: number | null;
+  marginGuardrail?: Pick<ReturnType<typeof checkPlatformMargin>, 'minimumPercent' | 'status'>;
   ratePlanId: string;
   ratePlanName: string;
   channel: Channel;
   serviceDate: string;
   departureTime: string | null;
   slotCode: string | null;
+  sessionId: string | null;
   scheduleTemplateId: string | null;
   openDated: boolean;
   preview: boolean;
@@ -91,7 +93,7 @@ export async function readAdminProductQuotes(db: PrismaService, commercial: Comm
   if (!planIds.length) return result;
 
   const today = new Date(now.toISOString().slice(0, 10));
-  const [plans, channels, departures, guardrail] = await Promise.all([
+  const [plans, channels, departures, marginPolicy] = await Promise.all([
     db.ratePlan.findMany({ where: { id: { in: planIds }, status: 'ACTIVE', validTo: { gt: today } }, include: planInclude, orderBy: { id: 'asc' } }),
     db.$queryRaw<Array<Channel & { planId: string }>>`
       SELECT r."ratePlanId" AS "planId", c.code, c.name
@@ -106,7 +108,8 @@ export async function readAdminProductQuotes(db: PrismaService, commercial: Comm
     db.$queryRaw<Array<Departure & { planId: string }>>`
       SELECT p.id AS "planId", departure.* FROM "RatePlan" p
       CROSS JOIN LATERAL (
-        SELECT s."serviceDate", s."startsAt" AS "activityStartsAt", s."scheduleTemplateId", COALESCE(slot."slotCode", s."sessionKey") AS "slotCode"
+        SELECT s.id AS "sessionId", s."serviceDate", s."startsAt" AS "activityStartsAt", s."scheduleTemplateId",
+          COALESCE(slot."slotCode", s."sessionKey") AS "slotCode"
         FROM "RatePlanSchedule" m
         JOIN "ScheduleTemplate" t ON t.id = m."scheduleTemplateId" AND t."variantId" = p."variantId"
         JOIN "ServiceSession" s ON s."scheduleTemplateId" = t.id
@@ -124,7 +127,7 @@ export async function readAdminProductQuotes(db: PrismaService, commercial: Comm
       ) departure
       WHERE p.id IN (${Prisma.join(planIds)})
       ORDER BY p.id, departure."serviceDate", departure."activityStartsAt", departure."slotCode", departure."scheduleTemplateId"`,
-    includeMargin ? db.commercialGuardrailConfiguration.findUnique({ where: { id: 'default' }, select: { websiteGatewayFeePercent: true } }) : null,
+    includeMargin ? readPlatformMarginPolicy(db) : null,
   ]);
 
   const channelsByPlan = new Map<string, Channel[]>();
@@ -139,7 +142,6 @@ export async function readAdminProductQuotes(db: PrismaService, commercial: Comm
     existing.push(departure);
     departuresByPlan.set(planId, existing);
   }
-  const websiteGatewayFee = guardrail ? Number(guardrail.websiteGatewayFeePercent) : undefined;
   const read = cacheQuoteReads();
   const quotesByPlan = new Map<string, AdminProductQuote>();
 
@@ -148,18 +150,20 @@ export async function readAdminProductQuotes(db: PrismaService, commercial: Comm
     if (!party) return;
     const travellers = party;
     const mappedChannels = channelsByPlan.get(plan.id);
-    async function price(channel: Channel, departure: Departure, openDated: boolean, preview: boolean) {
+    async function price(channel: Channel, { sessionId, ...departure }: Departure, openDated: boolean, preview: boolean) {
       try {
         const quote = await commercial.evaluateInternal({ ...departure, ratePlanId: plan.id, channel: channel.code,
           agentFacingRequired: false, openDated, travellers, units: 1 }, db, read);
         const amount = Number(quote.finalAmount);
         if (!quote.ready || !Number.isFinite(amount) || amount < 0) return false;
-        const marginPercent = includeMargin ? platformNetMarginPercent({ finalAmount: quote.finalAmount,
+        const margin = marginPolicy && channel.code !== 'VENDOR_WEBSITE' ? checkPlatformMargin({ finalAmount: quote.finalAmount,
           voyaRevenue: quote.voya?.revenue, agentCommission: quote.agent?.commission,
-          voyaPromotionFunding: quote.promotionFundingBreakdown.VOYA, channelCode: channel.code }, websiteGatewayFee) : null;
-        quotesByPlan.set(plan.id, { currency: quote.currency, amount, marginPercent, ratePlanId: plan.id, ratePlanName: plan.name,
+          voyaPromotionFunding: quote.promotionFundingBreakdown?.VOYA, channelCode: channel.code }, marginPolicy) : null;
+        quotesByPlan.set(plan.id, { currency: quote.currency, amount, marginPercent: margin?.netPercent ?? null,
+          ...(margin && { marginGuardrail: { minimumPercent: margin.minimumPercent, status: margin.status } }),
+          ratePlanId: plan.id, ratePlanName: plan.name,
           channel, serviceDate: departure.serviceDate.toISOString().slice(0, 10), departureTime: departure.activityStartsAt?.toISOString() ?? null,
-          slotCode: departure.slotCode ?? null, scheduleTemplateId: departure.scheduleTemplateId ?? null,
+          slotCode: departure.slotCode ?? null, sessionId: sessionId ?? null, scheduleTemplateId: departure.scheduleTemplateId ?? null,
           openDated, preview: preview || !mappedChannels, travellers, units: 1 });
         return true;
       } catch (error) {

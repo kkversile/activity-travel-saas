@@ -1,5 +1,17 @@
 import type { AdminPage } from '../App';
 
+export const adminNavigationCountsChanged = 'voya:admin-navigation-counts-changed';
+export const adminNavigationCountLabels: Partial<Record<AdminPage, [singular: string, plural: string]>> = {
+  distribution: ['channel issue', 'channel issues'],
+  bookings: ['booking needing attention', 'bookings needing attention'],
+  support: ['unresolved support request', 'unresolved support requests'],
+};
+export type AdminNavigationCounts = Partial<Record<AdminPage, number>>;
+
+export function refreshAdminNavigationCounts() {
+  window.dispatchEvent(new Event(adminNavigationCountsChanged));
+}
+
 type AdminNavSection = {
   label: string;
   items: Array<[page: AdminPage, label: string, icon: string]>;
@@ -24,6 +36,7 @@ export const adminNavigation: AdminNavSection[] = [
   ] },
   { label: 'Operations', items: [
     ['bookings', 'Bookings', '🧾'],
+    ['guestReviews', 'Guest reviews', '★'],
     ['support', 'Support & disputes', '🎧'],
   ] },
   { label: 'Finance', items: [

@@ -5,7 +5,7 @@ import { rescheduleSessionLabel } from '../components/BookingRescheduleDetails';
 import { money } from '../components/Ui';
 
 type Departure = RescheduleSession & { departureFingerprint: string };
-type Availability = { bookingVersion: number; vendorConfirmationRequired: boolean; departures: Departure[] };
+type Availability = { lateFee?: number; bookingVersion: number; vendorConfirmationRequired: boolean; departures: Departure[] };
 
 export default function AdminBookingAmendment({ bookingId, amount, currency, onAmended }: {
   bookingId: string; amount?: number; currency?: string;
@@ -16,6 +16,7 @@ export default function AdminBookingAmendment({ bookingId, amount, currency, onA
   const [availability, setAvailability] = useState<Availability>();
   const [sessionId, setSessionId] = useState('');
   const [reason, setReason] = useState('');
+  const [settled, setSettled] = useState(false);
   const [vendorConfirmed, setVendorConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -23,7 +24,7 @@ export default function AdminBookingAmendment({ bookingId, amount, currency, onA
   const attempt = useRef<{ body: string; key: string }>(null);
   const path = `/admin/bookings/${encodeURIComponent(bookingId)}/reschedule`;
   const departure = availability?.departures.find(item => item.sessionId === sessionId);
-  const canAmend = Boolean(departure && reason.trim() && (!availability?.vendorConfirmationRequired || vendorConfirmed));
+  const canAmend = Boolean((!availability?.lateFee || settled) && departure && reason.trim() && (!availability?.vendorConfirmationRequired || vendorConfirmed));
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -37,6 +38,7 @@ export default function AdminBookingAmendment({ bookingId, amount, currency, onA
     setAvailability(undefined);
     setSessionId('');
     setVendorConfirmed(false);
+    setSettled(false);
   }
 
   async function search() {
@@ -49,7 +51,7 @@ export default function AdminBookingAmendment({ bookingId, amount, currency, onA
     if (busy || !canAmend || !availability || !departure) return;
     const changes = {
       sessionId: departure.sessionId, departureFingerprint: departure.departureFingerprint, bookingVersion: availability.bookingVersion,
-      reason: reason.trim(), vendorConfirmed,
+      reason: reason.trim(), vendorConfirmed, ...(availability.lateFee && settled ? { settledLateFee: availability.lateFee } : {}),
     };
     const body = JSON.stringify(changes);
     if (attempt.current?.body !== body) attempt.current = { body, key: crypto.randomUUID() };
@@ -81,7 +83,8 @@ export default function AdminBookingAmendment({ bookingId, amount, currency, onA
       {availability?.departures.length === 0 && <p role="status">No departures are available on the booked terms for this date.</p>}
       {!!availability?.departures.length && <>
         <label className="field"><span>New departure</span>
-          <select required value={sessionId} onChange={event => { setSessionId(event.target.value); setVendorConfirmed(false); }} disabled={busy}>
+          <select required value={sessionId} onChange={event => { setSessionId(event.target.value); setVendorConfirmed(false);
+    setSettled(false); }} disabled={busy}>
             <option value="">Choose a departure</option>
             {availability.departures.map(item => <option key={item.sessionId} value={item.sessionId}>{rescheduleSessionLabel(item)}</option>)}
           </select>
@@ -90,6 +93,10 @@ export default function AdminBookingAmendment({ bookingId, amount, currency, onA
         <label className="field"><span>Reason for change</span>
           <textarea required value={reason} onChange={event => setReason(event.target.value)} maxLength={2000} disabled={busy} />
         </label>
+        {Boolean(availability.lateFee) && <label className="booking-reschedule-confirmation">
+          <input type="checkbox" checked={settled} onChange={e => setSettled(e.target.checked)} disabled={busy} />
+          I verified that the ₹{availability.lateFee} late fee was settled separately. This action does not collect payment.
+        </label>}
         {availability.vendorConfirmationRequired && <label className="booking-reschedule-confirmation">
           <input type="checkbox" checked={vendorConfirmed} onChange={event => setVendorConfirmed(event.target.checked)} disabled={busy} />
           Vendor accepted the new departure

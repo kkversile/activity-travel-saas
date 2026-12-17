@@ -1,4 +1,6 @@
-import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { PortalSessionService } from './portal-session.service';
+import { IsString, MaxLength } from 'class-validator';
+import { SetMetadata, Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../common/current-user.decorator';
@@ -15,10 +17,37 @@ import { ImpersonationService } from './impersonation.service';
 import { StartImpersonationDto, StartPartnerSupportDto } from './impersonation.dto';
 import { PartnerSupportRoute } from './partner-support-access';
 
+class VerifyPasswordDto {
+  @IsString() @MaxLength(512) password!: string;
+}
+
 @Controller('auth')
 @ApiTags('Authentication')
 export class AuthController {
-  constructor(private readonly auth: AuthService, private readonly impersonation: ImpersonationService) {}
+  constructor(private readonly auth: AuthService, private readonly impersonation: ImpersonationService,
+    private readonly sessions: PortalSessionService) {}
+
+  @Post('refresh')
+  refresh(@Req() request: StaffRequest) { return this.sessions.refresh(request); }
+
+  @Post('logout')
+  logout(@Req() request: StaffRequest) { return this.sessions.logout(request); }
+
+  @Get('sessions')
+  @SetMetadata('voya.checkIn', true)
+  @UseGuards(JwtAuthGuard)
+  devices(@CurrentUser() user: AuthUser) { return this.sessions.list(user); }
+
+  @Post('sessions/:id/revoke')
+  @SetMetadata('voya.checkIn', true)
+  @UseGuards(JwtAuthGuard)
+  revoke(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.sessions.revokeOther(user, id); }
+
+  @Post('verify-password')
+  @UseGuards(JwtAuthGuard)
+  verifyPassword(@CurrentUser() user: AuthUser, @Body() dto: VerifyPasswordDto) {
+    return this.sessions.verify(user, dto.password);
+  }
 
   @Get('appearance')
   appearance() { return this.auth.appearance(); }
@@ -38,7 +67,7 @@ export class AuthController {
   enrollStaff(@Body() dto: StaffEnrollmentDto) { return this.auth.enrollStaff(dto.challengeId, dto.setupCode); }
 
   @Post('staff/verify')
-  verifyStaff(@Body() dto: StaffVerificationDto) { return this.auth.verifyStaff(dto.challengeId, dto.code); }
+  verifyStaff(@Body() dto: StaffVerificationDto, @Req() request: StaffRequest) { return this.auth.verifyStaff(dto.challengeId, dto.code, request); }
 
   @Post('vendor/login/request')
   requestVendorLoginCode(@Body() dto: RequestVendorLoginCodeDto) {
@@ -46,19 +75,19 @@ export class AuthController {
   }
 
   @Post('vendor/login/verify')
-  verifyVendorLogin(@Body() dto: VerifyVendorLoginDto) {
-    return this.auth.verifyVendorLoginCode(dto.challengeId, dto.code, dto.deviceToken);
+  verifyVendorLogin(@Body() dto: VerifyVendorLoginDto, @Req() request: StaffRequest) {
+    return this.auth.verifyVendorLoginCode(dto.challengeId, dto.code, dto.deviceToken, request);
   }
 
   @Post('vendor/login/verify-link')
-  verifyVendorLoginLink(@Body() dto: VerifyVendorLoginLinkDto) {
-    return this.auth.verifyVendorLoginLink(dto.token, dto.deviceToken);
+  verifyVendorLoginLink(@Body() dto: VerifyVendorLoginLinkDto, @Req() request: StaffRequest) {
+    return this.auth.verifyVendorLoginLink(dto.token, dto.deviceToken, request);
   }
 
   @Post('register')
   @ApiBody({ schema: { type: 'object', example: swaggerExamples.auth.register } })
-  register(@Body() dto: RegisterDto) {
-    return this.auth.register(dto);
+  register(@Body() dto: RegisterDto, @Req() request: StaffRequest) {
+    return this.auth.register(dto, request);
   }
 
   @Get('vendor/team-invitations/:token')
@@ -77,10 +106,11 @@ export class AuthController {
   }
 
   @Post('vendor/password')
-  setVendorPassword(@Body() dto: SetVendorPasswordDto) {
-    return this.auth.setVendorPassword(dto);
+  setVendorPassword(@Body() dto: SetVendorPasswordDto, @Req() request: StaffRequest) {
+    return this.auth.setVendorPassword(dto, request);
   }
 
+  @SetMetadata('voya.checkIn', true)
   @Get('me')
   @PartnerSupportRoute()
   @UseGuards(JwtAuthGuard)
@@ -88,6 +118,7 @@ export class AuthController {
     return user;
   }
 
+  @SetMetadata('voya.checkIn', true)
   @Patch('password')
   @UseGuards(JwtAuthGuard)
   changePassword(@CurrentUser() user: AuthUser, @Body() dto: ChangePasswordDto) {
@@ -115,6 +146,7 @@ export class AuthController {
     return this.impersonation.partnerOverview(user);
   }
 
+  @SetMetadata('voya.checkIn', true)
   @Post('impersonation/end')
   @PartnerSupportRoute()
   @UseGuards(JwtAuthGuard)

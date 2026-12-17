@@ -136,7 +136,7 @@ export default function AdminUsers() {
         return <tr key={person.id}><th scope="row">
           {person.role === 'SUPER_ADMIN' ? person.fullName : <button className="staff-name" type="button" aria-label={`Manage ${person.fullName}`} onClick={() => setEditor(person.id)}>{person.fullName}</button>}
           {!person.active && <small className="muted">Inactive</small>}
-        </th><td>{role}</td><td>{person.email}</td><td><LastActive value={person.lastLoginAt} /></td>
+        </th><td>{role}</td><td>{person.email}</td><td><LastActive value={person.lastActiveAt ?? person.lastLoginAt} /></td>
           <td><span className={`badge ${person.twoStepEnabled ? 'verified' : 'pending'}`}>{person.twoStepEnabled ? 'On' : pendingSetup ? 'Setup pending' : 'Setup needed'}</span></td></tr>;
       })}</tbody>
     </table>{!staff.length && <div className="empty">No staff accounts found.</div>}</div></section>}

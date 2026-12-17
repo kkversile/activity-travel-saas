@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { SupportPriority, UserRole, VendorSupportStatus } from '@prisma/client';
-import { IsBoolean, IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsDateString, IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import type { AuthUser } from '../common/auth.types';
 import { CurrentUser } from '../common/current-user.decorator';
@@ -22,9 +22,11 @@ export class ReportBookingIssue {
   @IsString() @MinLength(3) @MaxLength(4000) body!: string;
 }
 class LogGuestDispute extends ReportBookingIssue {
-  @IsString() @MinLength(1) @MaxLength(45) bookingCode!: string;
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(45) bookingCode?: string;
+  @IsOptional() @IsUUID() bookingId?: string;
 }
 class StaffSupportUpdate {
+  @IsOptional() @IsDateString({ strict: true }) expectedUpdatedAt?: string;
   @IsOptional() @IsString() @MaxLength(4000) body?: string;
   @IsOptional() @IsIn(Object.values(VendorSupportStatus)) status?: VendorSupportStatus;
   @IsOptional() @IsIn(Object.values(SupportPriority)) priority?: SupportPriority;
@@ -37,6 +39,7 @@ class StaffSupportUpdate {
 @Roles(UserRole.VENDOR)
 export class VendorSupportController {
   constructor(private readonly service: SupportService) {}
+  @Get('help') help(@CurrentUser() user: AuthUser) { return this.service.vendorHelp(user); }
   @Get() list(@CurrentUser() user: AuthUser, @Query('status', new ParseEnumPipe(VendorSupportStatus, { optional: true })) status?: VendorSupportStatus, @Query('before') before?: string, @Query('beforeId') beforeId?: string) {
     return this.service.list(user, false, status, before, beforeId);
   }
@@ -66,8 +69,9 @@ export class AdminSupportController {
   @Get() list(@CurrentUser() user: AuthUser,
     @Query('status', new ParseEnumPipe(VendorSupportStatus, { optional: true })) status?: VendorSupportStatus,
     @Query('before') before?: string, @Query('beforeId') beforeId?: string,
-    @Query('bookingId', new ParseUUIDPipe({ optional: true })) bookingId?: string) {
-    return this.service.list(user, true, status, before, beforeId, bookingId);
+    @Query('bookingId', new ParseUUIDPipe({ optional: true })) bookingId?: string, @Query('q') search?: string,
+    @Query('firstResponse') firstResponse?: string) {
+    return this.service.list(user, true, status, before, beforeId, bookingId, search, firstResponse === 'overdue');
   }
   @Get('summary') summary(@CurrentUser() user: AuthUser) { return this.service.summary(user); }
   @Post('disputes') dispute(@CurrentUser() user: AuthUser, @Body() body: LogGuestDispute) { return this.service.logDispute(user, body); }

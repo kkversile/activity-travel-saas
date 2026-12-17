@@ -1,9 +1,10 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma, type DistributionProjectionFailure } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 import type { AuditService } from '../audit/audit.service';
 import type { AuthUser } from '../common/auth.types';
 import type { PrismaService } from '../prisma/prisma.service';
+import { projectionFailureChannels } from './projection-failure-channels';
 
 const requestAction = 'CHANNEL_FEED_VENDOR_REQUESTED';
 
@@ -35,14 +36,34 @@ async function affectedProduct(db: Prisma.TransactionClient, failure: Distributi
     code: product.productCode, vendor: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name };
 }
 
-async function existingRequest(db: Prisma.TransactionClient, sourceEventId: string, tenantId: string) {
-  const receipt = await db.auditLog.findFirst({
-    where: { action: requestAction, entityType: 'VendorSupportTicket', tenantId,
-      metadata: { path: ['sourceEventId'], equals: sourceEventId } }, select: { entityId: true },
+function findRequestReceipt(db: Prisma.TransactionClient, sourceEventId: string, tenantId?: string) {
+  return db.auditLog.findFirst({
+    where: { action: requestAction, entityType: 'VendorSupportTicket', tenantId: tenantId ?? { not: null },
+      metadata: { path: ['sourceEventId'], equals: sourceEventId } }, select: { entityId: true, tenantId: true },
   });
+}
+
+async function existingRequest(db: Prisma.TransactionClient, sourceEventId: string, tenantId: string) {
+  const receipt = await findRequestReceipt(db, sourceEventId, tenantId);
   return receipt?.entityId ? db.vendorSupportTicket.findFirst({
     where: { id: receipt.entityId, tenantId }, select: { code: true },
   }) : null;
+}
+
+export async function readFeedVendorRequest(db: PrismaService, sourceEventId: string) {
+  // The receipt survives retries that remove the original projection failure.
+  const receipt = await findRequestReceipt(db, sourceEventId);
+  const ticket = receipt?.entityId && receipt.tenantId ? await db.vendorSupportTicket.findFirst({
+    where: { id: receipt.entityId, tenantId: receipt.tenantId, source: 'VENDOR', topic: 'PRODUCT', bookingId: null },
+    select: { id: true, code: true, subject: true, status: true, updatedAt: true,
+      messages: {
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, authorName: true, fromStaff: true, body: true, createdAt: true },
+      },
+    },
+  }) : null;
+  if (!ticket) throw new NotFoundException('Vendor request not found for this feed error.');
+  return ticket;
 }
 
 export async function feedVendorContext(db: Prisma.TransactionClient, error: DistributionProjectionFailure) {
@@ -65,22 +86,26 @@ export async function requestFeedVendorFix(db: PrismaService, audit: AuditServic
     if (!product) throw new ConflictException('A vendor listing could not be identified for this feed error.');
     const prior = await existingRequest(tx, sourceEventId, product.tenantId);
     if (prior) return prior;
-    const channel = failure.channelId && await tx.distributionChannel.findUnique({
-      where: { id: failure.channelId }, select: { name: true },
-    });
-    const context = ['Activity ' + product.title + ' (' + product.code + ')', channel && 'Channel ' + channel.name]
+    const channelIds = projectionFailureChannels(failure);
+    const channels = channelIds.length ? await tx.distributionChannel.findMany({
+      where: { id: { in: channelIds } }, select: { name: true }, orderBy: { name: 'asc' },
+    }) : [];
+    const channelLabel = channels.length === 1 ? 'Channel ' : 'Channels ';
+    const context = ['Activity ' + product.title + ' (' + product.code + ')',
+      channels.length && channelLabel + channels.map(channel => channel.name).join(', ')]
       .filter(Boolean).join('\n');
     const ticket = await tx.vendorSupportTicket.create({
       data: {
         code: 'T-' + randomBytes(7).toString('hex').toUpperCase(),
         tenantId: product.tenantId, subject: ('Channel listing · ' + product.title).slice(0, 120),
-        source: 'VENDOR', topic: 'PRODUCT', status: 'WAITING_VENDOR', createdById: actor.sub,
+        source: 'VENDOR', topic: 'PRODUCT', status: 'WAITING_VENDOR', firstResponseRequestedAt: null, createdById: actor.sub,
         messages: { create: { authorId: actor.sub, authorName: actor.fullName || 'Voya Support', fromStaff: true,
           body: context + '\n\n' + reply } },
       }, select: { id: true, code: true },
     });
     await audit.write(tx, { actor, tenantId: product.tenantId, action: requestAction, entityType: 'VendorSupportTicket', entityId: ticket.id,
-      metadata: { sourceEventId, productId: product.id, channelId: failure.channelId }, afterState: { code: ticket.code, status: 'WAITING_VENDOR' } });
+      metadata: { sourceEventId, productId: product.id, channelId: failure.channelId, affectedChannelIds: channelIds },
+      afterState: { code: ticket.code, status: 'WAITING_VENDOR' } });
     return { code: ticket.code };
   });
 }

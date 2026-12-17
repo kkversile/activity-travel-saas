@@ -1,6 +1,9 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 
 export const bookingNotificationTypes = {
+  VENDOR_NEW_GUEST_REVIEW: 'New guest review',
+  VENDOR_CHECKIN_TOMORROW: 'Guest check-in reminder',
+  VENDOR_ACCEPTANCE_REQUESTED: 'Booking needs acceptance',
   BOOKING_CONFIRMED: 'Booking confirmed',
   BOOKING_CONFIRMED_AFTER_FAILOVER: 'Booking confirmed after reassignment',
   BOOKING_CANCELLED_AGENT: 'Booking cancelled by an agent',
@@ -25,6 +28,7 @@ export const documentNotificationTypes = {
   PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL: 'Activity resumed after document renewal',
   VENDOR_DOCUMENT_EXPIRY_REMINDER_30: 'Document expires in 30 days',
   VENDOR_DOCUMENT_EXPIRY_REMINDER_15: 'Document expires in 15 days',
+  VENDOR_DOCUMENT_EXPIRY_REMINDER_7: 'Document expires in 7 days',
   VENDOR_DOCUMENT_EXPIRY_REMINDER_3: 'Document expires in 3 days',
 } as const;
 export const rescheduleAgentEvent = 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED';

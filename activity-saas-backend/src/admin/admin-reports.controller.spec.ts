@@ -3,6 +3,7 @@ import type { AuthUser } from '../common/auth.types';
 import type { PrismaService } from '../prisma/prisma.service';
 import { AdminReportsService } from './admin-reports.service';
 import { AdminReportsController } from './admin-reports.controller';
+import { readProductQcSummary } from './admin-product-qc-report';
 import type { ProductDestinationsService } from '../catalogue/product-destinations.service';
 
 describe('Admin report access and date ranges', () => {
@@ -32,6 +33,55 @@ describe('Admin report access and date ranges', () => {
     await expect(reports.download(admin, 'revenue', '2026-01-01', '2026-01-31')).rejects.toThrow(/10,000 rows/);
   });
 
+  it('exports recorded revenue counts and reports total coverage across groups', async () => {
+    const first = ['2026-12-15', 'VOYA_WEB', 'Kochi', 'TOURS', 'INR', 3, 6000, 150, 2];
+    const second = ['2026-12-15', 'VOYA_AGENT', null, null, 'INR', 1, 1000, null, 0];
+    query.mockResolvedValueOnce([{ cells: first }, { cells: second }]);
+    const report = await reports.download(admin, 'revenue', '2026-12-15', '2026-12-15');
+    expect(report.columns.slice(-2)).toEqual(['Voya revenue', 'Bookings with recorded revenue']);
+    expect(report).toMatchObject({ rows: [first, second], revenueCoverage: { bookings: 4, recorded: 2 } });
+  });
+
+  it('exports attributable agency conversion alongside the existing volume counts', async () => {
+    const cells = ['VY-P-101', 'Sunrise Kayak', 4, 8, 7, 175, 2, 1, 50];
+    query.mockResolvedValueOnce([{ cells }]);
+    const report = await reports.download(admin, 'funnel', '2026-01-01', '2026-01-31');
+    expect(report.columns.slice(-4)).toEqual([
+      'Agent portal bookings per 100 views', 'Agencies that viewed', 'Agencies that viewed then booked', 'Agency conversion (%)',
+    ]);
+    expect(report.rows).toEqual([cells]);
+    await expect(reports.download({ ...admin, staffRole: 'QC' }, 'funnel', '2026-01-01', '2026-01-31'))
+      .rejects.toThrow(ForbiddenException);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it('exports feed failures separately from period API traffic without widening report access', async () => {
+    const cells = ['MMT', null, null, null, null, null, null, null, 2, 1, '2025-12-31T00:00:00.000Z'];
+    query.mockResolvedValueOnce([{ cells }]);
+    const report = await reports.download(admin, 'channels', '2026-01-01', '2026-01-31');
+    expect(report.columns.slice(-4)).toEqual([
+      'Days with recorded API traffic', 'Open feed failures (at export)',
+      'Open feed failures first seen in period', 'Oldest open feed failure (UTC)',
+    ]);
+    expect(report.rows).toEqual([cells]);
+    await expect(reports.download({ ...admin, staffRole: 'SUPPLY' }, 'channels', '2026-01-01', '2026-01-31'))
+      .rejects.toThrow(ForbiddenException);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it('exports the cancellation reason separately from the refund handling and limits the report to refund viewers', async () => {
+    const row = ['VY-101', 'ADMIN', 'VENDOR_OPERATIONAL', 'INR', 0, 4800, 4800, 'PENDING',
+      null, null, null, null, null, 'Automatic', 'Vendor confirmation deadline expired.'];
+    query.mockResolvedValueOnce([{ cells: row }]);
+    const result = await reports.download({ ...admin, staffRole: 'FINANCE' }, 'refunds', '2026-01-01', '2026-01-01');
+    expect(result.columns.slice(-2)).toEqual(['Finance review', 'Cancellation reason']);
+    expect(result.columns).toHaveLength(row.length);
+    expect(result.rows).toEqual([row]);
+    await expect(reports.download({ ...admin, staffRole: 'SUPPLY' }, 'refunds', '2026-01-01', '2026-01-01'))
+      .rejects.toThrow(ForbiddenException);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
   it('evaluates completed QC against the policy in force at review and keeps direct publication out of SLA results', async () => {
     const friday = new Date('2026-12-11T11:30:00Z'); // Friday, 17:00 IST
     const monday = new Date('2026-12-14T05:30:00Z'); // Monday, 11:00 IST
@@ -55,6 +105,26 @@ describe('Admin report access and date ranges', () => {
       ['VY-103', 2, monday.toISOString(), monday.toISOString(), 0, 'PUBLISHED', null, 'QC Reviewer', 'Published directly', null, null, 'Not applicable'],
       ['VY-104', 2, null, monday.toISOString(), null, 'PUBLISHED', null, null, null, null, null, 'Unrecorded'],
     ]);
+  });
+
+  it('uses completed reviews and the current target for the dashboard QC average', async () => {
+    const friday = new Date('2026-12-11T11:30:00Z');
+    const monday = new Date('2026-12-14T05:30:00Z');
+    const summaryDb = {
+      $queryRaw: jest.fn().mockResolvedValue([
+        { submittedAt: friday, reviewedAt: monday, decision: 'Sent back' },
+        { submittedAt: new Date('2026-12-14T04:30:00Z'), reviewedAt: monday, decision: 'Approved' },
+        { submittedAt: friday, reviewedAt: monday, decision: 'Published directly' },
+        { submittedAt: monday, reviewedAt: monday, decision: null },
+        { submittedAt: null, reviewedAt: monday, decision: null },
+      ]),
+      globalSetting: { findUnique: jest.fn().mockResolvedValue({ value: { sla: { qcHours: 36 } } }) },
+    };
+    const summarize = () => readProductQcSummary(summaryDb as unknown as PrismaService, friday, monday);
+
+    await expect(summarize()).resolves.toEqual({ averageQcHours: 2, qcTargetHours: 36 });
+    summaryDb.$queryRaw.mockResolvedValueOnce([]);
+    await expect(summarize()).resolves.toEqual({ averageQcHours: null, qcTargetHours: 36 });
   });
 
   it('exports configured supply gaps and merges legacy destination aliases while keeping distinct vendors', async () => {

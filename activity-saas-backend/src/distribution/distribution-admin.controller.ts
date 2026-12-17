@@ -52,6 +52,8 @@ export class DistributionAdminController {
   @Post('projector/run') @Permissions('distribution.event.view') project() { return this.projector.project(); }
   @Post('feed-errors/:id/retry') @Permissions('distribution.event.view')
   retryFeedError(@Param('id', ParseUUIDPipe) id: string) { return this.projector.project(1, id); }
+  @Get('feed-errors/:id/vendor-request') @Permissions('distribution.event.view', 'distribution.mapping.manage')
+  feedVendorRequest(@Param('id', ParseUUIDPipe) id: string) { return this.service.feedVendorRequest(id); }
   @Post('feed-errors/:id/ask-vendor') @Permissions('distribution.event.view', 'distribution.mapping.manage')
   askVendor(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AskVendorAboutFeedDto) {
     return this.service.askVendorAboutFeed(user, id, dto.message);

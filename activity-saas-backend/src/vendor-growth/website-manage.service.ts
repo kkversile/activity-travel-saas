@@ -1,3 +1,4 @@
+import { privateReviewLink } from '../vendor-reviews/review-invite';
 import { Injectable, NotFoundException, StreamableFile } from '@nestjs/common';
 import { CancellationService } from '../bookings/cancellation.service';
 import { WeatherReschedulingService } from '../bookings/weather-rescheduling.service';
@@ -14,6 +15,10 @@ export class WebsiteManageService {
   constructor(private readonly db: PrismaService, private readonly links: WebsiteManageLinksService,
     private readonly cancellations: CancellationService, private readonly weather: WeatherReschedulingService,
     private readonly storage: StorageService, private readonly support: SupportService) {}
+
+  async reviewLink(token?: string) {
+    return privateReviewLink(this.db, await this.links.bookingId(token));
+  }
 
   async reportIssue(token: string | undefined, input: { subject: string; body: string }) {
     return this.support.reportWebsiteDispute(await this.links.bookingId(token), input);

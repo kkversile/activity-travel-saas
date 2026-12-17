@@ -3,6 +3,7 @@ import { api, type VendorOnboardingApplication } from "../api";
 import { Badge, ErrorBox, Loading, Panel } from "../components/Ui";
 import { SharedDatePicker } from "../components/SharedDatePicker";
 import { indiaStates, citiesForState } from "../components/onboardingRegions";
+import ApprovedBusinessProfile from "../components/ApprovedBusinessProfile";
 import ApprovedOnboardingDashboard from "../components/ApprovedOnboardingDashboard";
 import FilePreviewDialog from "../components/FilePreviewDialog";
 import OnboardingCompanion, { OnboardingPreparation } from "../components/OnboardingCompanion";
@@ -1183,6 +1184,8 @@ export default function Onboarding({
   if (loading) return <Loading />;
   if (error && !application) return <ErrorBox error={error} />;
   if (!application) return null;
+  if (application.status === "APPROVED" && import.meta.env.VITE_APPROVED_PROFILE !== "legacy")
+    return <ApprovedBusinessProfile application={application} />;
   if (application.status === "APPROVED")
     return (
       <ApprovedOnboardingDashboard
@@ -2711,7 +2714,7 @@ export default function Onboarding({
                   <b>Ongoing compliance</b>
                   <ul>
                     <li>
-                      Expiry reminders 30, 15 and 3 days before a licence
+                      Expiry reminders 30, 15, 7 and 3 days before a licence
                       lapses.
                     </li>
                     <li>

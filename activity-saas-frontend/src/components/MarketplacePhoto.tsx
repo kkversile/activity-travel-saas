@@ -7,6 +7,7 @@ export type MarketplaceMedia = {
   kind: 'IMAGE' | 'VIDEO';
   url: string | null;
   description?: string | null;
+  aiGenerated?: boolean;
 };
 
 type Props = {
@@ -23,6 +24,8 @@ export default function MarketplacePhoto({ media, productName, gallery = false }
   return (
     <div className={gallery ? 'marketplace-photo marketplace-photo-gallery' : 'marketplace-photo listing-thumb'}>
       {src && failedSrc !== src ? (
+        <>
+        {media?.aiGenerated && <span className="illustration-disclosure">AI illustration</span>}
         <img
           src={src}
           width={gallery ? 220 : 64}
@@ -32,6 +35,7 @@ export default function MarketplacePhoto({ media, productName, gallery = false }
           alt={media?.description?.trim() || productName}
           onError={() => setFailedSrc(src)}
         />
+        </>
       ) : (
         <span className="marketplace-photo-empty" role="img" aria-label={`No photo available for ${productName}`}>
           <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none"

@@ -68,7 +68,9 @@ describe('EligibilityService Phase 5.1 closure', () => {
   it('uses the persisted guardrail values when evaluating a quote', async () => {
     const f = fixture({ guardrail: { minimumNetMarginPercent: 12, websiteGatewayFeePercent: 0 } });
     const result = await f.service.evaluate(f.input as any, { client: f.tx });
-    expect(f.tx.commercialGuardrailConfiguration.findUnique).toHaveBeenCalledWith({ where: { id: 'default' } });
+    expect(f.tx.commercialGuardrailConfiguration.findUnique).toHaveBeenCalledWith({
+      where: { id: 'default' }, select: { minimumNetMarginPercent: true, websiteGatewayFeePercent: true },
+    });
     expect(result.gates.find((gate) => gate.gate === 'MARGIN_FLOOR')).toMatchObject({ status: 'FAIL', code: 'NET_MARGIN_BELOW_FLOOR', details: { minimumPercent: 12 } });
   });
   it.each([['BLACKOUT', 'SESSION_BLACKOUT'], ['CLOSED', 'SESSION_CLOSED'], ['ARCHIVED', 'SESSION_ARCHIVED']])('rejects %s sessions', async (status, code) => { const f = fixture({ session: { status } }); expect((await f.service.evaluate(f.input as any, { client: f.tx })).gates.find((g) => g.gate === 'SESSION')?.code).toBe(code); });

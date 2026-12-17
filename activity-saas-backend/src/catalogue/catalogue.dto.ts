@@ -1,10 +1,53 @@
 import { BookingMode, BookingQuestionType, CapacityUnit, ChargeType, EvidenceMatchMode, FulfilmentEvidenceKind, FulfilmentMode, MeetingModel, MediaKind, OperatingModel, PricingUnit, ProductRevisionStatus, ProductType, SupplierCommercialModel, TravellerType } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import { canonicalDuration, DURATION_UNITS, MONEY_AMOUNT_PATTERN, MONEY_AMOUNT_GUIDANCE } from '../common/product-import-contract';
-import { OmitType, PartialType } from '@nestjs/swagger';
+import { ApiProperty, OmitType, PartialType } from '@nestjs/swagger';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsDefined, IsEnum, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUrl, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { vendorSlotLengths } from '../common/vendor-editor-rules';
 import { productQcChecks } from './product-qc-checklist';
+
+import { cloneReviewSections, type CloneReviewSection } from './product-clone-review';
+
+const cloneText = /^(?=.*\S)[^\x00-\x1f\x7f]+$/;
+
+export class CloneProductDto {
+  @ApiProperty({ example: 'rev-munnar-7' })
+  @IsString() @Matches(cloneText) @MaxLength(128)
+  sourceRevisionId!: string;
+
+  @ApiProperty({ format: 'date-time', example: '2026-12-16T08:30:00.000Z' })
+  @IsDateString({ strict: true, strictSeparator: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/)
+  sourceUpdatedAt!: string;
+
+  @ApiProperty({ example: 'Adventure Zip Line - Thekkady', minLength: 10, maxLength: 80 })
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString() @Matches(/^[^\x00-\x1f\x7f]+$/) @MinLength(10) @MaxLength(80)
+  productName!: string;
+
+  @ApiProperty({ example: 'India' })
+  @IsString() @Matches(cloneText) @MaxLength(100)
+  countryName!: string;
+
+  @ApiProperty({ example: 'Kerala' })
+  @IsString() @Matches(cloneText) @MaxLength(100)
+  stateName!: string;
+
+  @ApiProperty({ example: 'Thekkady' })
+  @IsString() @Matches(cloneText) @MaxLength(100)
+  cityName!: string;
+}
+
+export class ConfirmCloneReviewDto {
+  @IsIn(cloneReviewSections)
+  section!: CloneReviewSection;
+
+  @IsString() @Matches(cloneText) @MaxLength(128)
+  revisionId!: string;
+
+  @IsDateString({ strict: true, strictSeparator: true })
+  revisionUpdatedAt!: string;
+}
 
 export class ProductFulfilmentPolicyDto {
   @IsOptional() @IsEnum(FulfilmentMode) mode?: FulfilmentMode;
@@ -361,6 +404,7 @@ export class ActivityCancellationRuleDto {
 }
 
 export class ActivityVisitorPriceDto {
+  @IsOptional() @IsObject() categoryMrp?: Partial<Record<import('../common/visitor-rates').VisitorBand, string>>;
   @IsEnum(TravellerType) travellerType!: TravellerType;
   @IsString() @Matches(MONEY) indian!: string;
   @IsString() @Matches(MONEY) foreign!: string;
@@ -379,12 +423,33 @@ export class ActivityCommissionBoostDto {
   @IsOptional() @IsArray() @IsIn(['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'], { each: true }) weekdays?: string[];
 }
 
+class VendorPricePreviewRow {
+  @IsEnum(TravellerType) ticket!: TravellerType;
+  @IsIn(['indian', 'foreign', 'saarc']) band!: 'indian' | 'foreign' | 'saarc';
+  @IsString() @Matches(MONEY) amount!: string;
+  @IsOptional() @IsString() @Matches(MONEY) mrp?: string;
+}
+
+export class VendorRatePricePreviewDto {
+  @IsOptional() @IsString() @MaxLength(128) variantId?: string;
+  @IsOptional() @IsString() @MaxLength(128) ratePlanId?: string;
+  @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}$/) serviceDate!: string;
+  @IsEnum(PricingUnit) pricingUnit!: PricingUnit;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(40) commissionPercent?: number;
+  @IsOptional() @IsIn(['NET_RATE', 'COMMISSIONABLE']) expectedSupplierModel?: SupplierCommercialModel;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(18)
+  @ValidateNested({ each: true }) @Type(() => VendorPricePreviewRow)
+  rows!: VendorPricePreviewRow[];
+}
+
 export class ActivityPriceOptionDto {
   @IsOptional() @IsBoolean() editorV2?: boolean;
   @IsOptional() @IsObject() ticketMrp?: Record<string, string>;
   @IsOptional() @ValidateNested() @Type(() => ActivityCommissionBoostDto) commissionBoost?: ActivityCommissionBoostDto | null;
+  @IsOptional() @IsObject() amendmentTerms?: import('../common/amendment-terms').AmendmentTerms;
   @IsOptional() @IsObject() refundPolicy?: import('../common/activity-refund-policy').ActivityRefundPolicy;
   @IsOptional() @IsBoolean() agreementPricing?: boolean;
+  @IsOptional() @IsIn(['NET_RATE', 'COMMISSIONABLE']) expectedSupplierModel?: SupplierCommercialModel;
   @IsString() variantId!: string;
   /** Explicit existing offer; ownership and contract protection are checked server-side. */
   @IsOptional() @IsString() ratePlanId?: string;

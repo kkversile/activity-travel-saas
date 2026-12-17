@@ -2,6 +2,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { OperatingModel, Prisma, ScheduleStatus } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
+import { assertCloneSetupIdle } from '../catalogue/product-clone-availability';
 import { requireTenant } from '../common/tenant';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -51,6 +52,7 @@ export class SchedulesService {
       const variant = await tx.productVariant.findFirst({ where: { id: variantId, product: { tenantId } } });
       if (!variant) throw new NotFoundException('Product variant not found');
       if (this.outletAccess) { const scopedVariant = await tx.productVariant.findFirst({ where: { id: variantId }, include: { product: { select: { outletId: true } } } }); await this.outletAccess.resolve(user, scopedVariant?.product?.outletId, { mutation: true }); }
+      if (variant.productId) await assertCloneSetupIdle(tx, variant.productId);
       this.validateSlots(dto.operatingModel, dto.slots ?? [], variant.durationMinutes);
       const schedule = await tx.scheduleTemplate.create({ data: { variantId, scheduleCode: dto.scheduleCode.trim(), name: dto.name.trim(), operatingModel: dto.operatingModel, timezone: dto.timezone, effectiveFrom: from, effectiveTo: to, operatingDays: dto.operatingDays.map((day) => day.toUpperCase()), capacityUnit: dto.capacityUnit, capacityUnitReviewRequired: false, defaultCapacity: dto.defaultCapacity, slotTemplates: dto.slots?.length ? { create: dto.slots.map((slot, index) => this.slotData(slot, index)) } : undefined }, include: { slotTemplates: true } });
       await this.audit.write(tx, { actor: user, tenantId, action: 'SCHEDULE_CREATED', entityType: 'ScheduleTemplate', entityId: schedule.id, afterState: schedule });
@@ -87,18 +89,35 @@ export class SchedulesService {
   deactivate(user: AuthUser, id: string, expectedVersion: number) { return this.changeStatus(user, id, ScheduleStatus.INACTIVE, 'SCHEDULE_DEACTIVATED', expectedVersion); }
   archive(user: AuthUser, id: string, expectedVersion: number) { return this.changeStatus(user, id, ScheduleStatus.ARCHIVED, 'SCHEDULE_ARCHIVED', expectedVersion, true); }
 
+  async activateCloneSchedule(tx: Prisma.TransactionClient, user: AuthUser, id: string, expectedVersion: number) {
+    return this.changeStatusInTransaction(tx, user, id, ScheduleStatus.ACTIVE, 'SCHEDULE_ACTIVATED', expectedVersion, false, true);
+  }
+
   private async changeStatus(user: AuthUser, id: string, status: ScheduleStatus, action: string, expectedVersion: number, archive = false) {
+    return this.prisma.$transaction(tx => this.changeStatusInTransaction(tx, user, id, status, action, expectedVersion, archive));
+  }
+
+  private async changeStatusInTransaction(
+    tx: Prisma.TransactionClient, user: AuthUser, id: string, status: ScheduleStatus, action: string,
+    expectedVersion: number, archive: boolean, preparingClone = false,
+  ) {
     const tenantId = requireTenant(user);
-    return this.prisma.$transaction(async (tx) => {
-      const schedule = await this.lockSchedule(tx, id, tenantId, user); if (schedule.version !== expectedVersion) throw this.conflict();
-      if (schedule.status === ScheduleStatus.ARCHIVED) throw new ConflictException('Archived schedules are immutable');
-      if (status === ScheduleStatus.ACTIVE) { this.validateActivation(schedule); await this.validateResourceRequirements(schedule, tenantId, tx); }
-      const result = await tx.scheduleTemplate.updateMany({ where: { id, version: expectedVersion }, data: { status, ...(archive ? { archivedAt: new Date() } : { archivedAt: null }), version: { increment: 1 } } }); if (result.count !== 1) throw this.conflict();
-      const saved = await tx.scheduleTemplate.findUniqueOrThrow({ where: { id } });
-      await this.audit.write(tx, { actor: user, tenantId, action, entityType: 'ScheduleTemplate', entityId: id, beforeState: schedule, afterState: saved });
-      await this.outbox.enqueue(tx, { tenantId, eventType: action, aggregateType: 'ScheduleTemplate', aggregateId: id, payload: { status } });
-      return saved;
+    const schedule = await this.lockSchedule(tx, id, tenantId, user, preparingClone);
+    if (schedule.version !== expectedVersion) throw this.conflict();
+    if (schedule.status === ScheduleStatus.ARCHIVED) throw new ConflictException('Archived schedules are immutable');
+    if (status === ScheduleStatus.ACTIVE) {
+      this.validateActivation(schedule);
+      await this.validateResourceRequirements(schedule, tenantId, tx);
+    }
+    const result = await tx.scheduleTemplate.updateMany({
+      where: { id, version: expectedVersion },
+      data: { status, archivedAt: archive ? new Date() : null, version: { increment: 1 } },
     });
+    if (result.count !== 1) throw this.conflict();
+    const saved = await tx.scheduleTemplate.findUniqueOrThrow({ where: { id } });
+    await this.audit.write(tx, { actor: user, tenantId, action, entityType: 'ScheduleTemplate', entityId: id, beforeState: schedule, afterState: saved });
+    await this.outbox.enqueue(tx, { tenantId, eventType: action, aggregateType: 'ScheduleTemplate', aggregateId: id, payload: { status } });
+    return saved;
   }
 
   async addSlot(user: AuthUser, id: string, dto: ScheduleSlotDto) {
@@ -182,9 +201,13 @@ export class SchedulesService {
     return this.prisma.$transaction(async (tx) => { const requirement = await tx.scheduleResourceRequirement.findFirst({ where: { id, scheduleTemplate: { variant: { product: { tenantId } } }, archivedAt: null } }); if (!requirement) throw new NotFoundException('Resource requirement not found'); const schedule = await this.lockSchedule(tx, requirement.scheduleTemplateId, tenantId, user); this.assertMutable(schedule); if (schedule.version !== expectedVersion) throw this.conflict(); const saved = await tx.scheduleResourceRequirement.update({ where: { id }, data: { active: false, archivedAt: new Date(), version: { increment: 1 } } }); await tx.scheduleTemplate.updateMany({ where: { id: schedule.id, version: expectedVersion }, data: { version: { increment: 1 } } }); await this.audit.write(tx, { actor: user, tenantId, action: 'SCHEDULE_RESOURCE_REQUIREMENT_ARCHIVED', entityType: 'ScheduleResourceRequirement', entityId: id, beforeState: requirement, afterState: saved }); await this.outbox.enqueue(tx, { tenantId, eventType: 'SCHEDULE_RESOURCE_REQUIREMENT_CHANGED', aggregateType: 'ScheduleTemplate', aggregateId: schedule.id, payload: { requirementId: id, archived: true } }); return saved; });
   }
 
-  materialize(user: AuthUser, id: string, dto: MaterializeSessionsDto) { requireTenant(user); return this.ownedSchedule(user, id).then(() => this.materializer.materialize(id, dto)); }
+  async materialize(user: AuthUser, id: string, dto: MaterializeSessionsDto) {
+    requireTenant(user);
+    const schedule = await this.ownedSchedule(user, id);
+    return this.materializer.materialize(id, dto, tx => assertCloneSetupIdle(tx, schedule.variant.productId));
+  }
 
-  private async lockSchedule(tx: any, id: string, tenantId: string, user: AuthUser) { const owned = await tx.scheduleTemplate.findFirst({ where: { id, variant: { product: { tenantId } } }, include: { variant: { include: { product: { select: { outletId: true } } } } } }); if (!owned) throw new NotFoundException('Schedule not found'); if (this.outletAccess) await this.outletAccess.resolve(user, owned.variant.product.outletId, { mutation: true }); const rows = await tx.$queryRawUnsafe(`SELECT s.* FROM "ScheduleTemplate" s JOIN "ProductVariant" v ON v."id" = s."variantId" JOIN "Product" p ON p."id" = v."productId" WHERE s."id" = $1 AND p."tenantId" = $2 FOR UPDATE`, id, tenantId) as any[]; if (!rows[0]) throw new NotFoundException('Schedule not found'); return tx.scheduleTemplate.findUniqueOrThrow({ where: { id }, include: { variant: { include: { product: { select: { outletId: true } } } }, slotTemplates: { where: { archivedAt: null }, orderBy: { rank: 'asc' } }, resourceRequirements: { where: { archivedAt: null }, include: { specificResource: true } } } }); }
+  private async lockSchedule(tx: any, id: string, tenantId: string, user: AuthUser, preparingClone = false) { const owned = await tx.scheduleTemplate.findFirst({ where: { id, variant: { product: { tenantId } } }, include: { variant: { include: { product: { select: { outletId: true } } } } } }); if (!owned) throw new NotFoundException('Schedule not found'); if (!preparingClone) await assertCloneSetupIdle(tx, owned.variant.productId); if (this.outletAccess) await this.outletAccess.resolve(user, owned.variant.product.outletId, { mutation: true }, tx); const rows = await tx.$queryRawUnsafe(`SELECT s.* FROM "ScheduleTemplate" s JOIN "ProductVariant" v ON v."id" = s."variantId" JOIN "Product" p ON p."id" = v."productId" WHERE s."id" = $1 AND p."tenantId" = $2 FOR UPDATE`, id, tenantId) as any[]; if (!rows[0]) throw new NotFoundException('Schedule not found'); return tx.scheduleTemplate.findUniqueOrThrow({ where: { id }, include: { variant: { include: { product: { select: { outletId: true } } } }, slotTemplates: { where: { archivedAt: null }, orderBy: { rank: 'asc' } }, resourceRequirements: { where: { archivedAt: null }, include: { specificResource: true } } } }); }
   private assertMutable(schedule: any) { if (schedule.status === ScheduleStatus.ARCHIVED) throw new ConflictException('Archived schedules are immutable'); if (schedule.status === ScheduleStatus.ACTIVE) throw new ConflictException('Deactivate an ACTIVE schedule before changing its operating definition'); }
   private async validateRequirement(tx: any, tenantId: string, dto: ResourceRequirementDto, outletId?: string | null) { if ((dto.quantity ?? 1) < 1) throw new ConflictException('RESOURCE_REQUIREMENT_QUANTITY_INVALID'); if (dto.specificResourceId) { const resource = await tx.resource.findFirst({ where: { id: dto.specificResourceId, tenantId, ...(outletId !== undefined ? { outletId } : {}) } }); if (!resource || resource.type !== dto.resourceType || !resource.active || resource.archivedAt) throw new ConflictException('RESOURCE_REQUIREMENT_INVALID'); } }
   private async validateResourceRequirements(schedule: any, tenantId: string, tx: any) { for (const requirement of schedule.resourceRequirements ?? []) await this.validateRequirement(tx, tenantId, requirement, schedule.variant?.product?.outletId); }

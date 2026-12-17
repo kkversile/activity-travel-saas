@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 
 export const staffDirectorySelect = {
-  id: true, email: true, fullName: true, role: true, staffRole: true, active: true, lastLoginAt: true,
+  id: true, email: true, fullName: true, role: true, staffRole: true, active: true, lastLoginAt: true, lastActiveAt: true,
   authenticator: { select: { enabledAt: true } },
   staffEnrollmentTicket: { select: { expiresAt: true } },
 } as const satisfies Prisma.UserSelect;
@@ -10,9 +10,11 @@ export const staffDirectorySelect = {
 type StaffDirectoryRow = Prisma.UserGetPayload<{ select: typeof staffDirectorySelect }>;
 
 export function staffDirectoryEntry(row: StaffDirectoryRow) {
-  const { authenticator, staffEnrollmentTicket, ...staff } = row;
+  const { authenticator, staffEnrollmentTicket, lastActiveAt, ...staff } = row;
+  const lastLoginAt = staff.lastLoginAt;
   return {
     ...staff,
+    lastActiveAt: lastActiveAt && (!lastLoginAt || lastActiveAt > lastLoginAt) ? lastActiveAt : lastLoginAt,
     twoStepEnabled: Boolean(authenticator),
     setupExpiresAt: staffEnrollmentTicket?.expiresAt ?? null,
   };

@@ -1,6 +1,8 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { api, type AdminBooking, type AdminBookingNote } from '../api';
-import { Badge, bookingVisitLabel, ErrorBox } from '../components/Ui';
+import { bookingVisitLabel, ErrorBox } from '../components/Ui';
+import { bookingAttentionIsUrgent, bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
+import { readable } from './vendor-booking-views';
 
 export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }: {
   booking: AdminBooking; canOperate: boolean; onNoteSaved: (note: AdminBookingNote) => void;
@@ -13,6 +15,12 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
   const requestId = useRef('');
   const economics = booking.economicsSnapshot;
   const currency = economics?.currency || booking.currency;
+  const status = bookingDisplayStatus(booking);
+  const channel = bookingDisplayChannel(booking);
+  const testPayment = bookingTestPaymentLabel(booking);
+  const hasRecordedPayment = !booking.mockPayment && booking.timeline.some(event => event.eventType === 'WEBSITE_PAYMENT_CONFIRMED');
+  const hasAgent = booking.agentTenant || booking.snapshot?.agentSnapshot?.tenantId || economics?.agentCommercialModel;
+  const statement = booking.archiveSettlement;
   function amount(value: unknown, unit: string | undefined) {
     if (value == null || !unit) return '—';
     const n = Number(value);
@@ -42,23 +50,38 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
   }
 
   return <>
-    <p>{booking.snapshot?.productSnapshot?.productName || booking.product?.productCode} · {bookingVisitLabel(booking)}</p>
-    <Badge value={booking.status} />
-    {booking.attentionReasons?.map(reason => <p className="alert" key={reason}>{reason}</p>)}
+    <p className="admin-booking-summary-meta">
+      {[booking.snapshot?.productSnapshot?.productName || booking.product?.productCode, bookingVisitLabel(booking), channel].filter(Boolean).join(' · ')}
+    </p>
+    <span className={`admin-booking-status is-${status.tone}`}>{status.label}</span>
+    {booking.attentionReasons?.map(reason => <p className={`admin-booking-alert${bookingAttentionIsUrgent(reason, booking.hasOpenDispute) ? ' is-urgent' : ''}`} key={reason}>
+      {reason === 'Vendor confirmation due' ? bookingDeadlineLabel(booking.confirmationDueAt) : reason}
+    </p>)}
     <dl className="booking-facts">
       <dt>Vendor</dt><dd>{booking.vendorTenant?.name || '—'}</dd>
       <dt>Guest</dt><dd>{booking.customerName}{booking.customerPhone && ` · ${booking.customerPhone}`}</dd>
-      <dt>Channel</dt><dd>{booking.snapshot?.channelSnapshot?.name || booking.channel || '—'}</dd>
-      <dt>Booking reference</dt><dd>{booking.bookingCode}</dd>
-      <dt>Voucher</dt><dd>{booking.status === 'CANCELLED' ? 'Voucher voided' : booking.voucherCode || 'Voucher pending'}</dd>
+      <dt>Channel</dt><dd>{channel}</dd>
+      {booking.hasOpenDispute && <><dt>Booking status</dt><dd>{bookingStatus(booking.status).label}</dd></>}
+      <dt>Voucher</dt><dd>{booking.status === 'CANCELLED' ? 'Voucher voided'
+        : booking.status === 'CONFIRMATION_EXPIRED' ? 'No active voucher'
+        : booking.voucherCode || 'Voucher pending'}</dd>
     </dl>
     <h4>Booked amounts</h4>
     <dl className="booking-facts booking-money">
-      <dt>Customer paid</dt><dd>{amount(booking.amount, booking.currency)}</dd>
+      {testPayment && <><dt>Payment</dt><dd>{testPayment}</dd></>}
+      <dt>{hasRecordedPayment ? 'Customer paid' : 'Booking amount'}</dt><dd>{amount(booking.amount, booking.currency)}</dd>
       <dt>Vendor payable</dt><dd>{amount(economics?.vendorPayable, currency)}</dd>
-      {(booking.agentTenant || economics?.agentCommission != null) && <><dt>Agent commission</dt><dd>{amount(economics?.agentCommission, currency)}</dd></>}
+      {(hasAgent || Number(economics?.agentCommission)) ? <><dt>Agent commission</dt><dd>{amount(economics?.agentCommission, currency)}</dd></> : null}
       <dt>Voya margin</dt><dd>{amount(economics?.voyaRevenue, currency)}</dd>
     </dl>
+    {statement && <section aria-label="Archived settlement">
+      <h4>Archived settlement</h4>
+      <dl className="booking-facts">
+        <dt>Statement</dt><dd>{statement.code}</dd>
+        <dt>Settlement status</dt><dd>{readable(statement.status)}</dd>
+        <dt>Statement amount</dt><dd>{amount(statement.amount, booking.currency)}</dd>
+      </dl>
+    </section>}
     {notes.length > 0 && <section><h4>Staff notes</h4>{notes.map(note => <div className="booking-staff-note" key={note.id}>
       <p>{note.reason}</p><small>{new Date(note.createdAt).toLocaleString()}</small>
     </div>)}</section>}

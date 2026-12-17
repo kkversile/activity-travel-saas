@@ -1,4 +1,5 @@
 import { IsArray, IsIn, IsObject, IsOptional, IsString, Length, MaxLength, ValidateNested } from 'class-validator';
+import { PhotoSelectionDto } from './photo-selection.dto';
 import { Type } from 'class-transformer';
 import { listingRewriteToneLabels, type ListingDescriptionContext, type ListingRewriteTone } from '../common/listing-rewrite-tones';
 
@@ -14,7 +15,7 @@ export class ActivityAiGenerateDto {
   @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(80, { each: true }) selectedFields?: string[];
   @IsOptional() @IsObject() currentFields?: Record<string, unknown>;
 }
-export const listingRewriteLimits = { title: 80, summary: 160, description: 10000, highlights: 1000, inclusion: 5000, exclusion: 5000 } as const;
+export const listingRewriteLimits = { title: 80, summary: 160, description: 10000, highlights: 1000, inclusion: 5000, exclusion: 5000, thingsToKnow: 10000 } as const;
 export class ListingDescriptionContextDto implements ListingDescriptionContext {
   @IsOptional() @IsString() @MaxLength(80) title?: string;
   @IsOptional() @IsString() @MaxLength(100) category?: string;
@@ -44,7 +45,10 @@ export class ActivityAiReviewDto {
   @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(100, { each: true }) rejectedFields?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(100, { each: true }) modifiedFields?: string[];
 }
-export class ActivityAiSaveDraftDto extends ActivityAiReviewDto { @IsString() @MaxLength(120) generationId!: string; }
+export class ActivityAiSaveDraftDto extends ActivityAiReviewDto {
+  @IsString() @MaxLength(120) generationId!: string;
+  @IsOptional() @ValidateNested() @Type(() => PhotoSelectionDto) photos?: PhotoSelectionDto;
+}
 export class ActivityAiCompleteImportDto extends ActivityAiReviewDto {
   @IsString() @MaxLength(120) generationId!: string;
   @IsObject() supplierData!: Record<string, unknown>;

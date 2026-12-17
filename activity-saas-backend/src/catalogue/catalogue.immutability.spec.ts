@@ -168,6 +168,68 @@ describe('Phase 2.2 revision and media immutability', () => {
   it.each([ProductRevisionStatus.UNDER_REVIEW, ProductRevisionStatus.REJECTED, ProductRevisionStatus.PUBLISHED, ProductRevisionStatus.SUPERSEDED])('blocks external media on %s revisions', async (status) => { const s = make(); s.prisma.productRevision.findFirst.mockResolvedValue({ ...baseRevision, status }); await expect(s.service.addMedia(vendor, 'r1', { kind: 'IMAGE', externalUrl: 'https://example.com/a.jpg' })).rejects.toMatchObject({ status: 409 }); expect(s.tx.productMedia.create).not.toHaveBeenCalled(); });
   it.each([ProductRevisionStatus.UNDER_REVIEW, ProductRevisionStatus.REJECTED, ProductRevisionStatus.PUBLISHED])('blocks media archive on %s revisions', async (status) => { const s = make(); s.prisma.productRevision.findFirst.mockResolvedValue({ ...baseRevision, status }); await expect(s.service.archiveMedia(vendor, 'r1', 'm1')).rejects.toMatchObject({ status: 409 }); expect(s.tx.productMedia.update).not.toHaveBeenCalled(); });
   it('rejects unverified external images on DRAFT revisions', async () => { const s = make(); s.prisma.productRevision.findFirst.mockResolvedValue(baseRevision); await expect(s.service.addMedia(vendor, 'r1', { kind: 'IMAGE', externalUrl: 'https://example.com/a.jpg' })).rejects.toMatchObject({ status: 409 }); expect(s.tx.productMedia.create).not.toHaveBeenCalled(); });
+  it('imports a selected cover first and keeps existing media without duplicates', async () => {
+    const s = make();
+    s.prisma.productRevision.findFirst.mockResolvedValue(baseRevision);
+    s.tx.productRevision.findFirst.mockResolvedValue(baseRevision);
+    const existing = { id: 'old', sourceUrl: 'https://commons.wikimedia.org/wiki/File:old.jpg', rank: 1 };
+    s.tx.productMedia.findMany = jest.fn().mockResolvedValue([existing]);
+    s.tx.fileAsset.create.mockResolvedValue({id: 'asset'});
+    s.tx.productMedia.create.mockResolvedValue({id: 'new', rank: 2});
+    s.storage.save.mockResolvedValueOnce({ storageKey: 'duplicate' }).mockResolvedValueOnce({ storageKey: 'newfile' });
+    const photos = ['old', 'new'].map(id => ({ ...photoFixture(), id, title: id, license: 'CC0',
+      sourceUrl: 'https://commons.wikimedia.org/wiki/File:' + id + '.jpg' }));
+    const result = await s.service.importSuggestedPhotos(vendor, 'r1', {ids:['old','new'], confirmed:true, coverId:'new'}, photos as any);
+    expect(result).toEqual({ added: 1, cover: 'new' });
+    expect(s.storage.remove).toHaveBeenCalledWith('duplicate');
+    expect(s.tx.productMedia.create).toHaveBeenCalledTimes(1);
+    expect(s.tx.productMedia.update).toHaveBeenCalledWith({ where: { id: 'new' }, data: { rank: 1 } });
+    expect(s.tx.productMedia.update).toHaveBeenCalledWith({ where: { id: 'old' }, data: { rank: 2 } });
+  });
+  it('attributes licensed web photos and records consent with the original and page in the media transaction', async () => {
+    const s = make();
+    s.prisma.productRevision.findFirst.mockResolvedValue(baseRevision);
+    s.tx.productRevision.findFirst.mockResolvedValue(baseRevision);
+    s.tx.productMedia.findMany = jest.fn().mockResolvedValue([]);
+    s.tx.fileAsset.create.mockResolvedValue({id:'asset'});
+    s.tx.productMedia.create.mockImplementation(({data}: any) => ({ ...data, id:'added' }));
+    const photo = { ...photoFixture(), id:'web:one', title:'Walk', credit:'Photographer',
+      sourceUrl:'https://media.example/walk.jpg', webSource:'https://venue.example/gallery' };
+    await s.service.importSuggestedPhotos(vendor, 'r1', {ids:[photo.id], confirmed:true, coverId:photo.id}, [photo] as any);
+    expect(s.tx.productMedia.create.mock.calls[0][0].data).toMatchObject({
+      sourceType:'AI_WEB_SEARCH', rightsStatus:'VENDOR_CONFIRMED', description:'Walk · Photo credit Photographer', rank:1,
+    });
+    expect(s.audit.write.mock.calls[0][1].afterState).toMatchObject({ confirmed:true, confirmedBy:'u1',
+      confirmedAt:expect.any(String), declaration:expect.stringContaining('commercially'), cover:'added',
+      webPhotos:[{mediaId:'added', page:photo.webSource, original:photo.sourceUrl, credit:photo.credit, id:photo.id}] });
+  });
+  it('prevents attaching an illustration without an original cover or promoting one later', async () => {
+    const s = make();
+    const revision = { ...baseRevision, sourcePayload: {editorVersion:2} };
+    s.prisma.productRevision.findFirst.mockResolvedValue(revision);
+    s.tx.productRevision.findFirst.mockResolvedValue(revision);
+    await expect(s.service.uploadMedia(vendor, 'r1', photoFixture(), {kind:'IMAGE'}, true)).rejects.toThrow('original cover');
+    expect(s.tx.fileAsset.create).not.toHaveBeenCalled();
+    s.tx.productMedia.findFirst.mockResolvedValue({ id:'m1', kind:'IMAGE', sourceType:'AI_GENERATED' });
+    await expect(s.service.rankMedia(vendor, 'r1', 'm1', {rank:1})).rejects.toThrow('original photos');
+    s.tx.productMedia.findFirst.mockResolvedValue({ id:'m2', kind:'IMAGE', sourceType:null });
+    s.tx.productMedia.findMany = jest.fn().mockResolvedValue([{sourceType:'AI_GENERATED'}]);
+    await expect(s.service.archiveMedia(vendor, 'r1', 'm2')).rejects.toThrow('replacement cover');
+  });
+  it('stores reviewed illustrations after originals with provenance visible to QC', async () => {
+    const s = make();
+    const revision = { ...baseRevision, sourcePayload: {editorVersion:2} };
+    s.prisma.productRevision.findFirst.mockResolvedValue(revision);
+    s.tx.productRevision.findFirst.mockResolvedValue(revision);
+    s.tx.productMedia.findFirst.mockResolvedValue({id:'photo'});
+    s.tx.productMedia.aggregate.mockResolvedValue({_max:{rank:null}});
+    s.tx.fileAsset.create.mockResolvedValue({id:'asset'});
+    s.tx.productMedia.create.mockResolvedValue({id:'illustration',kind:'IMAGE'});
+    await s.service.uploadMedia(vendor, 'r1', photoFixture(), {kind:'IMAGE'}, true);
+    expect(s.tx.productMedia.create).toHaveBeenCalledWith({data:expect.objectContaining({
+      sourceType:'AI_GENERATED',rightsStatus:'VENDOR_REVIEWED',rank:1000001,
+    })});
+  });
   it('cleans physical storage when media transaction fails', async () => {
     const s = make();
     s.prisma.productRevision.findFirst.mockResolvedValue(baseRevision);

@@ -19,7 +19,7 @@ import {
 import { UpdatePlatformThemeDto } from './governance.dto';
 import { ApiBody, ApiOkResponse, ApiQuery, ApiTags } from "@nestjs/swagger";
 import { BookingMode, BookingRecordType, BookingStatus, UserRole } from "@prisma/client";
-import { JwtAuthGuard } from "../auth/jwt-auth.guard";
+import { JwtAuthGuard, RecentLogin } from "../auth/jwt-auth.guard";
 import { AuthUser } from "../common/auth.types";
 import { CurrentUser } from "../common/current-user.decorator";
 import { Roles } from "../common/roles.decorator";
@@ -55,17 +55,19 @@ import {
 } from "./governance.dto";
 import { EligibilityService } from "../eligibility/eligibility.service";
 import { WorkQueueService } from './work-queue.service';
-import { CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
+import { SupplyContactDto, CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
 import { AdminService } from "./admin.service";
 import {
   BookingDecisionDto,
   BookingReassignDto,
   PartnerVoucherResendDto,
   BookingNoteDto,
-  BookingListQueryDto,
+  AdminBookingListQueryDto,
 } from "../bookings/booking.dto";
 import { BookingExpiryService } from "../bookings/booking-expiry.service";
+import { adminBookingSources } from "../bookings/admin-booking-views";
 import { BookingsService } from "../bookings/bookings.service";
+import { ReconcileWeatherDto } from "../bookings/historical-weather";
 import { CancellationService } from "../bookings/cancellation.service";
 import {
   AdminCancellationListQueryDto,
@@ -78,8 +80,10 @@ import {
 } from "../bookings/cancellation.dto";
 import {
   CreateExperienceMasterDto,
+  CreateExperienceMasterPairDto,
   DecideExperienceSuggestionDto,
   ExperiencePreviewQueryDto,
+  ExperienceProductPairDto,
   ExperienceProductSearchDto,
   LinkExperienceProductDto,
   MapMasterOptionDto,
@@ -188,6 +192,7 @@ export class AdminController {
   ) {
     return this.service.setAdminStatus(user, id, dto.active);
   }
+  @RecentLogin()
   @Patch("platform-admins/:id/password")
   @Roles(UserRole.SUPER_ADMIN)
   resetAdminPassword(
@@ -197,6 +202,7 @@ export class AdminController {
   ) {
     return this.service.resetAdminPassword(user, id, dto.password);
   }
+  @RecentLogin()
   @Patch("users/:id/password")
   @Roles(UserRole.SUPER_ADMIN)
   resetManagedUserPassword(
@@ -209,6 +215,7 @@ export class AdminController {
   @Get("bookings")
   @ApiQuery({ name: "q", required: false, description: "Search booking/public codes, voucher codes, customer details, activity and vendor names." })
   @ApiQuery({ name: "channel", required: false, description: "Filter by channel code, such as VOYA_WEB, VOYA_AGENT or VOYA_API." })
+  @ApiQuery({ name: "bookingSource", required: false, enum: adminBookingSources, description: "Filter by reporting source, including older channel aliases." })
   @ApiQuery({ name: "channelType", required: false, enum: ["INTERNAL_MARKETPLACE", "DIRECT", "OTA", "PARTNER_API"], description: "Filter by persisted distribution-channel type; PARTNER_API includes every partner-specific channel code." })
   @ApiQuery({ name: "status", required: false, enum: BookingStatus })
   @ApiQuery({ name: "statusGroup", required: false, enum: ["REJECTED"], description: "REJECTED combines vendor and manual rejections." })
@@ -222,14 +229,15 @@ export class AdminController {
   @ApiQuery({ name: "limit", required: false, type: Number, minimum: 1, maximum: 100, default: 25 })
   @ApiOkResponse({ description: "A page of matching bookings and pagination metadata.", schema: { type: "object", required: ["items", "pagination"], properties: { items: { type: "array", items: { type: "object", additionalProperties: true } }, pagination: { type: "object", required: ["page", "limit", "total", "totalPages"], properties: { page: { type: "integer" }, limit: { type: "integer" }, total: { type: "integer" }, totalPages: { type: "integer" } } } } } })
   @Permissions("admin.booking.read") bookingsList(
-    @Query() query: BookingListQueryDto,
+    @Query() query: AdminBookingListQueryDto,
   ) {
     return this.bookings.adminList(query);
   }
   @Get("bookings/:id") @Permissions("admin.booking.read") bookingsDetail(
+    @CurrentUser() user: AuthUser,
     @Param("id") id: string,
   ) {
-    return this.bookings.adminDetail(id);
+    return this.bookings.adminDetail(id, user);
   }
   @Post("bookings/:id/notes") @Permissions("booking.note.admin")
   addBookingNote(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: BookingNoteDto) {
@@ -310,7 +318,16 @@ export class AdminController {
     return this.cancellations.operationalCancel(user, id, dto, "ADMIN");
   }
   @Get("refunds") @Permissions("refund.view") refunds(@Query() query: AdminRefundListQueryDto = {}) {
-    return this.cancellations.refunds(query.bookingId);
+    return this.cancellations.refunds(query.bookingId, query.scope);
+  }
+  @Get("refunds/historical-weather") @Roles(UserRole.SUPER_ADMIN) @Permissions("refund.manage")
+  @Header("Cache-Control", "private, no-store")
+  historicalWeather(@CurrentUser() user: AuthUser) {
+    return this.cancellations.historicalWeather(user);
+  }
+  @Post("refunds/:id/reconcile-weather") @Roles(UserRole.SUPER_ADMIN) @Permissions("refund.manage")
+  reconcileWeather(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: ReconcileWeatherDto) {
+    return this.cancellations.reconcileWeather(user, id, dto);
   }
   @Get("refunds/:id/review") @Permissions("refund.view") refundReview(
     @CurrentUser() user: AuthUser, @Param("id") id: string,
@@ -362,6 +379,14 @@ export class AdminController {
   ) {
     const [overview, queue] = await Promise.all([this.service.dashboard(user, period), this.workQueue.summary(user)]);
     return { ...overview, queue, approvals: { total: queue.total } };
+  }
+  @Get("operational-alerts") @Permissions("admin.dashboard.view") @Header("Cache-Control", "private, no-store")
+  operationalAlerts(@CurrentUser() user: AuthUser) {
+    return this.service.operationalAlerts(user);
+  }
+  @Get("navigation-counts") @Permissions("admin.dashboard.view") @Header("Cache-Control", "private, no-store")
+  navigationCounts(@CurrentUser() user: AuthUser) {
+    return this.service.navigationCounts(user);
   }
   @Get("approvals") @Permissions("workQueue.view") approvals(
     @Query("type") type?: string,
@@ -501,6 +526,14 @@ export class AdminController {
   configurationOverview() {
     return this.service.configurationOverview();
   }
+  @Get("settings/supply-contacts") @Permissions("platform.settings.manage")
+  supplyContacts() { return this.service.supplyContacts(); }
+
+  @Patch("settings/supply-contacts") @Permissions("platform.settings.manage")
+  saveSupplyContact(@CurrentUser() actor: AuthUser, @Body() dto: SupplyContactDto) {
+    return this.service.saveSupplyContact(actor, dto);
+  }
+
   @Get("settings/platform-controls") @Permissions("platform.settings.manage")
   platformControls() {
     return this.service.platformControls();
@@ -649,6 +682,11 @@ export class AdminController {
   matchingProducts(@Query() query: ExperienceProductSearchDto) {
     return this.matching.products(query);
   }
+  @Get("experience-matching/pair-comparison")
+  @Permissions("product.view")
+  compareMatchingProducts(@Query() query: ExperienceProductPairDto) {
+    return this.matching.comparePair(query);
+  }
   @Get("experience-matching/suggestions")
   @Permissions("product.view")
   matchingSuggestions() {
@@ -728,6 +766,11 @@ export class AdminController {
   ) {
     return this.matching.createMaster(user, dto);
   }
+  @Post("experience-matching/masters/pair")
+  @Permissions("product.publish")
+  createMatchingMasterPair(@CurrentUser() user: AuthUser, @Body() dto: CreateExperienceMasterPairDto) {
+    return this.matching.createMasterPair(user, dto);
+  }
   @Patch("experience-matching/masters/:id")
   @Permissions("product.publish")
   updateMatchingMaster(
@@ -790,7 +833,7 @@ export class AdminController {
     return this.service.archiveProduct(user, id);
   }
   @Get("agents") @Permissions("admin.agent.directory") agents(@CurrentUser() user: AuthUser) {
-    return this.service.agents(hasPermission(user, 'agent.governance.view'));
+    return this.service.agents(hasPermission(user, 'agent.governance.view'), hasPermission(user, 'agent.credit.statement.manage'));
   }
   @Post("agents/invitations") @Permissions("agent.governance.edit")
   inviteAgency(@CurrentUser() user: AuthUser, @Body() dto: InviteAgencyDto) {
@@ -868,8 +911,8 @@ export class AdminController {
   }
   @Get("agent-wallet-ledger")
   @Permissions("agent.governance.view")
-  agentWalletLedger() {
-    return this.service.agentWalletLedger();
+  agentWalletLedger(@Query("agentTenantId") agentTenantId?: string, @Query("entryId") entryId?: string) {
+    return this.service.agentWalletLedger(agentTenantId, entryId);
   }
   @Get("agents/:tenantId/application-review")
   @Permissions("agent.governance.view")

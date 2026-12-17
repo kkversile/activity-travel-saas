@@ -1,9 +1,10 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, type ProductRevisionStatus } from '@prisma/client';
 import type { AuditService } from '../audit/audit.service';
 import { lockActivityTaxonomy } from '../common/activity-taxonomy-lock';
 import type { AuthUser } from '../common/auth.types';
 import { locationToken } from '../common/product-entry-contract';
+import { PublicEntity, publicIdentifierMap } from '../common/public-identifiers';
 import type { PrismaService } from '../prisma/prisma.service';
 
 const subcategory = { id: true, code: true, name: true, active: true } as const;
@@ -28,7 +29,7 @@ const choiceValues = (item: { code: string; name: string }) => [locationToken(it
 const contains = (column: Prisma.Sql, tokens: string[]) =>
   Prisma.sql`${normalize(column)} IN (${Prisma.join(tokens)})`;
 
-async function readReferences(db: Prisma.TransactionClient, result: Awaited<ReturnType<typeof loadItem>>, isSubcategory: boolean) {
+function referenceFilter(result: Awaited<ReturnType<typeof loadItem>>, isSubcategory: boolean) {
   const { category, item } = result;
   const categoryValues = choiceValues(category);
   const tagCondition = isSubcategory ? Prisma.sql`AND EXISTS (
@@ -40,15 +41,20 @@ async function readReferences(db: Prisma.TransactionClient, result: Awaited<Retu
         THEN r."sourcePayload" #> '{prototype,subCategories}' ELSE '[]'::jsonb END)
     ) tags WHERE ${contains(Prisma.sql`tags.value`, choiceValues(item))}
   )` : Prisma.empty;
+  return Prisma.sql`${contains(Prisma.sql`r.category`, categoryValues)} ${tagCondition}`;
+}
+
+async function readReferences(db: Prisma.TransactionClient, result: Awaited<ReturnType<typeof loadItem>>, isSubcategory: boolean) {
+  const { category, item } = result;
   const vendors = isSubcategory ? Prisma.sql`0` : Prisma.sql`(
-    SELECT count(*)::int FROM "VendorProfile" v WHERE ${contains(Prisma.sql`v.category`, categoryValues)}
+    SELECT count(*)::int FROM "VendorProfile" v WHERE ${contains(Prisma.sql`v.category`, choiceValues(category))}
   )`;
   const [counts] = await db.$queryRaw<Array<{ drafts: number; published: number; historical: number; vendors: number }>>`
     SELECT (count(*) FILTER (WHERE r.status IN ('DRAFT', 'UNDER_REVIEW')))::int AS drafts,
       (count(*) FILTER (WHERE r.status = 'PUBLISHED'))::int AS published,
       (count(*) FILTER (WHERE r.status IN ('REJECTED', 'SUPERSEDED')))::int AS historical,
       ${vendors} AS vendors
-    FROM "ProductRevision" r WHERE ${contains(Prisma.sql`r.category`, categoryValues)} ${tagCondition}
+    FROM "ProductRevision" r WHERE ${referenceFilter(result, isSubcategory)}
   `;
   return {
     id: item.id, name: item.name, active: item.active, parentActive: category.active,
@@ -56,8 +62,30 @@ async function readReferences(db: Prisma.TransactionClient, result: Awaited<Retu
   };
 }
 
+async function referenceRevisions(db: Prisma.TransactionClient, result: Awaited<ReturnType<typeof loadItem>>, isSubcategory: boolean) {
+  const rows = await db.$queryRaw<Array<{ productId: string; revisionId: string; productName: string; productCode: string;
+    version: number; status: ProductRevisionStatus; canOpen: boolean }>>`
+    SELECT p.id AS "productId", r.id AS "revisionId", r."productName", p."productCode", r."versionNumber" AS version,
+      r.status, p."deletedAt" IS NULL AND t.kind = 'VENDOR' AS "canOpen"
+    FROM "ProductRevision" r JOIN "Product" p ON p.id = r."productId" JOIN "Tenant" t ON t.id = p."tenantId"
+    WHERE ${referenceFilter(result, isSubcategory)}
+    ORDER BY CASE WHEN r.status IN ('DRAFT', 'UNDER_REVIEW') THEN 0 WHEN r.status = 'PUBLISHED' THEN 1 ELSE 2 END, r."updatedAt" DESC, r.id
+    LIMIT 10
+  `;
+  const codes = await publicIdentifierMap(db, PublicEntity.PRODUCT, [...new Set(rows.map(row => row.productId))]);
+  return rows.map(row => ({ ...row, productCode: codes.get(row.productId) ?? row.productCode }));
+}
+
 export function readTaxonomyRetirement(db: PrismaService, categoryId: string, subcategoryId?: string) {
-  return db.$transaction(async tx => readReferences(tx, await loadItem(tx, categoryId, subcategoryId), Boolean(subcategoryId)), {
+  return db.$transaction(async tx => {
+    const item = await loadItem(tx, categoryId, subcategoryId);
+    const isSubcategory = Boolean(subcategoryId);
+    const usage = await readReferences(tx, item, isSubcategory);
+    return {
+      ...usage, revisions: usage.counts.drafts || usage.counts.published || usage.counts.historical
+        ? await referenceRevisions(tx, item, isSubcategory) : [],
+    };
+  }, {
     isolationLevel: 'RepeatableRead',
   });
 }

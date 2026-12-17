@@ -26,6 +26,40 @@ function service(payoutReleaseApprovalRequest: any, payout: any = {}) {
 }
 
 describe('payout release maker-checker', () => {
+  it.each([
+    { product: { isTestData: true } },
+    { operationalSnapshot: { productSnapshot: { qaOnlyTestFixture: true } } },
+  ])('blocks new bank release work on a QA booking marked by %j', async booking => {
+    const requests = {
+      findUnique: jest.fn().mockResolvedValue({ status: 'PENDING', requestedById: maker.sub }),
+      findFirst: jest.fn(), create: jest.fn(), update: jest.fn(),
+    };
+    const s = service(requests);
+    s.tx.settlementBatch.findUnique.mockResolvedValueOnce({ lines: [{ booking }] })
+      .mockResolvedValueOnce({ lines: [{ booking }] })
+      .mockResolvedValueOnce({ lines: [{ booking }] });
+    await expect(s.service.requestRelease(maker, 'payout-1', {})).rejects.toThrow('PAYOUT_TEST_BOOKING');
+    await expect(s.service.approveRelease(checker, 'request-1')).rejects.toThrow('PAYOUT_TEST_BOOKING');
+    await expect(s.service.prepareBankHandoff(maker, 'payout-1')).rejects.toThrow('PAYOUT_TEST_BOOKING');
+    expect(requests.create).not.toHaveBeenCalled();
+    expect(requests.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects a weekly selection containing a test transfer before approving any payout', async () => {
+    const requests = { findMany: jest.fn().mockResolvedValue([{ id: 'real-review', payoutId: 'real' }, { id: 'test-review', payoutId: 'test' }]), update: jest.fn() };
+    const s = service(requests);
+    s.tx.$queryRaw = jest.fn();
+    s.tx.payout.findMany.mockResolvedValue([
+      { id: 'real', dueDate: new Date('2031-03-11'), mockTransfer: false },
+      { id: 'test', dueDate: new Date('2031-03-11'), mockTransfer: true },
+    ]);
+    const selection = { weekStart: '2031-03-10', approvalIds: ['real-review', 'test-review'] };
+    await expect(s.service.approvePayoutWeek(checker, selection)).rejects.toThrow('PAYOUT_WEEK_TEST_TRANSFER');
+    await expect(s.service.preparePayoutWeekHandoff(checker, selection)).rejects.toThrow('PAYOUT_WEEK_TEST_TRANSFER');
+    expect(requests.update).not.toHaveBeenCalled();
+    expect(s.audit.write).not.toHaveBeenCalled();
+  });
+
   it('blocks an unattributed historical canonical payout before creating a release request', async () => {
     const create = jest.fn();
     const s = service({ findFirst: jest.fn().mockResolvedValue(null), create }, { outletId: null });
@@ -85,8 +119,14 @@ describe('payout release maker-checker', () => {
     expect(s.audit.write.mock.calls.filter(([, event]: any) => event.action === 'PAYOUT_BANK_HANDOFF_PREPARED')).toHaveLength(1);
     expect(s.tx.financialEvent.create).not.toHaveBeenCalled();
     await expect(s.service.rejectRelease(checker, 'request-1', 'Outdated authorization')).rejects.toThrow('PAYOUT_RELEASE_REQUEST_NOT_PENDING');
+    s.tx.settlementHold.findMany.mockResolvedValue([
+      { id: 'new-hold', scope: 'FINANCIAL_EVENT', vendorTenantId: 'vendor-1', financialEventId: 'event-1' },
+    ]);
+    await expect(s.service.prepareBankHandoff(maker, 'payout-1')).rejects.toThrow('PAYOUT_AMOUNT_FULLY_HELD');
     await expect(s.service.recordRelease(maker, 'payout-1', { externalReference: 'UTR-1' })).resolves.toMatchObject({ status: 'RELEASED' });
     expect(s.tx.financialEvent.create).toHaveBeenCalledTimes(1);
+    const recorded = s.tx.financialEvent.create.mock.calls[0][0].data;
+    expect(recorded.amount.toString()).toBe('1250');
     expect(requests.update).toHaveBeenLastCalledWith({ where: { id: 'request-1' }, data: { externalReference: 'UTR-1' } });
   });
 

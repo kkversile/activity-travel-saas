@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, type ProductVariant } from '../../api';
-import VendorRatePlanV2 from './VendorRatePlanV2';
+import VendorRatePlanV2, { activityDate } from './VendorRatePlanV2';
 import { emptyFulfilmentForm, emptyRevisionForm, type WizardStepProps } from './types';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
@@ -10,15 +10,32 @@ const basics = { address: 'North entrance', lat: '9.9797944', lon: '77.06135', m
 const point = { venue: basics.address, latitude: basics.lat, longitude: basics.lon };
 const apply = '/products/p/prices-availability/apply';
 async function setup({ confirmed = true, failBlueprint = false, variants = [] as ProductVariant[],
-  locationResults = {} as Record<string, unknown>, options = [] as unknown[],
+  target = undefined as import('../../../../activity-saas-backend/src/common/visitor-rates').VisitorIssue | undefined,
+  locationResults = {} as Record<string, unknown>, options = [] as unknown[], changedAgreement = false, loseCopyResponse = false,
   agreement = { model: 'NET_RATE', commissionPercent: null } as WizardStepProps['agreement'] } = {}) {
   let submit: (() => Promise<boolean>) | null = null;
+  let firstCopyKey: string | null = null;
   const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
     if (path.startsWith('/vendor/locations/') || path === '/activity-ai/location-candidate') {
       return (locationResults[path] ?? []) as never;
     }
     if (path.endsWith('/prices-availability')) return { options } as never;
-    if (path.endsWith('/variants')) return { id: JSON.parse(String(init?.body)).variantCode, version: 1 } as never;
+    if (path.endsWith('/vendor-rate-preview')) {
+      const { rows, expectedSupplierModel } = JSON.parse(String(init?.body));
+      if (changedAgreement && expectedSupplierModel) throw new Error('Your pricing agreement changed.');
+      return { currency: 'INR', commissionPercent: null, rows: rows.map((row: { ticket: string; band: string; amount: string }) => ({
+        ...row, youReceive: row.amount, guestPays: String(Number(row.amount) + 75),
+      })) } as never;
+    }
+    if (path.startsWith('/products/p/variants')) {
+      const copyKey = new Headers(init?.headers).get('Idempotency-Key');
+      if (loseCopyResponse && copyKey && !firstCopyKey) {
+        firstCopyKey = copyKey;
+        throw new Error('Connection dropped after creating the option.');
+      }
+      return { id: JSON.parse(String(init?.body)).variantCode, version: 1,
+        ...(firstCopyKey && firstCopyKey === copyKey && { replayed: true }) } as never;
+    }
     if (path.endsWith('/blueprint') && failBlueprint) { failBlueprint = false; throw new Error('Blueprint failed'); }
     if (init?.method === 'PATCH') return { id: path.split('/').at(-1), version: 2 } as never;
     return {} as never;
@@ -26,13 +43,13 @@ async function setup({ confirmed = true, failBlueprint = false, variants = [] as
   const onSaveDraft = vi.fn(async () => true);
   const onError = vi.fn();
   const props: WizardStepProps = {
-    snapshot: { product: { id: 'p' } as never, revision: { status: 'DRAFT', subType: 'ATTRACTION' } as never, schedules: [], variants },
+    snapshot: { product: { id: 'p' } as never, revision: { id: 'r', status: 'DRAFT', subType: 'ATTRACTION' } as never, schedules: [], variants },
     revisionForm: { ...emptyRevisionForm, ...basics, subType: 'ATTRACTION', meetingPinConfirmed: confirmed },
     fulfilment: emptyFulfilmentForm, locked: false, agreement,
     onSaveDraft, onError, onRevisionChange: vi.fn(), onRefresh: vi.fn(), onFulfilmentChange: vi.fn(),
     onRegisterPricingSave: handler => { submit = handler; },
   };
-  render(<VendorRatePlanV2 {...props} />);
+  render(<VendorRatePlanV2 {...props} priceIssue={target} focusVariantId={target?.variantId} />);
   await screen.findByText(/Rate plan 1 ·/);
   return {
     onError, onSaveDraft, request,
@@ -56,6 +73,7 @@ it('uses the saved net price for an Admin review without enabling any plan edits
   expect(price).toHaveValue('250');
   expect(screen.queryByText(/vendor agreement is required/i)).toBeNull();
   expect(screen.queryByRole('button', { name: /Save pricing|Add rate plan/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Copy this option' })).toBeNull();
 });
 
 const change = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
@@ -67,6 +85,167 @@ function fill(position = 1) {
   change(scope.getByLabelText('Adult net rate'), String(200 * position));
   change(scope.getByLabelText('Adult MRP'), '500');
 }
+
+it('shows live net and guest prices beside the rate fields, with MRP in the breakdown', async () => {
+  const test = await setup();
+  fill();
+  const adult = within(screen.getByRole('region', { name: 'Adult price' }));
+  expect(await adult.findByText('₹275')).toBeVisible();
+  expect(adult.getByText('₹200')).toBeVisible();
+  expect(adult.getByText('₹500')).not.toBeVisible();
+  fireEvent.click(adult.getByText('Price breakdown'));
+  expect(adult.getByText('₹500')).toBeVisible();
+  change(adult.getByLabelText('Adult net rate'), '300');
+  expect(adult.queryByText('₹275')).toBeNull();
+  expect(await adult.findByText('₹375')).toBeVisible();
+  expect(test.bodies('/products/p/vendor-rate-preview').at(-1).rows).toEqual([
+    { ticket: 'ADULT', band: 'indian', amount: '300', mrp: '500' },
+  ]);
+  expect(test.bodies(apply)).toEqual([]);
+});
+
+const scheduledVariant: ProductVariant & { revisionId: string } = {
+  id: 'v', productId: 'p', revisionId: 'r', status: 'ACTIVE', version: 1, variantCode: 'ENTRY',
+  name: 'Admission', durationMinutes: 60, sourcePayload: { editorLogistics: { ...point, useBasics: true } },
+  pickupIncluded: false, dropoffIncluded: false, mealIncluded: false, inclusions: [], exclusions: [], suitableFor: [],
+};
+const scheduleOffer = (bookingType: 'SLOT' | 'OPEN') => ({
+  variantId: scheduledVariant.id, ratePlans: [{
+    id: 'rp', editable: true,
+    versions: [{ status: 'DRAFT', versionNumber: 1, pricingUnit: 'PER_PERSON', supplierModel: 'NET_RATE',
+      travellerPrices: [{ travellerType: 'ADULT', amount: '250' }],
+      sourcePayload: { availabilityBookingType: bookingType, openDatedValidityDays: 45, ticketMrp: { ADULT: '500' } } }],
+    schedules: [{ id: 's', operatingModel: bookingType === 'OPEN' ? 'ALL_DAY' : 'MULTIPLE_SLOTS',
+      operatingDays: ['TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'], defaultCapacity: 10,
+      sourcePayload: { operatingStart: '09:00', operatingEnd: '17:00' },
+      slotTemplates: ['09', '10', '11'].map(hour => ({ slotCode: hour, startTime: hour + ':00', endTime: hour + ':45' })),
+    }],
+  }],
+});
+
+it('summarizes actual timed departures and updates when the vendor switches to date-only', async () => {
+  await setup({ variants: [scheduledVariant], options: [scheduleOffer('SLOT')] });
+  const schedule = within(screen.getByRole('region', { name: 'Schedule preview' }));
+  expect(schedule.getByText('Tue–Sun, every hour from 9 am to 11 am, 10 spots per departure.')).toBeVisible();
+  const mode = screen.getByRole('group', { name: 'Does it run in time slots?' });
+  fireEvent.click(within(mode).getByRole('button', { name: 'No' }));
+  expect(schedule.getByText('Date-only tickets')).toBeVisible();
+  expect(schedule.getByText('Tue–Sun, choose a date and arrive any time from 9 am to 5 pm. 10 spots per day.')).toBeVisible();
+});
+
+it('shows an existing open-dated ticket and preserves its booking type during a rate edit', async () => {
+  const test = await setup({ variants: [scheduledVariant], options: [scheduleOffer('OPEN')] });
+  const schedule = within(screen.getByRole('region', { name: 'Schedule preview' }));
+  expect(schedule.getByText('Open-dated tickets')).toBeVisible();
+  expect(schedule.getByText(/Valid for 45 days from purchase/)).toBeVisible();
+  change(screen.getByLabelText('Adult net rate'), '260');
+  expect(await test.save()).toBe(true);
+  const option = test.bodies(apply)[0].options[0];
+  expect(option).not.toHaveProperty('availabilityBookingType');
+  expect(option.availability).toBeUndefined();
+});
+
+describe('Copy this option', () => {
+  const copyPath = '/products/p/variants?draftRevisionId=r';
+
+  it('stages reusable fields, requires fresh capacity and saves only the new option', async () => {
+    const variant = { ...scheduledVariant, inclusions: ['Museum guide'], sourcePayload: {
+      ...scheduledVariant.sourcePayload, specialTermsId: 'source-terms', inventory: { held: 4 },
+    }, ticketTypes: [
+      { id: 'adult-source', name: 'Adult', ageFrom: 16, needsAdult: false, countsCapacity: true, rank: 0 },
+    ] };
+    const option = scheduleOffer('SLOT');
+    Object.assign(option.ratePlans[0].schedules[0], {
+      exceptions: [{ serviceDate: activityDate(), reason: 'Source closure' }],
+      slotTemplates: [{ id: 'source-slot', slotCode: 'source', startTime: '09:00', endTime: '10:00', defaultCapacity: 40 }],
+    });
+    Object.assign(option.ratePlans[0].versions[0].sourcePayload, { commissionBoost: { percent: 35 } });
+    const test = await setup({ variants: [variant], options: [option], failBlueprint: true });
+    fireEvent.click(card().getByRole('button', { name: 'Copy this option' }));
+    const fresh = card(2);
+    expect(fresh.getByText('Review this copy before saving')).toBeVisible();
+    expect(fresh.getByLabelText('Rate plan name *')).toHaveValue('Admission (copy)');
+    expect(fresh.getByLabelText('Duration')).toHaveValue(60);
+    expect(fresh.getByRole('button', { name: 'Adult 16+', pressed: true })).toBeVisible();
+    expect(fresh.getByLabelText('Adult net rate')).toHaveValue('250');
+    expect(fresh.getByLabelText('Default spots per slot')).toHaveValue(null);
+    expect(fresh.queryByText(/Source closure/)).toBeNull();
+    expect(test.bodies(copyPath)).toEqual([]);
+    expect(await test.save()).toBe(false);
+    expect(test.onSaveDraft).not.toHaveBeenCalled();
+    change(fresh.getByLabelText('Default spots per slot'), '3');
+    change(fresh.getByLabelText('Adult net rate'), '270');
+    expect(card().getByLabelText('Adult net rate')).toHaveValue('250');
+    expect(await test.save()).toBe(false);
+    expect(test.onError).toHaveBeenCalledWith('Blueprint failed');
+    expect(await test.save()).toBe(true);
+
+    expect(test.bodies(copyPath)).toEqual([expect.objectContaining({
+      variantCode: 'RP-01', name: 'Admission (copy)', durationMinutes: 60, inclusions: ['Museum guide'],
+    })]);
+    expect(test.bodies(copyPath)[0].sourcePayload).not.toHaveProperty('specialTermsId');
+    expect(test.bodies(copyPath)[0].sourcePayload).not.toHaveProperty('inventory');
+    expect(test.bodies('/variants/RP-01/blueprint')).toHaveLength(2);
+    expect(test.bodies('/variants/RP-01/blueprint').at(-1)).toEqual({
+      ticketTypes: [{ name: 'Adult', ageFrom: '16', ageTo: '', needsAdult: false, countsCapacity: true }], unitRows: [],
+    });
+    const [saved] = test.bodies(apply)[0].options;
+    expect(test.bodies(apply)[0].options).toHaveLength(1);
+    expect(saved).toMatchObject({
+      variantId: 'RP-01', expectedSupplierModel: 'NET_RATE', commissionBoost: null,
+      travellerPrices: [{ travellerType: 'ADULT', amount: '270' }], availabilityBlackouts: [],
+      availability: { defaultCapacity: 3, slots: [{ slotCode: '09:00', startTime: '09:00', endTime: '10:00', defaultCapacity: null }] },
+    });
+    expect(saved).not.toHaveProperty('ratePlanId');
+    expect(saved.availability).not.toHaveProperty('scheduleId');
+  });
+
+  it('asks for new prices when the source agreement differs and checks for another change before writing', async () => {
+    const test = await setup({ variants: [scheduledVariant], options: [scheduleOffer('SLOT')],
+      agreement: { model: 'COMMISSIONABLE', commissionPercent: 18 }, changedAgreement: true });
+    fireEvent.click(card().getByRole('button', { name: 'Copy this option' }));
+    const fresh = card(2);
+    expect(fresh.getByText(/Enter new rates under your current agreement/)).toBeVisible();
+    expect(fresh.getByLabelText('Adult selling price')).toHaveValue('');
+    expect(fresh.getByLabelText('Adult MRP')).toHaveValue('500');
+    change(fresh.getByLabelText('Default spots per slot'), '3');
+    change(fresh.getByLabelText('Adult selling price'), '300');
+    expect(await test.save()).toBe(false);
+    expect(test.onError).toHaveBeenCalledWith('Your pricing agreement changed.');
+    expect(test.onSaveDraft).not.toHaveBeenCalled();
+    expect(test.bodies(copyPath)).toEqual([]);
+  });
+
+  it('recovers the same copy after a lost response and applies edits made before retrying', async () => {
+    const test = await setup({ variants: [scheduledVariant], options: [scheduleOffer('SLOT')], loseCopyResponse: true });
+    fireEvent.click(card().getByRole('button', { name: 'Copy this option' }));
+    const fresh = card(2);
+    change(fresh.getByLabelText('Default spots per slot'), '3');
+    expect(await test.save()).toBe(false);
+    expect(test.onError).toHaveBeenCalledWith('Connection dropped after creating the option.');
+    change(fresh.getByLabelText('Rate plan name *'), 'Edited copy');
+    expect(await test.save()).toBe(true);
+    const keys = test.request.mock.calls.filter(([path]) => path === copyPath)
+      .map(([, init]) => new Headers(init?.headers).get('Idempotency-Key'));
+    expect(keys).toEqual([expect.any(String), keys[0]]);
+    expect(test.bodies(copyPath).map(body => body.name)).toEqual(['Admission (copy)', 'Admission (copy)']);
+    expect(test.bodies('/variants/RP-01')).toEqual([expect.objectContaining({ name: 'Edited copy', expectedVersion: 1 })]);
+    expect(test.bodies(apply)[0].options).toMatchObject([{ variantId: 'RP-01' }]);
+  });
+
+  it('requires an explicit new booking mode when copying an open-dated option', async () => {
+    const test = await setup({ variants: [scheduledVariant], options: [scheduleOffer('OPEN')] });
+    fireEvent.click(card().getByRole('button', { name: 'Copy this option' }));
+    const fresh = card(2);
+    change(fresh.getByLabelText('Spots per day'), '3');
+    expect(await test.save()).toBe(false);
+    expect(fresh.getByRole('alert')).toHaveTextContent('Choose timed or date-only entry');
+    const mode = within(fresh.getByRole('group', { name: 'Does it run in time slots?' }));
+    fireEvent.click(mode.getByRole('button', { name: 'No' }));
+    expect(await test.save()).toBe(true);
+    expect(test.bodies(apply)[0].options).toMatchObject([{ variantId: 'RP-01', availabilityBookingType: 'DATE' }]);
+  });
+});
 
 it.each([true, false])('switches the demo breakdown between 10% and 15% (net rate %s)', async netRate => {
   vi.stubEnv('VITE_DEMO_VENDOR_EMAIL', 'vendor@example.test');
@@ -145,9 +324,13 @@ describe('rate plan venue search', () => {
 
   it('clears the previous pin when applying an address-only result', async () => {
     await setup({ locationResults: { [research]: { candidate: null, lead: { name, address, source } } } });
-    fireEvent.click(screen.getByLabelText('Use meeting point from Basics'));
-    fireEvent.click(screen.getByText('Venue map pin'));
-    expect(screen.getByLabelText('Venue latitude')).toHaveValue(Number(basics.lat));
+    expect(screen.getByRole('button', { name: 'Use meeting point from Basics', pressed: true })).toBeVisible();
+    expect(screen.queryByLabelText('Venue latitude')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Set a different venue' }));
+    expect(screen.getByLabelText('Search location')).toBeVisible();
+    expect(screen.getByLabelText('Venue latitude')).not.toBeVisible();
+    fireEvent.click(screen.getByText('Enter coordinates manually'));
+    expect(screen.getByLabelText('Venue latitude')).toHaveValue(null);
     searchVenue();
     fireEvent.click(await screen.findByRole('button', { name: 'Use address' }));
     expect(screen.getByLabelText(/Venue address/)).toHaveValue(address);
@@ -157,6 +340,24 @@ describe('rate plan venue search', () => {
 });
 
 describe('single form per vendor rate plan', () => {
+  it('opens and focuses the SAARC MRP on the exact plan named by final review', async () => {
+    const variants = ['Morning', 'Midday'].map((name, i) => ({
+      id: 'v' + i, name, variantCode: 'RP-0' + (i + 1), durationMinutes: 90, status: 'ACTIVE', version: 1,
+    } as ProductVariant));
+    await setup({ variants, target: { variantId: 'v1', planId: 'p2', code: 'RP-02', name: 'Midday', ticket: 'ADULT',
+      from: '2026-12-15', band: 'saarc', field: 'mrp', message: 'Check MRP' },
+      options: [{ variantId: 'v1', ratePlans: [{ id:'p2', editable:true, versions:[{
+        status:'DRAFT', pricingUnit:'PER_PERSON', travellerPrices:[{travellerType:'ADULT',amount:'500'}],
+        sourcePayload:{visitorPrices:[{travellerType:'ADULT',indian:'500',saarc:'650',categoryMrp:{indian:'700',saarc:''}}]},
+      }]}]}] });
+    expect(card(1).getByRole('button',{name:/RP-01/})).toHaveAttribute('aria-expanded','false');
+    const target = card(2).getByLabelText('Adult MRP · SAARC');
+    expect(target).toHaveFocus();
+    expect(target).toHaveAttribute('aria-invalid','true');
+    change(target, '900');
+    expect(target).not.toHaveAttribute('aria-invalid','true');
+  });
+
   it('starts multiple saved plans collapsed and keeps edits when switching or closing a plan', async () => {
     const variants = ['Morning', 'Midday'].map((name, i) => ({
       id: 'v' + i, name, variantCode: 'RP-0' + (i + 1), durationMinutes: 90, status: 'ACTIVE', version: 1,
@@ -266,7 +467,9 @@ describe('single form per vendor rate plan', () => {
     expect(screen.queryByText(basics.address)).toBeNull();
     fill();
     expect(await test.save()).toBe(false);
+    expect(screen.getByText('Find and confirm the venue on the map, or enter both coordinates manually.')).toBeVisible();
     change(screen.getByLabelText(/Venue address/), 'Gate B');
+    fireEvent.click(screen.getByText('Enter coordinates manually'));
     change(screen.getByLabelText(/Venue latitude/), '11');
     change(screen.getByLabelText(/Venue longitude/), '75');
     expect(await test.save()).toBe(false);
@@ -343,17 +546,41 @@ describe('single form per vendor rate plan', () => {
     expect(test.bodies(apply)[0].options[0]).toMatchObject({ pricingUnit: 'PER_BOOKING', maxPax: 6,
       availability: { capacityUnit: 'BOOKING', slots: [{ startTime: '09:00', endTime: '10:30' }, { startTime: '09:30', endTime: '11:00' }] } });
   });
+  it('copies selected categories, validates individual MRPs and leaves the original prices independent', async () => {
+    const test = await setup();
+    fill();
+    fireEvent.click(screen.getByText('+ Add rate plan'));
+    fill(2);
+    fireEvent.click(screen.getByLabelText(/Different prices for Indian/));
+    fireEvent.click(card(1).getByLabelText(/SAARC visitors \(excluding India\)/, { selector: 'input' }));
+    change(card(1).getByLabelText('Adult net rate · Foreign'), '800');
+    change(card(1).getByLabelText('Adult MRP · Foreign'), '750');
+    expect(await test.save()).toBe(false);
+    change(card(1).getByLabelText('Adult MRP · Foreign'), '950');
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    change(card(2).getByLabelText('Copy prices from'), 'RP-01');
+    fireEvent.click(card(2).getByText('Copy prices'));
+    expect(card(2).queryByLabelText('Adult MRP · SAARC')).toBeNull();
+    change(card(2).getByLabelText('Adult MRP · Foreign'), '1000');
+    expect(await test.save()).toBe(true);
+    const plans = test.bodies(apply)[0].options;
+    expect(plans.map((plan: any) => plan.visitorPrices[0].categoryMrp)).toEqual([
+      { indian: '500', foreign: '950' }, { indian: '500', foreign: '1000' }]);
+  });
+
   it('applies visitor pricing across per-person plans and checks all ticket prices before saving', async () => {
     const test = await setup();
     fill();
     fireEvent.click(screen.getByText('+ Add rate plan'));
     fill(2);
     fireEvent.click(screen.getByLabelText(/Different prices for Indian/));
-    expect(screen.getAllByLabelText('Adult · Foreign')).toHaveLength(2);
+    expect(screen.getAllByLabelText('Adult net rate · Foreign')).toHaveLength(2);
     expect(await test.save()).toBe(false);
     for (const position of [1, 2]) {
-      change(card(position).getByLabelText('Adult · Foreign'), '500');
-      change(card(position).getByLabelText('Adult · SAARC'), '450');
+      change(card(position).getByLabelText('Adult net rate · Foreign'), '500');
+      change(card(position).getByLabelText('Adult net rate · SAARC'), '450');
+      change(card(position).getByLabelText('Adult MRP · Foreign'), '650');
+      change(card(position).getByLabelText('Adult MRP · SAARC'), '550');
     }
     expect(await test.save()).toBe(true);
     expect(test.bodies(apply)[0]).toMatchObject({ hasDifferentialVisitorPricing: true, options: [

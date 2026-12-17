@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { VendorToolsService } from './vendor-tools.service';
+import { testPaymentSettlement } from '../finance/test-payment-settlement';
 
 describe('VendorToolsService persistence and ownership', () => {
   it('stores only a hashed team invitation token and returns the one-time join token', async () => {
@@ -114,6 +115,39 @@ describe('VendorToolsService persistence and ownership', () => {
     await expect(service.searchSavedActivityLocations(owner, 'Charminar')).resolves.toEqual([result]);
   });
 
+  it('scopes published products and rejects legacy QA fixtures at write time too', async () => {
+    const findMany = jest.fn().mockResolvedValue([
+      { id: 'qa', productCode: 'T1', currentRevision: { productName: 'QA - Garden' } },
+      { id: 'test', productCode: 'T2', currentRevision: { productName: 'Test' } },
+      { id: 'real', productCode: 'T3', currentRevision: { productName: 'Garden walk' }, currency: 'INR' },
+    ]);
+    const service = new VendorToolsService({ product: { findMany } } as any);
+    expect(await service.promotionProducts(owner, 'outlet-1')).toEqual([{ id: 'real', experienceName: 'Garden walk', currency: 'INR' }]);
+    expect(findMany.mock.calls[0][0].where).toMatchObject({ tenantId: 'vendor-1', outletId: { in: ['outlet-1'] },
+      status: 'LIVE', currentRevision: { status: 'PUBLISHED' }, isTestData: false, deletedAt: null });
+    findMany.mockResolvedValue([]);
+    await expect(service.createPromotion(owner, { draft: true, productIds: ['qa'] })).rejects.toThrow('live products');
+  });
+
+  it('counts all bookings for the share but sums only attributed supplier funding, by currency', async () => {
+    const $queryRaw = jest.fn().mockResolvedValue([
+      { id: null, name: null, bookings: 5n, currency: 'INR', funded: '1200' },
+      { id: 'a', name: 'A', bookings: 3n, currency: 'INR', funded: '120.50' },
+      { id: 'b', name: 'B', bookings: 1n, currency: 'INR', funded: '30' },
+      { id: 'c', name: 'C', bookings: 1n, currency: 'USD', funded: '12' },
+    ]);
+    const service = new VendorToolsService({ $queryRaw } as any);
+    expect(await service.promotionSummary(owner, 'outlet-1')).toEqual({ allBookings: 10, bookings: 5,
+      amounts: [{ currency: 'INR', funded: 150.5, bookings: 4 }, { currency: 'USD', funded: 12, bookings: 1 }],
+      best: { name: 'A', bookings: 3 } });
+    const [, tenant, outlets, from, until] = $queryRaw.mock.calls[0];
+    expect(tenant).toBe('vendor-1');
+    expect(outlets.values).toEqual(['outlet-1']);
+    expect(until.getTime() - from.getTime()).toBe(90 * 86400000);
+    $queryRaw.mockResolvedValue([]);
+    expect(await service.promotionSummary(owner)).toEqual({ bookings: 0, allBookings: 0, amounts: [], best: null });
+  });
+
   it('returns promotion impact tied to the promotion ID in booking snapshots', async () => {
     const prisma: any = {
       promotion: { findMany: jest.fn().mockResolvedValue([{ id: 'promotion-1', productId: 'product-1', name: 'Spring offer', promotionType: 'PERCENTAGE_OFF', discountPercent: 10, discountAmount: null, conditionValue: null, startsAt: new Date('2026-11-01'), endsAt: new Date('2026-11-30'), bookingStartsAt: null, bookingEndsAt: null, validWeekdays: [], stackWithPlatform: false, fundingOwner: 'SUPPLIER', maxDiscountedBookings: null, active: true, product: { productCode: 'TA-001', currentRevision: { productName: 'Tea walk' } } }]) },
@@ -126,7 +160,7 @@ describe('VendorToolsService persistence and ownership', () => {
 
   it('enforces the Admin pause during both lookup and the final vendor update', async () => {
     const promotion = { id: 'p1', productId: 'product-1', draft: false, adminPauseReason: 'Review for price parity.' };
-    const prisma = { promotion: { findFirst: jest.fn().mockResolvedValueOnce(promotion).mockResolvedValueOnce({ ...promotion, adminPauseReason: null }),
+    const prisma = { product: { findMany: jest.fn().mockResolvedValue([{ id: 'product-1' }]) }, promotion: { findFirst: jest.fn().mockResolvedValueOnce(promotion).mockResolvedValueOnce({ ...promotion, adminPauseReason: null }),
       updateMany: jest.fn().mockResolvedValue({ count: 0 }) } };
     const service = new VendorToolsService(prisma as any);
     await expect(service.updatePromotion(owner, 'p1', { active: true })).rejects.toThrow('Voya Admin paused this promotion');
@@ -190,6 +224,7 @@ describe('VendorToolsService persistence and ownership', () => {
     const existing = { id: 'draft-1', productId: 'product-1', draft: true };
     const update = jest.fn().mockResolvedValue({ id: 'draft-1', active: true, draft: false });
     const prisma: any = {
+      product: { findMany: jest.fn().mockResolvedValue([{ id: 'product-1' }]) },
       promotion: { findFirst: jest.fn().mockResolvedValueOnce(existing).mockResolvedValueOnce(null), update },
     };
     await new VendorToolsService(prisma).updatePromotion(owner, 'draft-1', {
@@ -281,8 +316,18 @@ describe('VendorToolsService persistence and ownership', () => {
 
     const result = await service.enqueueReport(owner, { type: 'PRODUCTS', from: '2026-11-01', to: '2026-11-05', format: 'CSV' });
 
-    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ tenantId: 'vendor-1', type: 'PRODUCTS', format: 'CSV', status: 'PENDING', fromDate: new Date('2026-11-01'), toDate: new Date('2026-11-05T23:59:59.999Z') }) });
+    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ tenantId: 'vendor-1', type: 'PRODUCTS', format: 'CSV', status: 'PENDING', slot: null, includeCancelled: false, fromDate: new Date('2026-11-01'), toDate: new Date('2026-11-05T23:59:59.999Z') }) });
     expect(result).toMatchObject({ id: 'export-1', status: 'PENDING', downloadUrl: '/api/vendor/reports/export-1/download' });
+  });
+
+  it('omits drafts and void invoices from previously stored vendor downloads', async () => {
+    const rows = [['Invoice number', 'Status'], ['A', 'DRAFT'], ['B', 'ISSUED'], ['C', 'VOID']];
+    const findFirst = jest.fn().mockResolvedValue({ rows, type: 'COMMISSION_INVOICES', format: 'CSV', createdAt: new Date(), status: 'READY' });
+    const service = new VendorToolsService({ vendorReportExport: { findFirst } } as any);
+    const download = await service.downloadReport(owner, 'export-1');
+    expect(download.body.toString()).toContain('ISSUED');
+    expect(download.body.toString()).not.toMatch(/DRAFT|VOID/);
+    expect(rows).toHaveLength(4);
   });
 
   it('exports persisted commission invoice records rather than settlement summaries', async () => {
@@ -290,8 +335,14 @@ describe('VendorToolsService persistence and ownership', () => {
     const findMany = jest.fn().mockResolvedValue([invoice]);
     const service = new VendorToolsService({ commissionInvoice: { findMany }, globalSetting: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn() } } as any);
     const report = await service.createReport(owner, { type: 'COMMISSION_INVOICES' });
-    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { vendorTenantId: 'vendor-1' }, include: { settlementBatch: { select: { batchCode: true } } } }));
-    expect(report.rows[1]).toEqual(['INV/2627/001', '2627', 'SET-01', '2026-11-01', '2026-11-07', 'INR', '100', '18', '118', 'ISSUED', '2026-11-08T10:00:00.000Z']);
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        vendorTenantId: 'vendor-1', status: 'ISSUED', NOT: { invoiceNumber: { startsWith: 'SIM/' } },
+        settlementBatch: { NOT: testPaymentSettlement },
+      },
+      include: { settlementBatch: { select: { batchCode: true } } },
+    }));
+    expect(report.rows[1]).toEqual(['INV/2627/001', '2627', 'SET-01', '2026-11-01', '2026-11-07', 'INR', '100', '18', '118', 'ISSUED', '2026-11-08T10:00:00.000Z', 'Standard']);
   });
 
   it('exports tenant-scoped persisted review records and vendor replies', async () => {
@@ -348,11 +399,11 @@ describe('VendorToolsService persistence and ownership', () => {
   });
 
   it('exports traveller and cancellation details from tenant-owned booking records', async () => {
-    const findMany = jest.fn().mockResolvedValue([{ bookingCode: 'BK-2', serviceDate: new Date('2026-11-12'), amount: '250', pax: 2, status: 'CANCELLED', product: { productCode: 'TA-2', currentRevision: { productName: 'Coastal walk' } }, travellers: [{ sequence: 1, fullName: 'A Guest', phone: '+911234', quantity: 2 }], operationalSnapshot: { pickupSnapshot: { supplied: { location: 'Market gate' } } }, cancellation: { reason: 'Illness', reasonCategory: 'CUSTOMER', refundEntitlement: '200', refund: { amount: '200', status: 'CONFIRMED' } } }]);
+    const findMany = jest.fn().mockResolvedValue([{ bookingCode: 'BK-2', serviceDate: new Date('2026-11-12'), amount: '250', pax: 2, status: 'CANCELLED', product: { productCode: 'TA-2', currentRevision: { productName: 'Coastal walk' } }, travellers: [{ sequence: 1, fullName: 'A Guest', phone: '+911234', quantity: 2 }], operationalSnapshot: { pickupSnapshot: { supplied: { location: 'Market gate' } } }, session: { localStartTime: '09:30' }, cancellation: { initiator: 'GUEST', reason: 'Illness', reasonCategory: 'CUSTOMER', refundEntitlement: '200', refund: { amount: '200', status: 'CONFIRMED' } } }]);
     const service = new VendorToolsService({ booking: { findMany }, globalSetting: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn() } } as any);
-    const manifest = await service.createReport(owner, { type: 'GUEST_MANIFEST' });
-    expect(manifest.rows[1]).toEqual(['BK-2', '2026-11-12', 'Coastal walk', 'A Guest', '+911234', '2', 'location: Market gate', 'CANCELLED']);
+    const manifest = await service.createReport(owner, { type: 'GUEST_MANIFEST', includeCancelled: true, slot: '09:30' });
+    expect(manifest.rows[1]).toEqual(['BK-2', '2026-11-12', 'Coastal walk', 'A Guest', '+911234', '2', 'location: Market gate', 'CANCELLED', '09:30']);
     const cancellations = await service.createReport(owner, { type: 'CANCELLATIONS' });
-    expect(cancellations.rows[1]).toEqual(['BK-2', '2026-11-12', 'Coastal walk', 'Illness', 'CUSTOMER', '200', 'CONFIRMED', '200', '250', 'CANCELLED']);
+    expect(cancellations.rows[1]).toEqual(['BK-2', '2026-11-12', 'Coastal walk', 'Illness', 'CUSTOMER', '200', 'CONFIRMED', '200', '250', 'CANCELLED', 'GUEST']);
   });
 });

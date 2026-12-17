@@ -1,19 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api } from "../api";
+import { api, productFeedIssueLabel } from "../api";
 import { Badge, ConfirmDialog, ErrorBox, Loading } from "../components/Ui";
 import ExperienceWizardModal from "../components/product-wizard/ExperienceWizardModal";
 import ProductQcReview from "../components/ProductQcReview";
+import { productQuoteHref, type ProductQuoteContext } from "./admin-product-quote-link";
 
-type ProductPriceQuote = {
+type ProductPriceQuote = Omit<ProductQuoteContext, 'channel'> & {
   currency: string;
   amount: number;
   marginPercent: number | null;
+  marginGuardrail?: { minimumPercent: number; status: 'PASS' | 'FAIL' | 'UNVERIFIED' };
   ratePlanName: string;
   channel: { code: string; name: string };
-  serviceDate: string;
-  openDated: boolean;
   preview: boolean;
-  travellers: Array<{ travellerType: string; quantity: number }>;
 };
 
 type ProductCommissionBoost = {
@@ -27,6 +26,8 @@ type ProductCommissionBoost = {
   status: string;
 };
 
+type ProductFeed = { id: string | null; code: string; name: string; shortName?: string; state: string; error: string | null };
+
 type AdminProduct = {
   id: string;
   productCode: string;
@@ -38,12 +39,13 @@ type AdminProduct = {
   workingSubmittedAt?: string | null;
   workingRejectionReason?: string | null;
   vendorCity?: string | null;
+  city?: string | null;
   name: string;
   type?: string | null;
   subCategory?: string | null;
   destination: string;
   channels?: string[];
-  feeds?: Array<{ id: string; code: string; name: string; state: string; error: string | null }>;
+  feeds?: ProductFeed[];
   priceQuotes?: ProductPriceQuote[];
   commissionBoosts?: ProductCommissionBoost[];
   sellPrice?: number | null;
@@ -127,11 +129,28 @@ function reviewAge(value: string | null | undefined) {
   return hours < 24 ? `In QC ${hours} h` : `In QC ${Math.floor(hours / 24)} d`;
 }
 
-const feedCode: Record<string, string> = { WEBSITE_APP: "VOYA_WEB", TRAVEL_AGENTS: "VOYA_AGENT" };
+const feedCodes: Record<string, string> = { WEBSITE_APP: "VOYA_WEB", TRAVEL_AGENTS: "VOYA_AGENT", MAKEMYTRIP: "MMT" };
+function feedCode(code: string) {
+  const key = code.trim().toUpperCase();
+  return feedCodes[key] || key;
+}
+
+function currentFeedIssue(feed: ProductFeed) {
+  return feed.error && ["Live", "Needs mapping", "Sync error"].includes(feed.state) ? productFeedIssueLabel(feed.error) : null;
+}
 type FeedResult = { productId: string; channels: string[]; reason: string | null };
-export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false, canReview = false, canOpenDistribution = false,
+
+function feedProductReference(product: AdminProduct) {
+  return [product.publicCode || product.productCode, product.vendor.name].filter(Boolean).join(" · ");
+}
+
+function FeedProductIdentity({ product }: { product: AdminProduct }) {
+  return <><strong>{product.name}</strong><small className="muted">{feedProductReference(product)}</small></>;
+}
+
+export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false, canReview = false, canOpenDistribution = false, canOpenPricing = false,
   canEdit = false, canPause = false, createAction }: {
-  canManageChannels?: boolean; canPublishDirectly?: boolean; canReview?: boolean; canOpenDistribution?: boolean;
+  canManageChannels?: boolean; canPublishDirectly?: boolean; canReview?: boolean; canOpenDistribution?: boolean; canOpenPricing?: boolean;
   canEdit?: boolean; canPause?: boolean; createAction?: ReactNode;
 }) {
   const [data, setData] = useState<ProductResponse | null>(null);
@@ -149,8 +168,8 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [viewingProductId, setViewingProductId] = useState<string | null>(null);
-  const [viewingRevisionId, setViewingRevisionId] = useState<string | null>(null);
+  const [viewingProductId, setViewingProductId] = useState(() => new URLSearchParams(location.search).get('productId'));
+  const [viewingRevisionId, setViewingRevisionId] = useState(() => new URLSearchParams(location.search).get('revisionId'));
   const [viewingVendorName, setViewingVendorName] = useState<string | undefined>();
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<ProductAction | null>(
@@ -168,7 +187,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
   const pushDialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { if (submission && !pushDialog.current?.open) pushDialog.current?.showModal(); }, [submission]);
   const [pushError, setPushError] = useState("");
-  const [feedResults, setFeedResults] = useState<Array<FeedResult & { name: string }>>([]);
+  const [feedResults, setFeedResults] = useState<Array<FeedResult & { product?: AdminProduct }>>([]);
   const selectable = data?.items.filter(product => product.productStatus === "LIVE" && !product.isTestData) ?? [];
   useEffect(() => { setSelected([]); }, [page, city, category, vendorId, status, search, hideTestData]);
   async function pushToChannels() {
@@ -179,9 +198,11 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
       const { items } = await api.request<{ items: FeedResult[] }>("/admin/distribution/products/push", {
         method: "POST", body: JSON.stringify({ requestId: submission.id, productIds: submission.products.map(product => product.id) }),
       });
-      const names = new Map(submission.products.map(product => [product.id, product.name]));
-      setFeedResults(items.map(row => ({ ...row, name: names.get(row.productId) ?? row.productId })));
-      setSelected([]); setSubmission(null);
+      const products = new Map(submission.products.map(product => [product.id, product]));
+      setFeedResults(items.map(row => ({ ...row, product: products.get(row.productId) })));
+      setSelected([]);
+      setSubmission(null);
+      setRefreshKey(value => value + 1);
     } catch (cause) { setPushError(cause instanceof Error ? cause.message : "Channel push failed."); }
     finally { setPushing(false); }
   }
@@ -207,16 +228,30 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
     finally { setAgentSalesBusy(null); }
   }
   useEffect(() => {
-    const syncVendorFromUrl = () => {
-      const nextVendorId =
-        new URLSearchParams(window.location.search).get("vendorId") || "";
-      setVendorId(nextVendorId);
+    const followProductLink = () => {
+      const params = new URLSearchParams(location.search);
+      setVendorId(params.get('vendorId') || '');
+      setSearch(params.get('q') || '');
+      setHideTestData(params.get('qa') !== 'include');
+      setViewingProductId(params.get('productId'));
+      setViewingRevisionId(params.get('revisionId'));
+      setViewingVendorName(undefined);
       setRefreshKey(value => value + 1);
       setPage(1);
     };
-    window.addEventListener("popstate", syncVendorFromUrl);
-    return () => window.removeEventListener("popstate", syncVendorFromUrl);
+    window.addEventListener('popstate', followProductLink);
+    return () => window.removeEventListener('popstate', followProductLink);
   }, []);
+  function closeProductPreview() {
+    const url = new URL(location.href);
+    if (url.searchParams.has('productId') || url.searchParams.has('revisionId')) {
+      url.searchParams.delete('productId');
+      url.searchParams.delete('revisionId');
+      window.history.replaceState(window.history.state, '', url);
+    }
+    setViewingProductId(null);
+    setViewingRevisionId(null);
+  }
   useEffect(() => {
     let active = true;
     api.request<typeof options>(`/admin/products/filter-options?hideTestData=${hideTestData}`)
@@ -287,7 +322,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
         <div><h2>Products</h2><p className="muted">All activities from all vendors, with channel status and margin.</p></div>
         <div className="admin-products-actions">
           {canManageChannels && <button className="btn" disabled={loading || !selectable.some(product => selected.includes(product.id))}
-            onClick={() => { setFeedResults([]); setPushError(""); setSubmission({ id: crypto.randomUUID(), products: selectable.filter(product => selected.includes(product.id)) }); }}>
+            onClick={() => { setPushError(""); setSubmission({ id: crypto.randomUUID(), products: selectable.filter(product => selected.includes(product.id)) }); }}>
             Push to channels{selected.length > 0 && ` (${selected.length})`}
           </button>}
           {createAction}
@@ -295,12 +330,23 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
       </div>
       {error && <ErrorBox error={error} />}{notice && <div className="alert success" role="status">{notice}</div>}
       {filterError && <ErrorBox error={filterError} />}
-      {feedResults.length > 0 && <section className="overview-card" aria-label="Channel push results"><h3>Channel push results</h3><ul>{feedResults.map(row =>
-        <li key={row.productId}><strong>{row.name}</strong> · {row.reason ?? `Published to ${row.channels.join(", ")}`}</li>)}</ul></section>}
+      {feedResults.length > 0 && (
+        <section className="overview-card" aria-label="Channel push results">
+          <h3>Channel push results</h3>
+          <ul className="product-feed-list">{feedResults.map(row => (
+            <li key={row.productId}>
+              {row.product ? <FeedProductIdentity product={row.product} /> : <strong>{row.productId}</strong>}
+              <div>{row.reason ? "Skipped · " + row.reason : `Published to ${row.channels.join(", ")}`}</div>
+            </li>
+          ))}</ul>
+        </section>
+      )}
       {submission && <dialog ref={pushDialog} className="modal-card product-feed-dialog" aria-label="Push to channels" onCancel={event => { event.preventDefault(); if (!pushing) setSubmission(null); }}>
         <div className="modal-head"><h3>Push to channels</h3></div>
         <div className="modal-body"><p>Publish a catalogue update to each selected product’s active, contracted channel feeds.</p>
-          <ul>{submission.products.map(product => <li key={product.id}>{product.name}</li>)}</ul>
+          <ul className="product-feed-list">{submission.products.map(product => (
+            <li key={product.id}><FeedProductIdentity product={product} /></li>
+          ))}</ul>
           {pushError && <p role="alert">{pushError}</p>}</div>
         <div className="modal-foot"><button className="btn" autoFocus disabled={pushing} onClick={() => setSubmission(null)}>Cancel</button>
           <button className="btn primary" disabled={pushing} onClick={() => void pushToChannels()}>{pushing ? "Publishing…" : "Publish updates"}</button></div>
@@ -322,14 +368,16 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
           />
           <select aria-label="City" value={city} onChange={e => updateFilter(setCity, e.target.value)}>
             <option value="">All cities</option>
+            {city && !options.cities.includes(city) && <option>{city}</option>}
             {options.cities.map(value => <option key={value}>{value}</option>)}
           </select>
           <select aria-label="Category" value={category} onChange={e => updateFilter(setCategory, e.target.value)}>
             <option value="">All categories</option>
+            {category && !options.categories.includes(category) && <option value={category}>{category.replaceAll("_", " ")}</option>}
             {options.categories.map(value => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
           </select>
           <label className="check-row"><input type="checkbox" checked={hideTestData}
-            onChange={event => { setHideTestData(event.target.checked); setPage(1); setCity(""); setCategory(""); }} /> Hide test data</label>
+            onChange={event => { setHideTestData(event.target.checked); setPage(1); }} /> Hide test data</label>
           {vendorId && (
             <button className="btn small" onClick={() => updateFilter(setVendorId, "")}>
               Clear vendor filter
@@ -368,9 +416,14 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                   const age = underReview ? reviewAge(product.workingSubmittedAt) : null;
                   const canActivateAgent = canManageChannels && live && !product.isTestData;
                   const canDeactivate = canPause && live;
+                  const feedIssues = product.feeds?.flatMap(feed => {
+                    const issue = currentFeedIssue(feed);
+                    return issue ? [{ id: feed.id || feed.code, label: (feed.shortName || feed.name) + " · " + issue }] : [];
+                  });
                   return (
                     <tr key={product.id}>
                       {canManageChannels && <td><input type="checkbox" aria-label={`Select ${product.name} for channel push`}
+                        aria-description={feedProductReference(product)}
                         disabled={loading || product.productStatus !== "LIVE" || product.isTestData} checked={selected.includes(product.id)}
                         onChange={event => setSelected(current => event.target.checked ? [...current, product.id] : current.filter(id => id !== product.id))} /></td>}
                       <td>
@@ -379,24 +432,31 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                           {product.name}
                         </button>{product.isTestData && <small>Test data</small>}
                         <small className="mono">{[product.publicCode || product.productCode, product.category?.replaceAll("_", " "), product.subCategory].filter(Boolean).join(" · ")}</small>
+                        {feedIssues?.map(issue => <small className="admin-product-feed-issue" key={issue.id}>{issue.label}</small>)}
                       </td>
                       <td>
                         <b>{product.vendor.name}</b>
                         <small>
-                          {product.vendorCity || product.destination || '—'}
+                          {product.city || product.vendorCity || product.destination || '—'}
                         </small>
                       </td>
                       <td>
                         <div className="admin-product-chips">
                           {product.feeds?.map(feed => {
-                            const label = `${feed.name} · ${feed.state}${feed.error ? ` · ${feed.error.replaceAll("_", " ").toLowerCase()}` : ""}`;
-                            const className = feed.error ? "feed-error" : feed.state === "Live" ? "feed-live" : feed.state === "Off" ? "feed-off" : "";
-                            return canOpenDistribution
-                              ? <a key={feed.id} className={className} href={import.meta.env.BASE_URL + 'admin/distribution?' +
-                                new URLSearchParams({ productId: product.id, channelId: feed.id })} aria-label={`${label} for ${product.name}`}>{label}</a>
-                              : <span key={feed.id} className={className}>{label}</span>;
+                            const issue = currentFeedIssue(feed);
+                            const state = issue && feed.state === "Live" ? "Sync error" : feed.state;
+                            const label = `${feed.name} · ${state}${issue ? ` · ${issue}` : ""}`;
+                            const short = issue || state === "Live" || state === "Off";
+                            const caption = feed.shortName ? feed.shortName + (short ? "" : ` · ${state}`) : label;
+                            const className = issue ? "feed-error" : state === "Live" ? "feed-live" : state === "Off" ? "feed-off" : "";
+                            return canOpenDistribution && feed.id
+                              ? <a key={feed.id} className={className} title={label} href={import.meta.env.BASE_URL + 'admin/distribution?' +
+                                new URLSearchParams({ productId: product.id, channelId: feed.id })} aria-label={`${label} for ${product.name}`}>{caption}</a>
+                              : <span key={feed.id || feed.code} className={className} title={label}>
+                                {caption}{caption !== label && <span className="sr-only"> {label}</span>}
+                              </span>;
                           })}
-                          {product.channels?.filter(channel => !product.feeds?.some(feed => feed.code === (feedCode[channel] || channel)))
+                          {product.channels?.filter(channel => !product.feeds?.some(feed => feedCode(feed.code) === feedCode(channel)))
                             .map(channel => <span key={channel}>{channelLabel(channel)}{product.feeds && " · Requested"}</span>)}
                           {!product.feeds?.length && !product.channels?.length && <span className="muted">No channels selected</span>}
                         </div>
@@ -404,16 +464,28 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                       <td className="product-number">
                         {product.priceQuotes?.length ? product.priceQuotes.map(quote => (
                           <div className="admin-product-quote" key={quote.currency} title={quoteDescription(quote)}>
-                            <span>{formatSellPrice(quote.amount, quote.currency)}</span>
+                            {canOpenPricing && quote.ratePlanId && quote.units ? <a className="link-button"
+                              href={productQuoteHref({ ratePlanId: quote.ratePlanId, channel: quote.channel.code,
+                                serviceDate: quote.serviceDate, slotCode: quote.slotCode, sessionId: quote.sessionId,
+                                openDated: quote.openDated, units: quote.units, travellers: quote.travellers })}
+                              target="_blank" rel="noopener" aria-label={`Review ${quote.currency} quote for ${product.name}`}>
+                              {formatSellPrice(quote.amount, quote.currency)}
+                            </a> : <span>{formatSellPrice(quote.amount, quote.currency)}</span>}
                             <small>{quote.preview ? "Rate preview" : quote.channel.name}</small>
                           </div>
                         )) : product.sellPrice != null ? formatSellPrice(product.sellPrice, product.sellCurrency || "INR") : "—"}
                       </td>
                       <td className="product-number">
-                        {product.priceQuotes?.some(quote => quote.marginPercent != null) ? product.priceQuotes.map(quote => (
+                        {product.priceQuotes?.some(quote => quote.marginPercent != null || quote.marginGuardrail) ? product.priceQuotes.map(quote => (
                           <div className="admin-product-quote" key={quote.currency} title={quoteDescription(quote)}>
                             <span>{quote.marginPercent != null ? `${quote.marginPercent.toFixed(1)}%` : "—"}</span>
-                            <small>{quote.currency}</small>
+                            <small>
+                              {quote.currency}
+                              {quote.marginGuardrail?.status === 'FAIL' && <> · <span className="admin-product-margin-below">
+                                Below {quote.marginGuardrail.minimumPercent}% floor
+                              </span></>}
+                              {quote.marginGuardrail?.status === 'UNVERIFIED' && <> · <span>Margin unverified</span></>}
+                            </small>
                           </div>
                         )) : product.netMargin != null ? `${product.netMargin.toFixed(1)}%` : "—"}
                         {product.commissionBoosts?.map(boost => <ProductBoost key={boost.id} boost={boost} />)}
@@ -486,12 +558,13 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
       </section>
       {viewingProductId && (
         <ExperienceWizardModal
+          key={`${viewingProductId}:${viewingRevisionId ?? ''}`}
           product={{ id: viewingProductId } as any}
           preferredRevisionId={viewingRevisionId}
           viewOnly
           adminContext
           vendorNameOverride={viewingVendorName}
-          onDone={() => setViewingProductId(null)}
+          onDone={closeProductPreview}
           onChanged={() => setRefreshKey((value) => value + 1)}
         />
       )}

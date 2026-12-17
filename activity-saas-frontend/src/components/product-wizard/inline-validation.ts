@@ -25,11 +25,11 @@ export function useInlineValidation(errors: FieldErrors, scope: RefObject<HTMLEl
   return {
     error: (key: string) => checked.includes(key) ? errors[key] : undefined,
     clear: () => setChecked([]),
-    check: (keys = Object.keys(errors)) => {
+    check: (keys = Object.keys(errors), focus = true) => {
       const invalid = keys.filter(key => Boolean(errors[key]));
       if (!invalid.length) return true;
       setChecked(invalid);
-      focusInvalid(scope);
+      if (focus) focusInvalid(scope);
       return false;
     },
   };

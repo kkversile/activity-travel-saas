@@ -1,5 +1,7 @@
 /* Authenticated Partner Hub follows the vendor reference palette and layout. */
-.vendor-reference-shell.partner-app-shell {
+/* Promotions and Reviews inherit the platform palette, including custom colours. */
+.vendor-reference-shell.partner-app-shell:where(:not(.partner-configured-shell)) {
+  --partner-side: light-dark(#0d3f39, #0a1c19);
   --voya-page: light-dark(#eef5f3, #0d1514);
   --voya-surface: light-dark(#fff, #15211f);
   --voya-raised: light-dark(#d9eee9, #1c3531);
@@ -26,7 +28,14 @@
   --voya-warning-soft: light-dark(#fff1d9, #3a2c12);
   --voya-error: light-dark(#b8371f, #ff8f7a);
   --voya-error-soft: light-dark(#fdecea, #3a1a15);
-  --partner-side: light-dark(#0d3f39, #0a1c19);
+}
+.vendor-reference-shell.partner-configured-shell {
+  --partner-side: var(--voya-surface);
+  --voya-border: color-mix(in srgb, var(--voya-text) 16%, var(--voya-surface));
+  --voya-control: color-mix(in srgb, var(--voya-text) 55%, var(--voya-surface));
+  --voya-primary-soft: var(--voya-raised);
+}
+.vendor-reference-shell.partner-app-shell {
   --partner-font: "IBM Plex Sans", system-ui, sans-serif;
   --partner-sidebar-width: 240px;
   grid-template-columns: var(--partner-sidebar-width) minmax(0, 1fr);
@@ -94,6 +103,31 @@
 }
 .vendor-reference-shell .partner-sidebar-help b { display: block; color: #fff; }
 
+/* Keep shell chrome on the same configured surfaces as the configured pages. */
+.partner-configured-shell :is(.partner-sidebar, .partner-drawer-body) {
+  color: var(--voya-text);
+  box-shadow: inset -1px 0 var(--voya-border);
+}
+.partner-configured-shell :is(.partner-brand b, .partner-sidebar-help b, .partner-sidebar-help, .partner-nav button) {
+  color: var(--voya-text);
+}
+.partner-configured-shell :is(.partner-brand small, .partner-nav-label) { color: var(--voya-muted); }
+.partner-configured-shell .partner-brand .partner-logo,
+.partner-configured-shell :is(.partner-sidebar, .partner-drawer-body) .partner-nav button.active {
+  background: var(--voya-primary);
+  color: var(--voya-primary-text);
+}
+.partner-configured-shell .partner-topbar-profile .partner-avatar,
+.partner-configured-shell .partner-nav .partner-nav-count {
+  background: var(--voya-warning-soft);
+  color: var(--voya-warning);
+}
+.partner-configured-shell .partner-nav button:hover,
+.partner-configured-shell .partner-sidebar-help {
+  background: var(--voya-raised);
+  color: var(--voya-raised-text);
+}
+
 @media (min-width: 901px) {
   .vendor-reference-shell > .partner-sidebar {
     position: fixed;
@@ -127,7 +161,8 @@
     --hub-track: transparent;
   }
   :is(html:has(.vendor-reference-shell), .vendor-reference-shell .partner-sidebar .partner-nav) {
-    /* A non-auto theme colour overrides the custom scrollbar in Chromium. */
+    /* Chromium uses its native scrollbar when either standard property is non-auto. */
+    scrollbar-width: auto;
     scrollbar-color: auto;
     &::-webkit-scrollbar { width: var(--hub-scroll-size); }
     &::-webkit-scrollbar-track { background: var(--hub-track); }
@@ -198,7 +233,11 @@
   border-radius: 8px; color: var(--voya-text); padding: 9px 10px; box-shadow: none;
 }
 .vendor-reference-shell :is(.partner-hub-search-options, .partner-topbar-popover) button:hover { background: var(--voya-raised); }
-.vendor-reference-shell .partner-topbar-spacer { flex: 1; }
+.vendor-reference-shell .partner-topbar-spacer { flex: 0 1 16px; margin-left:auto; }
+.vendor-reference-shell .partner-nav-drawer .partner-nav { scrollbar-width: thin; scrollbar-color: #4f837c transparent; }
+.vendor-reference-shell .partner-topbar .partner-hub-outlet { max-width:min(260px, 24vw); }
+.vendor-reference-shell .partner-topbar .partner-hub-search { flex:1 1 280px; }
+.vendor-reference-shell .partner-topbar .partner-profile-name { white-space:normal; line-height:1.2; overflow-wrap:anywhere; text-align:left; }
 .vendor-reference-shell :is(.partner-topbar-icon, .partner-topbar-profile, .partner-menu-toggle, .partner-drawer-close) {
   position: relative;
   flex-shrink: 0;
@@ -295,24 +334,6 @@
 .vendor-reference-shell .partner-page-column { display: grid; align-content: start; gap: 14px; min-width: 0; }
 .vendor-reference-shell .partner-page-column > .panel { margin: 0; }
 .vendor-reference-shell .partner-page-column h3:first-child { margin-top: 0; }
-.vendor-reference-shell .partner-reference-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--voya-border); }
-.vendor-reference-shell .partner-reference-tabs button {
-  border: 0; padding: 9px 12px; color: var(--voya-muted); background: transparent; box-shadow: none;
-  border-radius: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
-}
-.vendor-reference-shell .partner-reference-tabs button[aria-pressed=true] { color: var(--voya-primary); border-bottom-color: var(--voya-primary); font-weight: 600; }
-.vendor-reference-shell .partner-reference-tabs button > small { margin-left: 4px; border-radius: 99px; background: var(--voya-raised); padding: 0 7px; }
-.vendor-reference-shell .partner-review-entry { padding: 12px 0; border-bottom: 1px solid var(--voya-border); }
-.vendor-reference-shell .partner-review-entry:last-child { border-bottom: 0; }
-.vendor-reference-shell .partner-review-entry header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
-.vendor-reference-shell .partner-review-entry textarea { display: block; width: 100%; margin: 8px 0; }
-.vendor-reference-shell .partner-review-rating { color: var(--voya-warning); white-space: nowrap; }
-.vendor-reference-shell .partner-review-average { font-size: 28px; line-height: 1.15; }
-.vendor-reference-shell .partner-review-distribution { display: grid; gap: 6px; margin-top: 12px; }
-.vendor-reference-shell .partner-review-distribution meter { width: 100%; height: 14px; accent-color: var(--voya-primary); }
-.vendor-reference-shell .partner-rating-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) 30px; gap: 6px; align-items: center; }
-.vendor-reference-shell .partner-rating-row > :last-child { text-align: end; }
-.vendor-reference-shell .partner-review-reply { background: var(--voya-page); border-radius: 8px; padding: 9px 12px; }
 .vendor-reference-shell .partner-help-answer { border-bottom: 1px solid var(--voya-border); padding: 8px 0; }
 .vendor-reference-shell .partner-help-answer summary { cursor: pointer; font-weight: 600; }
 .vendor-reference-shell .partner-help-answer p { margin: 6px 0 0; }
@@ -389,20 +410,62 @@
 .vendor-reference-shell .partner-home-columns { margin-block: 14px; }
 .vendor-reference-shell .partner-home-columns .partner-task { background: transparent; border-width: 0 0 1px; border-radius: 0; }
 .vendor-reference-shell .partner-home-columns .partner-task:last-child { border-bottom: 0; }
+.vendor-reference-shell.partner-midnight-operations {
+  color-scheme: light dark;
+  --voya-color-scheme: light dark;
+  --ux-success-text: var(--voya-success);
+  --ux-success-surface: var(--voya-success-soft);
+  --ux-warning-text: var(--voya-warning);
+  --ux-warning-surface: var(--voya-warning-soft);
+  --ux-error-text: var(--voya-error);
+  --ux-error-surface: var(--voya-error-soft);
+  color: var(--voya-text);
+}
+.partner-midnight-operations .partner-content .btn.small {
+  min-height: 34px;
+  padding: 5px 11px;
+  font-size: 13.5px;
+}
+.partner-midnight-operations :is(.partner-voucher-dialog-header, .vb-drawer > header, .vb-decision .modal-head) .btn[aria-label^="Close"],
+.partner-midnight-operations .fc-drawer .fc-close {
+  flex: none;
+  min-height: 32px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font: 400 22px/1 var(--partner-font);
+  background: transparent;
+  border: 0;
+  color: var(--voya-muted);
+}
+.partner-midnight-operations .home-guest-dialog { box-shadow: -10px 0 30px rgb(0 0 0 / 15%); }
+.vendor-reference-shell .booking-voucher-result .voucher-prior-entry {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: var(--voya-warning);
+  background: var(--voya-warning-soft);
+}
 .vendor-reference-shell .partner-voucher-dialog {
   width: min(520px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
+  max-height: min(90dvh, calc(100dvh - 32px));
   margin: auto;
-  padding: 18px;
-  border: 1px solid var(--voya-border);
-  border-radius: 14px;
+  padding: 20px;
+  border: 0;
+  border-radius: 16px;
   background: var(--voya-surface);
   color: var(--voya-text);
   box-shadow: 0 16px 48px rgb(0 0 0 / 20%);
 }
-.vendor-reference-shell .partner-voucher-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+.vendor-reference-shell .partner-voucher-dialog::backdrop { background: rgba(8,20,18,.4); }
+.vendor-reference-shell #partner-alerts button small { display: block; margin-top: 3px; color: var(--voya-muted); font-size: 12px; }
+.vendor-reference-shell .voucher-date-warning { color: var(--voya-warning); background: var(--voya-warning-soft); border: 1px solid var(--voya-warning); padding: 10px; border-radius: 8px; }
+.vendor-reference-shell .booking-voucher-result { flex-wrap: wrap; overflow-wrap: anywhere; }
+.vendor-reference-shell .booking-voucher-result label { display: grid; gap: 4px; margin-top: 8px; font-size: 13px; }
+.vendor-reference-shell .booking-voucher-result input { min-width: 0; width: 100%; }
 .vendor-reference-shell .partner-voucher-dialog-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.vendor-reference-shell .partner-voucher-dialog-header h2 { margin: 0; font: 700 18px/1.4 var(--partner-font); }
+.vendor-reference-shell .partner-voucher-dialog-header h2 { margin: 0; font: 700 19px/1.4 var(--partner-font); }
 .vendor-reference-shell .partner-voucher-dialog .booking-voucher-lookup { display: flex; flex-wrap: wrap; gap: 8px; }
 .vendor-reference-shell .partner-voucher-dialog .booking-voucher-lookup input { flex: 1; min-width: 10rem; }
 .vendor-reference-shell .partner-calendar-side { padding: 16px; }

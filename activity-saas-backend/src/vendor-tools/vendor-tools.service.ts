@@ -1,9 +1,12 @@
+import { allowNew } from '../finance/collections';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import nodemailer from 'nodemailer';
 import ExcelJS from 'exceljs';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { reportPdf, reportPages } from './report-output';
+import { coverageDates, manifestOptions, nextRun, sendManifest, staffPhone, weekdays, whatsappReady } from './report-delivery';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../common/auth.types';
 import { productToolUser } from '../common/product-tool-user';
@@ -14,11 +17,12 @@ import { csvCell } from '../common/csv';
 import { activityLocationKey, activityLocationParts, matchesActivityLocality } from '../common/activity-location-matching';
 import { validMeetingPin } from '../common/single-product-qc';
 import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
+import { isSimulatedInvoice, issuedInvoiceScope } from '../finance/commission-invoice-scope';
 import type { SaveActivityLocationDto } from './saved-activity-location.dto';
 
 type ReportFormat = 'CSV' | 'XLSX' | 'PDF';
 type ReportSnapshot = { id: string; name: string; type: string; format: ReportFormat; createdAt: string; status: 'READY'; rows: string[][] };
-type ReportExportRequest = { type: string; from?: string; to?: string; format?: string; outletId?: string };
+type ReportExportRequest = { slot?: string; includeCancelled?: boolean; type: string; from?: string; to?: string; format?: string; outletId?: string };
 type LocationCandidate = { id: string; name: string; address: string; lat: number; lon: number; provider: string; providerPlaceId?: string; sourceUrl?: string };
 
 function verifiedPublicEntrance(details: unknown) {
@@ -36,7 +40,13 @@ function verifiedPublicEntrance(details: unknown) {
 }
 
 const REPORT_TYPES = VENDOR_REPORT_TYPES;
-const VENDOR_NOTIFICATION_PREFERENCE_KEYS = ['bookingEmail', 'bookingWhatsapp', 'bookingSms', 'cancellationEmail', 'cancellationWhatsapp', 'cancellationSms', 'payoutEmail', 'payoutWhatsapp', 'payoutSms', 'documentExpiryEmail', 'documentExpiryWhatsapp', 'documentExpirySms', 'reviewEmail', 'reviewWhatsapp', 'reviewSms'] as const;
+function reportNameFor(type: string) {
+  if (type === 'COMMISSION_INVOICES') return 'Commission and settlement report';
+  if (type === 'TDS_TCS_CERTIFICATES') return 'TDS & TCS report';
+  return type[0] + type.slice(1).toLowerCase().replaceAll('_', ' ') + ' report';
+}
+import { bookingDefaults, staffEmailReady, preference, preferenceKeys as VENDOR_NOTIFICATION_PREFERENCE_KEYS, settingsKey, syncGuestLists, validateDefaults } from './team-settings';
+import { messagingReady } from '../outbox/staff-messaging';
 
 const DEFAULT_TAXONOMY = [
   ['DAY_TOURS_SIGHTSEEING', 'Day tours & sightseeing', ['CITY_TOURS', 'SIGHTSEEING']],
@@ -59,7 +69,7 @@ export class VendorToolsService {
     if (!vendorReportTypesFor(user).includes(type)) throw new ForbiddenException('Your role cannot access this report type.');
   }
   private assertScheduleOwner(user: AuthUser) {
-    if (!canManageVendorReportSchedules(user)) throw new ForbiddenException('Only workspace owners can manage report recipients and schedules.');
+    if (user.partnerSupportPreview || user.isImpersonating || !canManageVendorReportSchedules(user)) throw new ForbiddenException('Only workspace owners can manage report recipients and schedules.');
   }
 
   private async resolveOutlet(user: AuthUser, outletId?: string, aggregateRead = false): Promise<OutletScope> {
@@ -75,8 +85,7 @@ export class VendorToolsService {
   }
 
   private reportDeliveryAvailable() {
-    return String(process.env.VENDOR_REPORT_SCHEDULER_ENABLED || '').toLowerCase() === 'true'
-      && Boolean(process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASSWORD);
+    return staffEmailReady();
   }
 
   async listActivityCategories() {
@@ -213,7 +222,9 @@ export class VendorToolsService {
   async listTeam(user: AuthUser) {
     const tenantId = requireTenant(user);
     const [members, invitations] = await Promise.all([this.prisma.user.findMany({ where: { tenantId, role: 'VENDOR' }, select: { id: true, email: true, fullName: true, organizationRole: true, active: true, lastLoginAt: true, createdAt: true, outletAccess: { where: { active: true }, select: { outletId: true, active: true, outlet: { select: { outletCode: true, name: true, status: true } } } } } }), this.prisma.vendorTeamInvitation.findMany({ where: { tenantId }, orderBy: { createdAt: 'desc' }, include: { outletAssignments: { include: { outlet: { select: { id: true, outletCode: true, name: true } } } } } })]);
-    return { members, invitations };
+    return { members, invitations: invitations.filter(i => i.status !== 'ACCEPTED').map(({tokenHash, ...i}) => ({
+      ...i, status: i.status === 'INVITED' && i.expiresAt <= new Date() ? 'EXPIRED' : i.status
+    })) };
   }
 
   async updateTeamMember(user: AuthUser, id: string, input: Record<string, unknown>) {
@@ -222,16 +233,18 @@ export class VendorToolsService {
     if (typeof input.active === 'boolean') updates.active = input.active;
     if (input.organizationRole !== undefined) {
       const role = String(input.organizationRole).toUpperCase();
-      if (!['OWNER', 'CATALOGUE', 'OPERATIONS', 'FINANCE', 'VIEWER'].includes(role)) throw new BadRequestException('Invalid workspace role.');
+      if (!['OWNER', 'CATALOGUE', 'OPERATIONS', 'FINANCE', 'VIEWER', 'CHECK_IN'].includes(role)) throw new BadRequestException('Invalid workspace role.');
+      if (role === 'OWNER') throw new BadRequestException('Use a separate owner invitation.');
       if (id === user.sub) throw new BadRequestException('You cannot change your own workspace role.');
       updates.organizationRole = role;
     }
     const outletIds = Array.isArray(input.outletIds) ? [...new Set(input.outletIds.map((value) => String(value)))] : undefined;
     if (updates.active === undefined && updates.organizationRole === undefined && outletIds === undefined) throw new BadRequestException('Provide active, organizationRole, or outletIds.');
     if (id === user.sub && updates.active === false) throw new BadRequestException('You cannot deactivate your own account.');
-    const member = await this.prisma.user.findFirst({ where: { id, tenantId, role: 'VENDOR' }, select: { id: true } });
+    const member = await this.prisma.user.findFirst({ where: { id, tenantId, role: 'VENDOR' }, select: { id: true, organizationRole: true } });
+    if (member?.organizationRole === 'OWNER') throw new ForbiddenException('Owners cannot be edited here.');
     if (!member) throw new NotFoundException('Team member not found in this vendor workspace.');
-    if (outletIds && updates.organizationRole === 'OWNER') throw new BadRequestException('Owner access is automatic and cannot be represented as outlet assignments.');
+    if (updates.organizationRole === 'CHECK_IN' && !outletIds?.length) throw new BadRequestException('Assign at least one outlet to check-in staff.');
     if (outletIds) {
       const valid = await this.prisma.vendorOutlet.findMany({ where: { tenantId, id: { in: outletIds }, status: 'ACTIVE' }, select: { id: true } });
       if (valid.length !== outletIds.length || !outletIds.length) throw new BadRequestException('Choose one or more active outlets in this vendor workspace.');
@@ -243,10 +256,9 @@ export class VendorToolsService {
       if (outletIds) {
         await tx.userOutletAccess.deleteMany({ where: { tenantId, userId: id } });
         await tx.userOutletAccess.createMany({ data: outletIds.map((outletId) => ({ tenantId, userId: id, outletId, active: true })) });
-      } else if (updates.organizationRole === 'OWNER') {
-        await tx.userOutletAccess.updateMany({ where: { tenantId, userId: id }, data: { active: false } });
       }
       await tx.auditLog.create({ data: { tenantId, actorId: user.sub, actorRole: user.role, action: 'VENDOR_TEAM_MEMBER_UPDATED', entityType: 'User', entityId: id, afterState: { ...updates, ...(outletIds ? { outletIds } : {}) } } });
+      if(member.organizationRole==='CHECK_IN' || updates.organizationRole==='CHECK_IN') await syncGuestLists(tx,tenantId,this.reportDeliveryAvailable());
       return updated;
     });
     return result;
@@ -254,9 +266,16 @@ export class VendorToolsService {
 
   async inviteTeamMember(user: AuthUser, input: Record<string, unknown>) {
     const tenantId = this.requireVendorOwner(user);
-    const email = String(input.email || '').trim().toLowerCase();
+    const fullName = String(input.fullName || '').trim() || null;
+    if (fullName && (fullName.length < 2 || fullName.length > 100)) throw new BadRequestException('Enter a name of 2 to 100 characters.');
+    const contact = String(input.mobile || input.email || '').trim().toLowerCase();
+    const mobile = contact.includes('@') ? null : contact.replace(/[ ()-]/g, '').replace(/^([6-9]\d{9})$/, '+91$1');
+    if (mobile !== null && !/^\+[1-9]\d{7,14}$/.test(mobile)) throw new BadRequestException('Enter an email or a mobile number with country code.');
+    // The existing tenant/contact unique key also prevents duplicate mobile invites.
+    const email = mobile || contact;
     const role = String(input.role || 'VIEWER').toUpperCase();
-    if (!/^\S+@\S+\.\S+$/.test(email) || !['OWNER', 'CATALOGUE', 'OPERATIONS', 'FINANCE', 'VIEWER'].includes(role)) throw new BadRequestException('Provide a valid email and organization role.');
+    if ((!mobile && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) || !['OWNER', 'CATALOGUE', 'OPERATIONS', 'FINANCE', 'VIEWER', 'CHECK_IN'].includes(role)) throw new BadRequestException('Provide a valid email and organization role.');
+    if (role === 'OWNER' && (mobile || input.confirmOwner !== true)) throw new BadRequestException('Confirm owner access using an email address.');
     const inviteToken = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(inviteToken).digest('hex');
     return this.prisma.$transaction(async (tx) => {
@@ -269,19 +288,39 @@ export class VendorToolsService {
         if (!outletIds.length && outlets.length === 1) outletIds = [outlets[0].id];
         if (!outletIds.length || outletIds.some((id) => !outlets.some((outlet) => outlet.id === id))) throw new BadRequestException('Choose one or more active outlets in this vendor workspace.');
       }
-      const invitation = await tx.vendorTeamInvitation.upsert({ where: { tenantId_email: { tenantId, email } }, update: { role: role as any, status: 'INVITED', tokenHash, acceptedAt: null, expiresAt: new Date(Date.now() + 7 * 86400000) }, create: { tenantId, email, role: role as any, tokenHash, expiresAt: new Date(Date.now() + 7 * 86400000) } });
+      const invitation = await tx.vendorTeamInvitation.upsert({ where: { tenantId_email: { tenantId, email } }, update: { fullName, mobile, role: role as any, status: 'INVITED', tokenHash, acceptedAt: null, expiresAt: new Date(Date.now() + 7 * 86400000) }, create: { tenantId, email, fullName, mobile, role: role as any, tokenHash, expiresAt: new Date(Date.now() + 7 * 86400000) } });
       await tx.vendorTeamInvitationOutlet.deleteMany({ where: { tenantId, invitationId: invitation.id } });
       if (outletIds.length) await tx.vendorTeamInvitationOutlet.createMany({ data: outletIds.map((outletId) => ({ tenantId, invitationId: invitation.id, outletId })) });
       await tx.auditLog.create({ data: { tenantId, actorId: user.sub, actorRole: user.role, action: 'VENDOR_TEAM_INVITED', entityType: 'VendorTeamInvitation', entityId: invitation.id, afterState: { email, role, outletIds } } });
-      return { ...invitation, outletAssignments: outletIds.map((id) => ({ id })), inviteToken };
+      return { id: invitation.id, email, role, expiresAt: invitation.expiresAt, outletAssignments: outletIds.map((id) => ({ id })), inviteToken };
     });
   }
 
   async updateTeamInvitation(user: AuthUser, id: string, input: Record<string, unknown>) {
     const tenantId = this.requireVendorOwner(user); const invitation = await this.prisma.vendorTeamInvitation.findFirst({ where: { id, tenantId } });
     if (!invitation) throw new NotFoundException('Invitation not found.');
-    const status = String(input.status || '').toUpperCase(); if (!['INVITED', 'ACTIVE', 'DISABLED', 'EXPIRED'].includes(status)) throw new BadRequestException('Invalid invitation status.');
-    return this.prisma.vendorTeamInvitation.update({ where: { id }, data: { status } });
+    if (input.status !== 'DISABLED' || invitation.status !== 'INVITED') throw new BadRequestException('Only pending invites can be revoked.');
+    const changed = await this.prisma.vendorTeamInvitation.updateMany({ where: { id, tenantId, status: 'INVITED', tokenHash: invitation.tokenHash }, data: { status: 'DISABLED', tokenHash: null } });
+    if (!changed.count) throw new ConflictException('Invitation has changed. Reload and try again.');
+    return { id, status: 'DISABLED' };
+  }
+
+  async bookingSettings(user: AuthUser) {
+    const tenantId = requireTenant(user);
+    const saved = await this.prisma.globalSetting.findFirst({ where: { tenantId, key:settingsKey } });
+    return { ...bookingDefaults, ...(saved?.value as object), configured: !!saved, deliveryAvailable:this.reportDeliveryAvailable() };
+  }
+
+  async saveBookingSettings(user: AuthUser, input: Record<string,unknown>) {
+    const tenantId = this.requireVendorOwner(user);
+    const value = validateDefaults(input);
+    const deliveryAvailable = this.reportDeliveryAvailable();
+    return this.prisma.$transaction(async tx => {
+      await tx.globalSetting.upsert({where:{tenantId_key:{tenantId,key:settingsKey}},create:{tenantId,key:settingsKey,value},update:{value}});
+      const schedules = await syncGuestLists(tx,tenantId,deliveryAvailable,value);
+      await tx.auditLog.create({data:{ tenantId,actorId:user.sub,actorRole:user.role,action:'VENDOR_BOOKING_DEFAULTS',entityType:'Tenant',entityId:tenantId,afterState:value }});
+      return {...value,configured:true,deliveryAvailable,schedules};
+    });
   }
 
   async getNotificationPreferences(user: AuthUser) {
@@ -290,8 +329,8 @@ export class VendorToolsService {
     const value = setting?.value && typeof setting.value === 'object' ? setting.value as Record<string, unknown> : {};
     const smtpConfigured = Boolean(process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASSWORD);
     return {
-      ...Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, value[key] !== false])),
-      delivery: Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, smtpConfigured && ['bookingEmail', 'cancellationEmail', 'payoutEmail', 'documentExpiryEmail', 'reviewEmail'].includes(key)])),
+      ...Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, preference(value,key)])),
+      delivery: Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, key.endsWith('Email') ? smtpConfigured : messagingReady(key.endsWith('Sms')?'Sms':'Whatsapp')])),
     };
   }
 
@@ -299,7 +338,7 @@ export class VendorToolsService {
     const tenantId = this.requireVendorOwner(user);
     const existing = await this.prisma.globalSetting.findFirst({ where: { tenantId, key: 'vendor_notification_preferences' }, select: { id: true, value: true } });
     const previous = existing?.value && typeof existing.value === 'object' ? existing.value as Record<string, unknown> : {};
-    const value = Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, typeof input[key] === 'boolean' ? input[key] : previous[key] !== false]));
+    const value = Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, typeof input[key] === 'boolean' ? input[key] : preference(previous,key)]));
     if (existing) await this.prisma.globalSetting.update({ where: { id: existing.id }, data: { value } });
     else await this.prisma.globalSetting.create({ data: { tenantId, key: 'vendor_notification_preferences', value } });
     return value;
@@ -309,14 +348,18 @@ export class VendorToolsService {
     if (!canManageVendorReportSchedules(user)) return { items: [], deliveryAvailable: false };
     const scope = await this.resolveOutlet(user, outletId, true);
     const items = await this.prisma.reportSchedule.findMany({ where: { tenantId: scope.tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, orderBy: { createdAt: 'desc' } });
-    return { items, deliveryAvailable: this.reportDeliveryAvailable() };
+    const staff = await this.manifestStaff(scope);
+    return { items: items.map(schedule => ({ ...schedule, nextRun: nextRun(schedule),
+        available: schedule.channel === 'WHATSAPP'
+          ? whatsappReady() && staff.some(m => m.id === schedule.staffId && m.connected) : this.reportDeliveryAvailable() })),
+      deliveryAvailable: this.reportDeliveryAvailable(), whatsappAvailable: whatsappReady(), staff };
   }
 
   async listReports(user: AuthUser, outletId?: string) {
     const scope = await this.resolveOutlet(user, outletId, true); const tenantId = scope.tenantId;
     const allowed = vendorReportTypesFor(user);
-    const rows = await this.prisma.vendorReportExport.findMany({ where: { tenantId, type: { in: allowed }, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, orderBy: { createdAt: 'desc' }, take: 20 });
-    if (rows.length) return rows.map(({ rows: _data, ...report }) => ({ ...report, downloadUrl: `/api/vendor/reports/${report.id}/download` }));
+    const rows = await this.prisma.vendorReportExport.findMany({ where: { tenantId, type: { in: allowed }, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, orderBy: { createdAt: 'desc' }, take: 20, omit: { rows: true } });
+    if (rows.length) return rows.map(report => ({ ...report, downloadUrl: `/api/vendor/reports/${report.id}/download` }));
     // Read pre-migration exports until tenants have generated their first normalized export.
     return (scope.aggregate ? await this.readReports(tenantId) : []).filter((report) => allowed.includes(report.type)).map(({ rows: _data, ...report }) => ({ ...report, downloadUrl: `/api/vendor/reports/${report.id}/download` }));
   }
@@ -328,12 +371,14 @@ export class VendorToolsService {
     this.assertReportAllowed(user, normalized);
     const format = String(input.format || 'CSV').toUpperCase();
     if (!['CSV', 'XLSX', 'PDF'].includes(format)) throw new BadRequestException('Unsupported report format.');
+    if (user.isImpersonating || user.partnerSupportPreview) throw new ForbiddenException('This session is read only.');
+    const options = manifestOptions(input, normalized);
     const fromDate = input.from ? new Date(input.from) : null;
     const toDate = input.to ? new Date(input.to) : null;
     if (toDate && /^\d{4}-\d{2}-\d{2}$/.test(String(input.to))) toDate.setUTCHours(23, 59, 59, 999);
     if ((fromDate && Number.isNaN(fromDate.getTime())) || (toDate && Number.isNaN(toDate.getTime())) || (fromDate && toDate && toDate < fromDate)) throw new BadRequestException('Report date range is invalid.');
-    const name = normalized === 'COMMISSION_INVOICES' ? 'Commission and settlement report' : `${normalized[0] + normalized.slice(1).toLowerCase()} report`;
-    const report = await this.prisma.vendorReportExport.create({ data: { tenantId, outletId: scope.outletIds?.[0] || null, name, type: normalized, format, fromDate, toDate, status: 'PENDING' } });
+    const name = reportNameFor(normalized);
+    const report = await this.prisma.vendorReportExport.create({ data: { tenantId, outletId: scope.outletIds?.[0] || null, name, type: normalized, format, fromDate, toDate, ...options, status: 'PENDING' } });
     void this.processReportExport(report.id, tenantId).catch(() => undefined);
     const { rows: _rows, error: _error, ...publicReport } = report;
     return { ...publicReport, downloadUrl: `/api/vendor/reports/${report.id}/download` };
@@ -353,27 +398,108 @@ export class VendorToolsService {
     const claim = await this.prisma.vendorReportExport.updateMany({ where: { id, tenantId, status: 'PENDING' }, data: { status: 'PROCESSING', startedAt, error: null } });
     if (!claim.count) return;
     try {
-      const queued = await this.prisma.vendorReportExport.findFirst({ where: { id, tenantId }, select: { type: true, format: true, fromDate: true, toDate: true, outletId: true } });
+      const queued = await this.prisma.vendorReportExport.findFirst({ where: { id, tenantId }, select: { type: true, format: true, fromDate: true, toDate: true, outletId: true, slot: true, includeCancelled: true } });
       if (!queued) return;
       const workerUser = { tenantId, sub: 'report-export-worker', role: 'VENDOR', organizationRole: 'OWNER' } as AuthUser;
-      const snapshot = await this.createReport(workerUser, { type: queued.type, format: queued.format, from: queued.fromDate?.toISOString(), to: queued.toDate?.toISOString(), outletId: queued.outletId || undefined });
-      await this.prisma.vendorReportExport.updateMany({ where: { id, tenantId, status: 'PROCESSING', startedAt }, data: { status: 'READY', rows: snapshot.rows, completedAt: new Date() } });
+      const snapshot = await this.createReport(workerUser, { type: queued.type, format: queued.format, slot: queued.slot || undefined, includeCancelled: queued.includeCancelled, from: queued.fromDate?.toISOString(), to: queued.toDate?.toISOString(), outletId: queued.outletId || undefined }, false);
+      await this.prisma.vendorReportExport.updateMany({ where: { id, tenantId, status: 'PROCESSING', startedAt }, data: { status: 'READY', rows: snapshot.rows, rowCount: snapshot.rows.length - 1, completedAt: new Date() } });
     } catch {
       await this.prisma.vendorReportExport.updateMany({ where: { id, tenantId, status: 'PROCESSING', startedAt }, data: { status: 'FAILED', error: 'Report generation failed. Please retry.', completedAt: new Date() } });
     }
   }
 
+  private async manifestStaff(scope: OutletScope) {
+    const staff = await this.prisma.user.findMany({
+      where: { tenantId: scope.tenantId, role: 'VENDOR', active: true,
+        OR: [{ organizationRole: 'OWNER' }, { organizationRole: 'OPERATIONS', outletAccess: {
+          some: { active: true, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }
+        } }] },
+      select: { id: true, fullName: true, organizationRole: true }, orderBy: { fullName: 'asc' }
+    });
+    return staff.map(m => ({ ...m, connected: !!staffPhone(m.id) }));
+  }
+
+  async reportSlots(user: AuthUser, outletId?: string) {
+    this.assertReportAllowed(user, 'GUEST_MANIFEST');
+    const scope = await this.resolveOutlet(user, outletId, true);
+    const sessions = await this.prisma.serviceSession.findMany({
+      where: { localStartTime: { not: null }, scheduleTemplate: { variant: { product: { tenantId: scope.tenantId,
+        ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } } } },
+      select: { localStartTime: true }, distinct: ['localStartTime'], orderBy: { localStartTime: 'asc' }
+    });
+    return sessions.map(s => s.localStartTime).filter(Boolean);
+  }
+
+  private async scheduleById(user: AuthUser, id: string, outletId?: string) {
+    this.assertScheduleOwner(user);
+    const scope = await this.resolveOutlet(user, outletId, true);
+    const schedule = await this.prisma.reportSchedule.findFirst({ where: { id, tenantId: scope.tenantId,
+      ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } });
+    if (!schedule) throw new NotFoundException('Report schedule not found.');
+    return schedule;
+  }
+
+  async removeSchedule(user: AuthUser, id: string, outletId?: string) {
+    const schedule = await this.scheduleById(user, id, outletId);
+    if (schedule.teamKey) throw new BadRequestException('Manage staff lists in Team & settings.');
+    await this.prisma.reportSchedule.delete({ where: { id: schedule.id } });
+    return { removed: true };
+  }
+
+  async previewSchedule(user: AuthUser, id: string, outletId?: string) {
+    const schedule = await this.scheduleById(user, id, outletId);
+    return this.enqueueReport(user, { type: schedule.reportType, format: schedule.format, outletId: schedule.outletId || undefined,
+      slot: schedule.slot || undefined, includeCancelled: schedule.includeCancelled, ...coverageDates(schedule, nextRun(schedule)) });
+  }
+
   async createReportSchedule(user: AuthUser, input: Record<string, unknown>) {
     this.assertScheduleOwner(user);
-    const scope = await this.resolveOutlet(user, input.outletId ? String(input.outletId) : undefined); const tenantId = scope.tenantId; const reportName = String(input.reportName || '').trim(); const reportType = String(input.reportType || '').toUpperCase(); const frequency = String(input.frequency || '').toUpperCase(); const recipient = String(input.recipient || '').trim(); const runTime = String(input.runTime || '').trim();
-    if (!reportName || !REPORT_TYPES.includes(reportType as typeof REPORT_TYPES[number]) || !['DAILY', 'WEEKLY', 'MONTHLY'].includes(frequency) || !/^\S+@\S+\.\S+$/.test(recipient) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(runTime)) throw new BadRequestException('Provide a valid report name, type, frequency, email recipient and 24-hour run time.');
+    const scope = await this.resolveOutlet(user, input.outletId ? String(input.outletId) : undefined);
+    const reportName = String(input.reportName || '').trim();
+    const reportType = String(input.reportType || '').toUpperCase();
+    const frequency = String(input.frequency || '').toUpperCase();
+    const channel = String(input.channel || 'EMAIL');
+    const weekday = String(input.weekday || 'Mon');
+    const format = String(input.format || 'CSV');
+    const coverage = String(input.coverage || 'PREVIOUS');
+    const runTime = String(input.runTime || '').trim();
+    if (!reportName || reportName.length > 120 || /[\r\n]/.test(reportName) || !REPORT_TYPES.includes(reportType as typeof REPORT_TYPES[number]) ||
+        !['DAILY','WEEKLY','MONTHLY'].includes(frequency) || !weekdays.includes(weekday) ||
+        !['CSV','PDF','XLSX'].includes(format) || !['WHATSAPP','EMAIL'].includes(channel) ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(runTime) ||
+        (coverage !== 'PREVIOUS' && !(coverage === 'NEXT_DAY' && reportType === 'GUEST_MANIFEST' && frequency === 'DAILY'))) {
+      throw new BadRequestException('Check the report name, delivery format, coverage and time.');
+    }
     this.assertReportAllowed(user, reportType);
-    return this.prisma.reportSchedule.create({ data: { tenantId, outletId: scope.outletIds?.[0] || null, reportName, reportType, frequency, recipient, runTime, status: this.reportDeliveryAvailable() ? 'ACTIVE' : 'PAUSED' } });
+    const options = manifestOptions(input, reportType);
+    let recipient = String(input.recipient || '').trim();
+    let available = this.reportDeliveryAvailable();
+    let staffId: string | null = null;
+    if (channel === 'WHATSAPP') {
+      if (reportType !== 'GUEST_MANIFEST' || format !== 'PDF') throw new BadRequestException('WhatsApp supports PDF guest lists only.');
+      const staff = (await this.manifestStaff(scope)).find(s => s.id === input.staffId);
+      if (!staff) throw new BadRequestException('Select an active check-in team member for this outlet.');
+      recipient = staff.fullName;
+      staffId = staff.id;
+      available = whatsappReady() && staff.connected;
+    } else if (!/^[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+$/.test(recipient)) {
+      throw new BadRequestException('Enter a valid email recipient.');
+    }
+    return this.prisma.reportSchedule.create({ data: { tenantId: scope.tenantId, outletId: scope.outletIds?.[0] || null,
+      reportName, reportType, frequency, recipient, runTime, weekday, coverage, channel, staffId, format, ...options,
+      status: available && input.paused !== true ? 'ACTIVE' : 'PAUSED' } });
+  }
+
+  @Cron('0 55 5,19 * * *', { timeZone:'Asia/Kolkata' })
+  async refreshGuestLists() {
+    if (!this.reportDeliveryAvailable()) return;
+    const settings = await this.prisma.globalSetting.findMany({where:{key:settingsKey},select:{tenantId:true}});
+    for (const {tenantId} of settings) if (tenantId) await this.prisma.$transaction(tx=>syncGuestLists(tx,tenantId,true));
   }
 
   @Cron(CronExpression.EVERY_MINUTE)
   async dispatchScheduledReports() {
-    if (!this.reportDeliveryAvailable()) return;
+    if (!this.reportDeliveryAvailable() && !whatsappReady()) return;
     const smtpHost = process.env.SMTP_HOST?.trim(); const smtpUser = process.env.SMTP_USER?.trim(); const smtpPassword = process.env.SMTP_PASSWORD;
     const now = new Date();
     const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now);
@@ -383,32 +509,52 @@ export class VendorToolsService {
     const transporter = nodemailer.createTransport({ host: smtpHost, port: Number(process.env.SMTP_PORT || 587), secure: String(process.env.SMTP_SECURE || '').toLowerCase() === 'true' || Number(process.env.SMTP_PORT || 587) === 465, auth: { user: smtpUser, pass: smtpPassword }, connectionTimeout: 15000, greetingTimeout: 10000, socketTimeout: 30000 });
     for (const candidate of schedules) {
       try {
-        // A per-schedule database lock covers generation, SMTP acceptance and
+        // A per-schedule database lock covers generation, provider acceptance and
         // lastRunAt. Re-read after locking: another worker may just have sent it.
         await this.prisma.$transaction(async (tx) => {
           const [lock] = await tx.$queryRaw<Array<{ claimed: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtextextended(${candidate.id}, 0)) AS claimed`;
           if (!lock?.claimed) return;
+          await tx.$queryRaw`SELECT id FROM "ReportSchedule" WHERE id = ${candidate.id} FOR UPDATE`;
           const schedule = await tx.reportSchedule.findUnique({ where: { id: candidate.id } });
           if (!schedule || schedule.status !== 'ACTIVE' || schedule.runTime > localTime) return;
-          if ((schedule.frequency === 'WEEKLY' && weekday !== 'Mon') || (schedule.frequency === 'MONTHLY' && dayOfMonth !== 1)) return;
+          if ((schedule.frequency === 'WEEKLY' && weekday !== schedule.weekday) || (schedule.frequency === 'MONTHLY' && dayOfMonth !== 1)) return;
           if (schedule.lastRunAt) {
             const lastRunParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(schedule.lastRunAt);
             const lastRunDate = `${lastRunParts.find((item) => item.type === 'year')?.value}-${lastRunParts.find((item) => item.type === 'month')?.value}-${lastRunParts.find((item) => item.type === 'day')?.value}`;
             if (lastRunDate === localDate) return;
           }
-          const from = new Date(now); from.setUTCDate(from.getUTCDate() - (schedule.frequency === 'DAILY' ? 1 : schedule.frequency === 'WEEKLY' ? 7 : 30));
+          if (schedule.teamKey) {
+            const allowed = schedule.staffId && schedule.outletId && await tx.userOutletAccess.findFirst({
+              where: { tenantId:schedule.tenantId, outletId:schedule.outletId, userId:schedule.staffId, active:true,
+                outlet:{status:'ACTIVE'},user:{active:true,role:'VENDOR',organizationRole:'CHECK_IN',email:schedule.recipient,tenantId:schedule.tenantId} }
+            });
+            if (!allowed) return;
+          }
+          const whatsapp = schedule.channel === 'WHATSAPP';
+          if (whatsapp ? !whatsappReady() : !this.reportDeliveryAvailable()) return;
+          const range = coverageDates(schedule, now);
           const workerUser = { tenantId: schedule.tenantId, sub: 'scheduled-report-worker', role: 'VENDOR', organizationRole: 'OWNER' } as AuthUser;
           // Reuse this transaction's connection throughout generation/download,
           // including when the configured application pool has only one slot.
           const reportWorker = new VendorToolsService(tx as PrismaService, new VendorOutletAccessService(tx as PrismaService));
-          const report = await reportWorker.createReport(workerUser, { type: schedule.reportType, from: from.toISOString(), to: now.toISOString(), format: 'CSV', outletId: schedule.outletId || undefined });
+          if (whatsapp) {
+            const staff = await reportWorker.manifestStaff({ tenantId: schedule.tenantId, outletIds: schedule.outletId ? [schedule.outletId] : [], aggregate: false });
+            if (schedule.reportType !== 'GUEST_MANIFEST' || schedule.format !== 'PDF' ||
+                !staff.some(m => m.id === schedule.staffId && m.connected)) {
+              await tx.reportSchedule.update({ where: { id: schedule.id }, data: { status: 'PAUSED' } });
+              return;
+            }
+          }
+          const report = await reportWorker.createReport(workerUser, { type: schedule.reportType, ...range, format: schedule.format,
+            slot: schedule.slot || undefined, includeCancelled: schedule.includeCancelled, outletId: schedule.outletId || undefined }, false);
           await tx.vendorReportExport.upsert({
             where: { id: report.id },
-            create: { id: report.id, tenantId: schedule.tenantId, outletId: schedule.outletId, name: report.name, type: report.type, format: report.format, fromDate: from, toDate: now, status: 'READY', rows: report.rows, startedAt: now, completedAt: now },
+            create: { id: report.id, tenantId: schedule.tenantId, outletId: schedule.outletId, name: report.name, type: report.type, format: report.format, fromDate: new Date(range.from), toDate: new Date(range.to), slot: schedule.slot, includeCancelled: schedule.includeCancelled, rowCount: report.rows.length - 1, status: 'READY', rows: report.rows, startedAt: now, completedAt: now },
             update: { status: 'READY', rows: report.rows, error: null, completedAt: now },
           });
           const attachment = await reportWorker.downloadReport(workerUser, report.id);
-          await transporter.sendMail({ from: { name: process.env.SMTP_FROM_NAME?.trim() || 'Voya', address: process.env.SMTP_FROM_EMAIL?.trim() || smtpUser }, to: schedule.recipient, subject: `${schedule.reportName} · ${localDate}`, text: `Your scheduled ${schedule.frequency.toLowerCase()} report is attached.`, attachments: [{ filename: attachment.filename, content: attachment.body, contentType: attachment.contentType }] });
+          if (whatsapp) await sendManifest(schedule.staffId!, attachment.body as Buffer, range.from);
+          else await transporter.sendMail({ from: { name: process.env.SMTP_FROM_NAME?.trim() || 'Voya', address: process.env.SMTP_FROM_EMAIL?.trim() || smtpUser }, to: schedule.recipient, subject: `${schedule.reportName} · ${localDate}`, text: `Your scheduled ${schedule.frequency.toLowerCase()} report is attached.`, attachments: [{ filename: attachment.filename, content: attachment.body, contentType: attachment.contentType }] });
           await tx.reportSchedule.update({ where: { id: schedule.id }, data: { lastRunAt: now } });
         }, { maxWait: 3000, timeout: 60000 });
       } catch (error) {
@@ -418,11 +564,80 @@ export class VendorToolsService {
   }
 
   async updateReportSchedule(user: AuthUser, id: string, input: Record<string, unknown>, outletId?: string) {
-    this.assertScheduleOwner(user);
-    const scope = await this.resolveOutlet(user, outletId, true); const tenantId = scope.tenantId; const schedule = await this.prisma.reportSchedule.findFirst({ where: { id, tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, select: { id: true } }); if (!schedule) throw new NotFoundException('Report schedule not found.');
-    const status = String(input.status || '').toUpperCase(); if (!['ACTIVE', 'PAUSED'].includes(status)) throw new BadRequestException('Invalid report schedule status.');
-    if (status === 'ACTIVE' && !this.reportDeliveryAvailable()) throw new ServiceUnavailableException('Scheduled report delivery is unavailable until the scheduler and email delivery are configured.');
+    const schedule = await this.scheduleById(user, id, outletId);
+    if (schedule.teamKey) throw new BadRequestException('Manage staff lists in Team & settings.');
+    const status = String(input.status || '').toUpperCase();
+    if (!['ACTIVE', 'PAUSED'].includes(status)) throw new BadRequestException('Invalid report schedule status.');
+    if (status === 'ACTIVE') {
+      const available = schedule.channel === 'WHATSAPP' ? whatsappReady() &&
+        (await this.manifestStaff({ tenantId: schedule.tenantId, outletIds: schedule.outletId ? [schedule.outletId] : [], aggregate: false }))
+          .some(m => m.id === schedule.staffId && m.connected) : this.reportDeliveryAvailable();
+      if (!available) throw new ServiceUnavailableException('Scheduled report delivery is unavailable for this recipient.');
+    }
     return this.prisma.reportSchedule.update({ where: { id }, data: { status } });
+  }
+
+  private async eligiblePromotionProducts(scope: OutletScope, ids?: string[]) {
+    const products = await this.prisma.product.findMany({
+      where: {
+        tenantId: scope.tenantId, status: 'LIVE', deletedAt: null, isTestData: false,
+        currentRevision: { status: 'PUBLISHED' },
+        ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}),
+        ...(ids ? { id: { in: ids } } : {}),
+      },
+      select: { id: true, productCode: true, currency: true, currentRevision: { select: { productName: true } } },
+      orderBy: { currentRevision: { productName: 'asc' } },
+    });
+    // Older QA fixtures can predate the isTestData flag.
+    const fixture = /^(?:qa|test)(?:$|[\s_:.–-])/i;
+    return products.filter(p => !fixture.test(p.currentRevision?.productName.trim() ?? '') && !fixture.test(p.productCode))
+      .map(p => ({ id: p.id, experienceName: p.currentRevision?.productName || p.productCode, currency: p.currency }));
+  }
+
+  async promotionProducts(user: AuthUser, outletId?: string) {
+    return this.eligiblePromotionProducts(await this.resolveOutlet(user, outletId, true));
+  }
+
+  async promotionSummary(user: AuthUser, outletId?: string) {
+    const { tenantId, outletIds } = await this.resolveOutlet(user, outletId, true);
+    const until = new Date();
+    const since = new Date(until.getTime() - 90 * 86400000);
+    const outlets = outletIds === null ? Prisma.empty : outletIds.length
+      ? Prisma.sql`AND b."outletId" IN (${Prisma.join(outletIds)})` : Prisma.sql`AND FALSE`;
+    // Null promotion groups are part of the denominator. Each booking has at most one economics snapshot.
+    const rows = await this.prisma.$queryRaw<Array<{
+      id: string | null; name: string | null; currency: string; bookings: bigint; funded: string;
+    }>>`
+      SELECT p.id, p.name, b.currency, COUNT(*)::bigint AS bookings,
+        SUM(COALESCE((s."promotionContext" #>> '{fundingBreakdown,SUPPLIER}')::numeric,
+          CASE WHEN s."promotionFunder" = 'SUPPLIER' THEN s."promotionAmount" ELSE 0 END))::text AS funded
+      FROM "Booking" b
+      LEFT JOIN "BookingEconomicsSnapshot" s ON s."bookingId" = b.id
+      LEFT JOIN "Promotion" p ON p.id = s."promotionContext" ->> 'vendorPromotionId'
+        AND p."productId" = b."productId"
+      WHERE b."vendorTenantId" = ${tenantId} ${outlets}
+        AND b."createdAt" >= ${since} AND b."createdAt" < ${until}
+        AND b.status NOT IN ('CANCELLED','VENDOR_REJECTED','MANUAL_REJECTED','CONFIRMATION_EXPIRED')
+      GROUP BY p.id, p.name, b.currency
+      ORDER BY bookings DESC, p.id ASC
+    `;
+    const totals = new Map<string, { currency: string; funded: number; bookings: number }>();
+    const ranking = new Map<string, { name: string; bookings: number }>();
+    let allBookings = 0;
+    let bookings = 0;
+    for (const row of rows) {
+      const count = Number(row.bookings);
+      allBookings += count;
+      if (!row.id || !row.name) continue;
+      bookings += count;
+      const currency = totals.get(row.currency) ?? { currency: row.currency, funded: 0, bookings: 0 };
+      currency.funded += Number(row.funded);
+      currency.bookings += count;
+      totals.set(row.currency, currency);
+      ranking.set(row.id, { name: row.name, bookings: (ranking.get(row.id)?.bookings ?? 0) + count });
+    }
+    const best = [...ranking.values()].sort((a, b) => b.bookings - a.bookings)[0] ?? null;
+    return { bookings, allBookings, amounts: [...totals.values()], best };
   }
 
   async listPromotions(user: AuthUser, outletId?: string) {
@@ -430,7 +645,7 @@ export class VendorToolsService {
     const rows = await this.prisma.promotion.findMany({ where: { product: { tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } }, include: { product: { include: { currentRevision: { select: { productName: true } } } } }, orderBy: [{ active: 'desc' }, { startsAt: 'desc' }] });
     const impact = await vendorPromotionImpact(this.prisma, rows.map(row => row.id));
     return rows.map(row => ({
-      id: row.id, name: row.name, productId: row.productId, productName: row.product.currentRevision?.productName || row.product.productCode,
+      id: row.id, name: row.name, productId: row.productId, currency: row.product.currency, productName: row.product.currentRevision?.productName || row.product.productCode,
       promotionType: row.promotionType, discountPercent: Number(row.discountPercent),
       discountAmount: row.discountAmount == null ? null : Number(row.discountAmount), conditionValue: row.conditionValue,
       startsAt: row.startsAt, endsAt: row.endsAt, bookingStartsAt: row.bookingStartsAt, bookingEndsAt: row.bookingEndsAt,
@@ -442,7 +657,7 @@ export class VendorToolsService {
   }
 
   async createPromotion(user: AuthUser, input: Record<string, unknown>, outletId?: string) {
-    const scope = await this.resolveOutlet(user, outletId); const tenantId = scope.tenantId;
+    const scope = await this.resolveOutlet(user, outletId);
     const productIds = Array.isArray(input.productIds) ? [...new Set(input.productIds.map(String).filter(Boolean))] : input.productId ? [String(input.productId)] : [];
     const draft = Boolean(input.draft);
     const name = String(input.name || '').trim() || (draft ? 'Untitled promotion' : '');
@@ -464,17 +679,20 @@ export class VendorToolsService {
     const requiresCondition = ['EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(promotionType);
     const maxDiscountedBookings = input.maxDiscountedBookings == null || input.maxDiscountedBookings === '' ? null : Number(input.maxDiscountedBookings);
     const supportedType = ['PERCENTAGE_OFF', 'FLAT_OFF', 'EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(promotionType);
-    const invalidDiscount = promotionType === 'FLAT_OFF'
+    const fixed = promotionType === 'FLAT_OFF' || (['EARLY_BIRD','LAST_MINUTE','GROUP_DISCOUNT'].includes(promotionType) && discountAmount != null && discountPercent === 0);
+    const invalidDiscount = fixed
       ? (draft ? (discountAmount != null && (!Number.isFinite(discountAmount) || discountAmount < 0)) : (!Number.isFinite(discountAmount) || (discountAmount as number) <= 0))
       : (draft ? (!Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) : (!Number.isFinite(discountPercent) || discountPercent <= 0 || discountPercent > 100));
     const datesInvalid = (startsAt && Number.isNaN(startsAt.getTime())) || (endsAt && Number.isNaN(endsAt.getTime())) || (startsAt && endsAt && endsAt <= startsAt);
     const conditionInvalid = requiresCondition && (draft ? conditionValue != null && (!Number.isInteger(conditionValue) || conditionValue < 1) : (!Number.isInteger(conditionValue) || (conditionValue as number) < 1));
     if (!productIds.length || !supportedType || invalidDiscount || datesInvalid || (!draft && (!name || !startsAt || !endsAt)) || conditionInvalid || (maxDiscountedBookings != null && (!Number.isInteger(maxDiscountedBookings) || maxDiscountedBookings < 1)) || (bookingStartsAt && Number.isNaN(bookingStartsAt.getTime())) || (bookingEndsAt && Number.isNaN(bookingEndsAt.getTime())) || (bookingStartsAt && bookingEndsAt && bookingEndsAt <= bookingStartsAt) || validWeekdays.some((day) => !['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].includes(day))) throw new BadRequestException('Choose a product and provide valid promotion details. Published promotions require a discount and activity date range.');
-    const products = await this.prisma.product.findMany({ where: { id: { in: productIds }, tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, select: { id: true } });
-    if (products.length !== productIds.length) throw new NotFoundException('One or more products were not found in this vendor workspace.');
+    const products = await this.eligiblePromotionProducts(scope, productIds);
+    if (products.length !== productIds.length) throw new NotFoundException('Choose live products available in this outlet.');
+    if (fixed && new Set(products.map(p => p.currency)).size > 1) throw new BadRequestException('Fixed discounts require products in one currency.');
     const overlap = draft || !startsAt || !endsAt ? null : await this.prisma.promotion.findFirst({ where: { productId: { in: productIds }, active: true, draft: false, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } }, select: { id: true } });
     if (overlap) throw new BadRequestException('An active promotion already overlaps this product and activity window.');
-    const rows = await this.prisma.$transaction(productIds.map((productId) => this.prisma.promotion.create({ data: { productId, name, promotionType, discountPercent: promotionType === 'FLAT_OFF' ? 0 : discountPercent, discountAmount, conditionValue, startsAt, endsAt, bookingStartsAt, bookingEndsAt, validWeekdays, stackWithPlatform: Boolean(input.stackWithPlatform), fundingOwner: 'SUPPLIER', maxDiscountedBookings, draft, active: !draft } })));
+    await allowNew(this.prisma,scope.tenantId,'promotion');
+    const rows = await this.prisma.$transaction(productIds.map((productId) => this.prisma.promotion.create({ data: { productId, name, promotionType, discountPercent: fixed ? 0 : discountPercent, discountAmount: fixed ? discountAmount : null, conditionValue, startsAt, endsAt, bookingStartsAt, bookingEndsAt, validWeekdays, stackWithPlatform: Boolean(input.stackWithPlatform), fundingOwner: 'SUPPLIER', maxDiscountedBookings, draft, active: !draft } })));
     return { ids: rows.map((row) => row.id) };
   }
 
@@ -482,8 +700,11 @@ export class VendorToolsService {
     const scope = await this.resolveOutlet(user, outletId); const tenantId = scope.tenantId;
     const existing = await this.prisma.promotion.findFirst({ where: { id, product: { tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } }, select: { id: true, productId: true, draft: true, startsAt: true, endsAt: true, adminPauseReason: true } });
     if (!existing) throw new NotFoundException('Promotion not found.');
+    if (input.active !== false && existing.adminPauseReason) throw new ConflictException('Voya Admin paused this promotion. Contact Voya for review.');
+    if (input.active !== false && !(await this.eligiblePromotionProducts(scope, [existing.productId])).length) {
+      throw new BadRequestException('This product is no longer live. Choose a live product for a new promotion.');
+    }
     if (typeof input.active === 'boolean') {
-      if (input.active && existing.adminPauseReason) throw new ConflictException('Voya Admin paused this promotion. Contact Voya for review.');
       if (input.active && existing.draft) throw new BadRequestException('Edit and complete the promotion draft before publishing it.');
       if (input.active && existing.startsAt && existing.endsAt) {
         const overlap = await this.prisma.promotion.findFirst({ where: { id: { not: id }, productId: existing.productId, active: true, draft: false, startsAt: { lt: existing.endsAt }, endsAt: { gt: existing.startsAt } }, select: { id: true } });
@@ -516,7 +737,8 @@ export class VendorToolsService {
     const validWeekdays = Array.isArray(input.validWeekdays) ? input.validWeekdays.map(String) : [];
     const conditionRequired = ['EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(promotionType);
     const maxDiscountedBookings = input.maxDiscountedBookings == null || input.maxDiscountedBookings === '' ? null : Number(input.maxDiscountedBookings);
-    const invalidDiscount = promotionType === 'FLAT_OFF'
+    const fixed = promotionType === 'FLAT_OFF' || (['EARLY_BIRD','LAST_MINUTE','GROUP_DISCOUNT'].includes(promotionType) && discountAmount != null && discountPercent === 0);
+    const invalidDiscount = fixed
       ? (active ? (!Number.isFinite(discountAmount) || (discountAmount as number) <= 0) : discountAmount != null && (!Number.isFinite(discountAmount) || discountAmount < 0))
       : (active ? (!Number.isFinite(discountPercent) || discountPercent <= 0 || discountPercent > 100) : (!Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100));
     const datesInvalid = (startsAt && Number.isNaN(startsAt.getTime())) || (endsAt && Number.isNaN(endsAt.getTime())) || (startsAt && endsAt && endsAt <= startsAt);
@@ -526,7 +748,7 @@ export class VendorToolsService {
       const overlap = await this.prisma.promotion.findFirst({ where: { id: { not: id }, productId: existing.productId, active: true, draft: false, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } }, select: { id: true } });
       if (overlap) throw new BadRequestException('An active promotion already overlaps this product and activity window.');
     }
-    return this.prisma.promotion.update({ where: { id }, data: { name, promotionType, discountPercent: promotionType === 'FLAT_OFF' ? 0 : discountPercent, discountAmount, conditionValue, startsAt, endsAt, bookingStartsAt, bookingEndsAt, validWeekdays, stackWithPlatform: Boolean(input.stackWithPlatform), maxDiscountedBookings, draft: !active, active } });
+    return this.prisma.promotion.update({ where: { id }, data: { name, promotionType, discountPercent: fixed ? 0 : discountPercent, discountAmount: fixed ? discountAmount : null, conditionValue, startsAt, endsAt, bookingStartsAt, bookingEndsAt, validWeekdays, stackWithPlatform: Boolean(input.stackWithPlatform), maxDiscountedBookings, draft: !active, active } });
   }
 
   private async readReports(tenantId: string): Promise<ReportSnapshot[]> {
@@ -541,7 +763,7 @@ export class VendorToolsService {
     return this.prisma.globalSetting.create({ data: { tenantId, key: 'vendor_reports', value: { reports } } });
   }
 
-  async createReport(user: AuthUser, input: { type: string; from?: string; to?: string; format?: string; outletId?: string }) {
+  async createReport(user: AuthUser, input: ReportExportRequest, persistLegacy = true) {
     const scope = await this.resolveOutlet(user, input.outletId, true); const tenantId = scope.tenantId; const normalized = String(input.type || '').toUpperCase();
     if (!REPORT_TYPES.includes(normalized as typeof REPORT_TYPES[number])) throw new BadRequestException('Unsupported report type.');
     this.assertReportAllowed(user, normalized);
@@ -553,35 +775,62 @@ export class VendorToolsService {
     if ((from && Number.isNaN(from.getTime())) || (to && Number.isNaN(to.getTime())) || (from && to && to < from)) throw new BadRequestException('Report date range is invalid.');
     const serviceDate = from || to ? { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } : undefined;
     const rows: string[][] = [];
+    const options = manifestOptions(input, normalized);
     const outletWhere = scope.outletIds ? { outletId: { in: scope.outletIds } } : {};
     if (normalized === 'BOOKINGS') {
-      const bookings = await this.prisma.booking.findMany({ where: { vendorTenantId: tenantId, ...outletWhere, ...(serviceDate ? { serviceDate } : {}) }, orderBy: { serviceDate: 'desc' }, take: 500, include: { product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } } });
+      const bookings = reportPages(page => this.prisma.booking.findMany({ ...page, where: { vendorTenantId: tenantId, ...outletWhere, ...(serviceDate ? { serviceDate } : {}) }, orderBy: [{ serviceDate: 'desc' }, { id: 'desc' }], include: { product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } } }));
       rows.push(['Booking', 'Product', 'Service date', 'Status', 'Pax', 'Amount']);
-      for (const booking of bookings) rows.push([booking.bookingCode, booking.product.currentRevision?.productName || booking.product.productCode, booking.serviceDate.toISOString().slice(0, 10), booking.status, String(booking.pax), String(booking.amount)]);
+      for await (const booking of bookings) rows.push([booking.bookingCode, booking.product.currentRevision?.productName || booking.product.productCode, booking.serviceDate.toISOString().slice(0, 10), booking.status, String(booking.pax), String(booking.amount)]);
     } else if (normalized === 'PRODUCTS') {
-      const products = await this.prisma.product.findMany({ where: { tenantId, ...outletWhere }, orderBy: { updatedAt: 'desc' }, include: { currentRevision: { select: { productName: true, cityName: true } } } });
+      const products = reportPages(page => this.prisma.product.findMany({ ...page, where: { tenantId, ...outletWhere }, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], include: { currentRevision: { select: { productName: true, cityName: true } } } }));
       rows.push(['Product code', 'Name', 'Destination', 'Status', 'Updated']);
-      for (const product of products) rows.push([product.productCode, product.currentRevision?.productName || '', product.currentRevision?.cityName || '', product.status, product.updatedAt.toISOString()]);
+      for await (const product of products) rows.push([product.productCode, product.currentRevision?.productName || '', product.currentRevision?.cityName || '', product.status, product.updatedAt.toISOString()]);
     } else if (normalized === 'PAYOUTS') {
       const payoutProductInclude = { select: { productCode: true, currentRevision: { select: { productName: true } } } };
-      const batches = await this.prisma.settlementBatch.findMany({
+      const batches = reportPages(page => this.prisma.settlementBatch.findMany({ ...page,
         where: { vendorTenantId: tenantId, ...outletWhere, ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}) },
-        orderBy: { createdAt: 'desc' }, take: 500,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         include: { lines: { include: { booking: { include: { product: payoutProductInclude } } } } },
-      });
+      }));
       rows.push(['Payout batch', 'Activity period', 'Booking', 'Product', 'Currency', 'Gross booking value', 'Adjustments', 'Net payout', 'Status']);
-      for (const batch of batches) for (const line of batch.lines) rows.push([batch.batchCode, `${batch.periodFrom?.toISOString().slice(0, 10) || ''} – ${batch.periodTo?.toISOString().slice(0, 10) || ''}`, line.booking?.bookingCode || line.lineType, line.booking?.product.currentRevision?.productName || line.booking?.product.productCode || line.lineType, line.currency, String(line.grossBookingValue), String(line.adjustmentAmount), String(line.netVendorPayable), batch.status]);
+      for await (const batch of batches) for (const line of batch.lines) rows.push([batch.batchCode, `${batch.periodFrom?.toISOString().slice(0, 10) || ''} – ${batch.periodTo?.toISOString().slice(0, 10) || ''}`, line.booking?.bookingCode || line.lineType, line.booking?.product.currentRevision?.productName || line.booking?.product.productCode || line.lineType, line.currency, String(line.grossBookingValue), String(line.adjustmentAmount), String(line.netVendorPayable), batch.status]);
     } else if (normalized === 'COMMISSION_INVOICES') {
-      const invoices = await this.prisma.commissionInvoice.findMany({ where: { vendorTenantId: tenantId, ...(scope.outletIds ? { settlementBatch: { outletId: { in: scope.outletIds } } } : {}), ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}) }, orderBy: { createdAt: 'desc' }, take: 500, include: { settlementBatch: { select: { batchCode: true } } } });
-      rows.push(['Invoice number', 'Financial year', 'Settlement batch', 'Period from', 'Period to', 'Currency', 'Commission subtotal', 'GST on commission', 'Invoice total', 'Status', 'Issued at']);
-      for (const invoice of invoices) rows.push([invoice.invoiceNumber, invoice.financialYear, invoice.settlementBatch.batchCode, invoice.periodFrom?.toISOString().slice(0, 10) || '', invoice.periodTo?.toISOString().slice(0, 10) || '', invoice.currency, String(invoice.commissionSubtotal), String(invoice.gstOnCommissionAmount), String(invoice.totalAmount), invoice.status, invoice.issuedAt?.toISOString() || '']);
+      const invoices = reportPages(page => this.prisma.commissionInvoice.findMany({ ...page,
+        where: {
+          ...issuedInvoiceScope(), vendorTenantId: tenantId,
+          ...(scope.outletIds && { AND: { settlementBatch: outletWhere } }),
+          ...(from || to ? { issuedAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
+        },
+        orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }], include: { settlementBatch: { select: { batchCode: true } } },
+      }));
+      rows.push(['Invoice number', 'Financial year', 'Settlement batch', 'Period from', 'Period to', 'Currency', 'Commission subtotal', 'GST on commission', 'Invoice total', 'Status', 'Issued at', 'Invoice type']);
+      for await (const invoice of invoices) rows.push([invoice.invoiceNumber, invoice.financialYear, invoice.settlementBatch.batchCode, invoice.periodFrom?.toISOString().slice(0, 10) || '', invoice.periodTo?.toISOString().slice(0, 10) || '', invoice.currency, String(invoice.commissionSubtotal), String(invoice.gstOnCommissionAmount), String(invoice.totalAmount), invoice.status, invoice.issuedAt?.toISOString() || '', isSimulatedInvoice(invoice.invoiceNumber) ? 'Simulated · Demo only · Not a tax invoice' : 'Standard']);
     } else if (normalized === 'TDS_TCS_CERTIFICATES') {
-      const batches = await this.prisma.settlementBatch.findMany({ where: { vendorTenantId: tenantId, ...outletWhere, ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}) }, orderBy: { createdAt: 'desc' }, take: 500, include: { lines: { select: { currency: true, components: true, booking: { select: { bookingCode: true } } } } } });
+      const batches = reportPages(page => this.prisma.settlementBatch.findMany({ ...page, where: { vendorTenantId: tenantId, ...outletWhere, ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}) }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], include: { lines: { select: { currency: true, components: true, booking: { select: { bookingCode: true } } } } } }));
       rows.push(['Settlement batch', 'Booking', 'Currency', 'GST on commission', 'TDS 194-O', 'GST TCS', 'Status', 'Created']);
-      for (const batch of batches) for (const line of batch.lines) {
+      for await (const batch of batches) for (const line of batch.lines) {
         const components = line.components && typeof line.components === 'object' ? line.components as Record<string, unknown> : {};
         rows.push([batch.batchCode, line.booking?.bookingCode || 'Adjustment', line.currency, String(components.gstOnCommissionAmount ?? 0), String(components.tds194OAmount ?? 0), String(components.gstTcsAmount ?? 0), batch.status, batch.createdAt.toISOString()]);
       }
+    } else if (normalized === 'PROMOTIONS') {
+      // Match the Promotions summary, including supplier funding on split-funded discounts.
+      const funded = await this.prisma.$queryRaw<Array<{ id: string; name: string; product: string; currency: string; bookings: bigint; funded: string }>>`
+        SELECT p.id, p.name, pr."productCode" AS product, b.currency, COUNT(*)::bigint AS bookings,
+          SUM(COALESCE((s."promotionContext" #>> '{fundingBreakdown,SUPPLIER}')::numeric,
+            CASE WHEN s."promotionFunder" = 'SUPPLIER' THEN s."promotionAmount" ELSE 0 END))::text AS funded
+        FROM "Booking" b
+        JOIN "BookingEconomicsSnapshot" s ON s."bookingId" = b.id
+        JOIN "Promotion" p ON p.id = s."promotionContext" ->> 'vendorPromotionId' AND p."productId" = b."productId"
+        JOIN "Product" pr ON pr.id = b."productId" AND pr."tenantId" = b."vendorTenantId"
+        WHERE b."vendorTenantId" = ${tenantId}
+          ${scope.outletIds === null ? Prisma.empty : scope.outletIds.length ? Prisma.sql`AND b."outletId" IN (${Prisma.join(scope.outletIds)})` : Prisma.sql`AND FALSE`}
+          ${from ? Prisma.sql`AND b."createdAt" >= ${from}` : Prisma.empty}
+          ${to ? Prisma.sql`AND b."createdAt" <= ${to}` : Prisma.empty}
+          AND b.status NOT IN ('CANCELLED','VENDOR_REJECTED','MANUAL_REJECTED','CONFIRMATION_EXPIRED')
+        GROUP BY p.id, p.name, pr."productCode", b.currency ORDER BY bookings DESC, p.id, b.currency
+      `;
+      rows.push(['Promotion', 'Product code', 'Currency', 'Bookings', 'Vendor-funded discount', 'Promotion ID']);
+      for (const item of funded) rows.push([item.name, item.product, item.currency, String(item.bookings), item.funded, item.id]);
     } else if (normalized === 'PRODUCT_PERFORMANCE') {
       const viewCounts = await this.prisma.productViewEvent.groupBy({
         by: ['productId'],
@@ -589,7 +838,7 @@ export class VendorToolsService {
         _count: { _all: true },
       });
       const viewedProducts = viewCounts.length ? await this.prisma.product.findMany({ where: { tenantId, ...outletWhere, id: { in: viewCounts.map((view) => view.productId) } }, select: { id: true, productCode: true, currentRevision: { select: { productName: true } } } }) : [];
-      const bookings = await this.prisma.booking.findMany({ where: { vendorTenantId: tenantId, ...outletWhere, ...(serviceDate ? { serviceDate } : {}) }, include: { product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } } });
+      const bookings = reportPages(page => this.prisma.booking.findMany({ ...page, orderBy: { id: 'asc' },  where: { vendorTenantId: tenantId, ...outletWhere, ...(serviceDate ? { serviceDate } : {}) }, include: { product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } } }));
       const grouped = new Map<string, { name: string; views: number; bookings: number; guests: number; revenue: number }>();
       const viewedProductById = new Map(viewedProducts.map((product) => [product.id, product]));
       for (const view of viewCounts) {
@@ -597,43 +846,47 @@ export class VendorToolsService {
         const current = grouped.get(key) || { name: product.currentRevision?.productName || key, views: 0, bookings: 0, guests: 0, revenue: 0 };
         current.views += view._count._all; grouped.set(key, current);
       }
-      for (const booking of bookings) {
+      for await (const booking of bookings) {
         const key = booking.product.productCode; const current = grouped.get(key) || { name: booking.product.currentRevision?.productName || key, views: 0, bookings: 0, guests: 0, revenue: 0 };
         current.bookings += 1; current.guests += booking.pax; current.revenue += Number(booking.amount); grouped.set(key, current);
       }
       rows.push(['Product code', 'Product', 'Views', 'Bookings', 'Guests', 'Conversion (bookings / views)', 'Revenue']);
       for (const [code, item] of grouped) rows.push([code, item.name, String(item.views), String(item.bookings), String(item.guests), item.views ? `${((item.bookings / item.views) * 100).toFixed(2)}%` : '—', item.revenue.toFixed(2)]);
     } else if (normalized === 'REVIEWS') {
-      const reviews = await this.prisma.vendorReview.findMany({
+      const reviews = reportPages(page => this.prisma.vendorReview.findMany({ ...page,
         where: { tenantId, ...(scope.outletIds ? { product: { outletId: { in: scope.outletIds } } } : {}), status: 'PUBLISHED', ...(from || to ? { reviewedAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}) },
-        orderBy: { reviewedAt: 'desc' }, take: 1000,
+        orderBy: [{ reviewedAt: 'desc' }, { id: 'desc' }], omit: { photos: true },
         include: { product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } },
-      });
+      }), 1000);
       rows.push(['Review date', 'Product', 'Rating', 'Reviewer', 'Title', 'Review', 'Vendor reply', 'Reply date', 'Source']);
-      for (const review of reviews) rows.push([
+      for await (const review of reviews) rows.push([
         review.reviewedAt.toISOString().slice(0, 10),
         review.product.currentRevision?.productName || review.product.productCode,
         String(review.rating), review.reviewerName || '', review.title || '', review.comment || '', review.vendorReply || '',
         review.repliedAt?.toISOString().slice(0, 10) || '', review.source,
       ]);
     } else {
-      const bookings = await this.prisma.booking.findMany({ where: { vendorTenantId: tenantId, ...outletWhere, ...(serviceDate ? { serviceDate } : {}), ...(normalized === 'CANCELLATIONS' ? { status: 'CANCELLED' } : {}) }, orderBy: { serviceDate: 'desc' }, take: 500, include: { product: { select: { productCode: true, currentRevision: { select: { productName: true } } } }, travellers: { orderBy: { sequence: 'asc' } }, operationalSnapshot: true, cancellation: { include: { refund: true } } } });
+      const bookings = reportPages(page => this.prisma.booking.findMany({ ...page, where: { vendorTenantId: tenantId, ...outletWhere, ...(serviceDate ? { serviceDate } : {}), ...(normalized === 'CANCELLATIONS' ? { status: 'CANCELLED' as const } : {
+        status: { in: ['CONFIRMED','FULFILLED','REDEEMED','CUSTOMER_CHANGE_REQUESTED','COMPLETED', ...(options.includeCancelled ? ['CANCELLED' as const] : [])] },
+        ...(options.slot ? { session: { localStartTime: options.slot } } : {})
+      }) }, orderBy: [{ serviceDate: 'desc' }, { id: 'desc' }], include: { product: { select: { productCode: true, currentRevision: { select: { productName: true } } } }, session: { select: { localStartTime: true } }, travellers: { orderBy: { sequence: 'asc' } }, operationalSnapshot: true, cancellation: { include: { refund: true } } } }));
       if (normalized === 'GUEST_MANIFEST') {
-        rows.push(['Booking', 'Service date', 'Product', 'Guest name', 'Contact number', 'Guest count', 'Pickup details', 'Status']);
-        for (const booking of bookings) {
+        rows.push(['Booking', 'Service date', 'Product', 'Guest name', 'Contact number', 'Guest count', 'Pickup details', 'Status', 'Departure (local)']);
+        for await (const booking of bookings) {
           const product = booking.product.currentRevision?.productName || booking.product.productCode;
           const suppliedPickup = (booking.operationalSnapshot?.pickupSnapshot as any)?.supplied;
           const pickup = typeof suppliedPickup === 'string' ? suppliedPickup : suppliedPickup ? Object.entries(suppliedPickup).map(([key, value]) => `${key}: ${String(value)}`).join('; ') : '';
           const guests = booking.travellers.length ? booking.travellers : [{ fullName: booking.customerName, phone: null, quantity: booking.pax }];
-          for (const guest of guests) rows.push([booking.bookingCode, booking.serviceDate.toISOString().slice(0, 10), product, guest.fullName || '', guest.phone || '', String(guest.quantity), pickup, booking.status]);
+          for (const guest of guests) rows.push([booking.bookingCode, booking.serviceDate.toISOString().slice(0, 10), product, guest.fullName || '', guest.phone || '', String(guest.quantity), pickup, booking.status, booking.session?.localStartTime || 'Day']);
         }
       } else {
-        rows.push(['Booking', 'Service date', 'Product', 'Cancellation reason', 'Reason category', 'Refund amount', 'Refund status', 'Refund entitlement', 'Booking amount', 'Status']);
-        for (const booking of bookings) rows.push([booking.bookingCode, booking.serviceDate.toISOString().slice(0, 10), booking.product.currentRevision?.productName || booking.product.productCode, booking.cancellation?.reason || '', booking.cancellation?.reasonCategory || '', booking.cancellation?.refund ? String(booking.cancellation.refund.amount) : '', booking.cancellation?.refund?.status || '', String(booking.cancellation?.refundEntitlement ?? ''), String(booking.amount), booking.status]);
+        rows.push(['Booking', 'Service date', 'Product', 'Cancellation reason', 'Reason category', 'Refund amount', 'Refund status', 'Refund entitlement', 'Booking amount', 'Status', 'Cancelled by']);
+        for await (const booking of bookings) rows.push([booking.bookingCode, booking.serviceDate.toISOString().slice(0, 10), booking.product.currentRevision?.productName || booking.product.productCode, booking.cancellation?.reason || '', booking.cancellation?.reasonCategory || '', booking.cancellation?.refund ? String(booking.cancellation.refund.amount) : '', booking.cancellation?.refund?.status || '', String(booking.cancellation?.refundEntitlement ?? ''), String(booking.amount), booking.status, booking.cancellation?.initiator || 'Unknown']);
       }
     }
-    const reportName = normalized === 'COMMISSION_INVOICES' ? 'Commission and settlement report' : `${normalized[0] + normalized.slice(1).toLowerCase()} report`;
+    const reportName = reportNameFor(normalized);
     const report: ReportSnapshot = { id: randomUUID(), name: reportName, type: normalized, format: format as ReportFormat, createdAt: new Date().toISOString(), status: 'READY', rows };
+    if (!persistLegacy) return { ...report, downloadUrl: '/api/vendor/reports/' + report.id + '/download' };
     const reports = [report, ...(await this.readReports(tenantId)).filter((item) => item.id !== report.id)].slice(0, 20); await this.writeReports(tenantId, reports); return { ...report, downloadUrl: `/api/vendor/reports/${report.id}/download` };
   }
 
@@ -645,13 +898,13 @@ export class VendorToolsService {
     if (!saved && !legacy) throw new NotFoundException('Report not found.');
     if (saved && saved.status !== 'READY') throw new BadRequestException(saved.status === 'FAILED' ? 'This report could not be generated.' : 'This report is not ready to download yet.');
     const report = saved ? { ...saved, rows: Array.isArray(saved.rows) ? saved.rows as string[][] : [], createdAt: saved.createdAt.toISOString(), format: saved.format as ReportFormat } : legacy!;
-    const csv = report.rows.map((row) => row.map((cell) => csvCell(cell)).join(',')).join('\r\n');
+    // Older exports could include drafts. Filter a copy without rewriting the snapshot.
+    if (report.type === 'COMMISSION_INVOICES') {
+      const statusColumn = report.rows[0]?.indexOf('Status');
+      report.rows = report.rows.filter((row, index) => index === 0 || row[statusColumn] === 'ISSUED');
+    }
     if (report.format === 'PDF') {
-      const document = await PDFDocument.create(); const font = await document.embedFont(StandardFonts.Helvetica); let page = document.addPage([842, 595]); let y = 560;
-      const draw = (value: string, bold = false) => { if (y < 40) { page = document.addPage([842, 595]); y = 560; } page.drawText(value.slice(0, 150), { x: 24, y, size: bold ? 10 : 8, font, color: rgb(0.08, 0.12, 0.2) }); y -= bold ? 18 : 13; };
-      draw(`${report.name} (${report.type})`, true); draw(`Created: ${report.createdAt}`, false); draw('');
-      for (const [index, row] of report.rows.entries()) draw(row.join(' | '), index === 0);
-      return { filename: `${report.type.toLowerCase()}-${report.id}.pdf`, contentType: 'application/pdf', body: Buffer.from(await document.save()) };
+      return { filename: report.type.toLowerCase() + '-' + report.id + '.pdf', contentType: 'application/pdf', body: await reportPdf(report) };
     }
     if (report.format === 'XLSX') {
       const workbook = new ExcelJS.Workbook();
@@ -659,9 +912,10 @@ export class VendorToolsService {
       const worksheet = workbook.addWorksheet('Report', { views: [{ state: 'frozen', ySplit: 1 }] });
       worksheet.addRows(report.rows);
       const header = worksheet.getRow(1); header.font = { bold: true }; header.eachCell((cell) => { cell.alignment = { vertical: 'middle' }; });
-      worksheet.columns.forEach((column, index) => { column.width = Math.min(42, Math.max(14, ...report.rows.map((row) => String(row[index] ?? '').length + 2))); });
+      worksheet.columns.forEach((column, index) => { column.width = Math.min(42, report.rows.reduce((max, row) => Math.max(max, String(row[index] ?? '').length + 2), 14)); });
       return { filename: `${report.type.toLowerCase()}-${report.id}.xlsx`, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: Buffer.from(await workbook.xlsx.writeBuffer()) };
     }
+    const csv = report.rows.map((row) => row.map((cell) => csvCell(cell)).join(',')).join('\r\n');
     return { filename: `${report.type.toLowerCase()}-${report.id}.csv`, contentType: 'text/csv; charset=utf-8', body: csv };
   }
 }

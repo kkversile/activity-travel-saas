@@ -1,3 +1,4 @@
+import { publishedReviews } from '../vendor-reviews/published-reviews';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
@@ -142,7 +143,7 @@ export class WebsiteService {
   async publicSite(slug: string) {
     const site = await this.published(slug);
     const products = await this.db.product.findMany({ where: productScope(site.tenantId, site.content.productIds), select: {
-      id: true, currentRevision: { select: { productName: true, cityName: true, shortDescription: true,
+      id: true, reviews: publishedReviews, currentRevision: { select: { productName: true, cityName: true, shortDescription: true,
         media: { where: { archivedAt: null, kind: 'IMAGE', fileAsset: { visibility: 'PUBLIC' } }, orderBy: { rank: 'asc' }, take: 1,
           select: { fileAssetId: true } } } },
     } });
@@ -150,7 +151,7 @@ export class WebsiteService {
       tagline: site.content.tagline, about: site.content.about, description: site.content.description,
       payments: this.paymentMode(site.gateways[0]), products: products.map(product => ({
         id: product.id, name: product.currentRevision!.productName, city: product.currentRevision!.cityName,
-        summary: product.currentRevision!.shortDescription, imageId: product.currentRevision!.media[0]?.fileAssetId ?? null,
+        reviews: product.reviews, summary: product.currentRevision!.shortDescription, imageId: product.currentRevision!.media[0]?.fileAssetId ?? null,
       })) };
   }
 

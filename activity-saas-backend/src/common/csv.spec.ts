@@ -1,7 +1,12 @@
-import { csvCell } from './csv';
+import { csvCell, spreadsheetCsv } from './csv';
 import { Prisma } from '@prisma/client';
 
 describe('Spreadsheet CSV boundary', () => {
+  it('writes a UTF-8 spreadsheet document with stable rows and signed values', () => {
+    expect(spreadsheetCsv([['Name', 'Amount', 'Reference'], ['യാത്ര, Kochi', '-25.50', 'A"B']]))
+      .toBe('\ufeff"Name","Amount","Reference"\r\n"യാത്ര, Kochi","-25.50","A""B"');
+  });
+
   it.each(['=2+3','+SUM(1,2)','-SUM(1,2)','@SUM(1,2)',' \t=2+3','\u0000=2+3','\ufeff=2+3','\u200b=2+3','\u202e=2+3','＝2+3','＋2+3','－SUM(1,2)','＠SUM(1,2)','\tGuest','\rGuest','\nGuest'])('neutralizes formula/control prefix %j inside a quoted field', input => {
     expect(csvCell(input)).toBe(`"\t${input.replaceAll('"','""')}"`);
     expect(csvCell(input,false)).toBe(csvCell(input));

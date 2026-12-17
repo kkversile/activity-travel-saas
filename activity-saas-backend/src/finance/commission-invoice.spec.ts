@@ -1,6 +1,7 @@
 import { CommissionInvoiceStatus, SettlementBatchStatus, UserRole } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import { FinanceService } from './finance.service';
+import { testPaymentSettlement } from './test-payment-settlement';
 
 const maker = { sub: 'admin-maker', email: 'maker@test', role: UserRole.ADMIN, tenantId: null } as any;
 const checker = { sub: 'admin-checker', email: 'checker@test', role: UserRole.ADMIN, tenantId: null } as any;
@@ -11,7 +12,7 @@ function invoiceService(batch: any, existingInvoice: any = null) {
     $queryRawUnsafe: jest.fn(),
     settlementBatch: { findUnique: jest.fn().mockResolvedValue(batch) },
     commissionInvoice: {
-      findUnique: jest.fn().mockResolvedValue(existingInvoice),
+      findUnique: jest.fn().mockResolvedValue(existingInvoice && { settlementBatch: batch, ...existingInvoice }),
       create: jest.fn().mockResolvedValue(invoice),
       update: jest.fn().mockResolvedValue({ ...invoice, status: CommissionInvoiceStatus.ISSUED, issuedById: checker.sub }),
     },
@@ -41,7 +42,57 @@ const reconciledBatch = {
   ],
 };
 
+describe('simulated commission invoice series', () => {
+  const env = process.env;
+  const demo = 'https://demo.dhisoft.in/voya';
+  const batch = {
+    ...reconciledBatch, payout: { mockTransfer: true, bankAccountId: null, status: 'RECONCILED' },
+    lines: [{ ...reconciledBatch.lines[0], booking: { mockPayment: true } }],
+  };
+  const draft = { id: 'sim', invoiceNumber: 'SIM/2627/000184', status: 'DRAFT', createdById: maker.sub };
+  beforeEach(() => { process.env = { ...env, VOYA_NEW_PUBLIC_URL: demo, VENDOR_PORTAL_URL: demo }; });
+  afterEach(() => { process.env = env; });
+
+  it('uses separate numbering and requires a second admin on demo', async () => {
+    const { service, tx } = invoiceService(batch);
+    await expect(service.createCommissionInvoice(maker, batch.id)).resolves.toMatchObject({ simulated: true });
+    expect(tx.commissionInvoice.create.mock.calls[0][0].data.invoiceNumber).toMatch(/^SIM\/\d{4}\/000184$/);
+    const approval = invoiceService(batch, draft);
+    await expect(approval.service.issueCommissionInvoice(maker, draft.id)).rejects.toThrow('different Admin');
+    await expect(approval.service.issueCommissionInvoice(checker, draft.id)).resolves.toMatchObject({ status: 'ISSUED', simulated: true });
+    await expect(invoiceService(batch, { ...draft, invoiceNumber: 'INV/2627/000001' }).service.issueCommissionInvoice(checker, draft.id)).rejects.toThrow('TEST_PAYMENT');
+  });
+
+  it('rejects mock invoices outside demo, and mixed or bank-linked payouts even on demo', async () => {
+    for (const invalid of [
+      { ...batch, lines: [...batch.lines, reconciledBatch.lines[1]] },
+      { ...batch, payout: { ...batch.payout, bankAccountId: 'bank' } },
+      { ...batch, payout: { ...batch.payout, status: 'RELEASED' } },
+      { ...batch, payout: { ...batch.payout, mockTransfer: false } },
+    ]) {
+      await expect(invoiceService(invalid).service.createCommissionInvoice(maker, batch.id)).rejects.toThrow('TEST_PAYMENT');
+      await expect(invoiceService(invalid, draft).service.issueCommissionInvoice(checker, draft.id)).rejects.toThrow('TEST_PAYMENT');
+    }
+    process.env.VENDOR_PORTAL_URL = 'https://production.invalid';
+    await expect(invoiceService(batch).service.createCommissionInvoice(maker, batch.id)).rejects.toThrow('TEST_PAYMENT');
+    await expect(invoiceService(batch, draft).service.issueCommissionInvoice(checker, draft.id)).rejects.toThrow('TEST_PAYMENT');
+  });
+});
+
 describe('commission invoice register', () => {
+  it('rejects new and previously drafted invoices for test settlements', async () => {
+    const testBooking = { ...reconciledBatch.lines[0], booking: { mockPayment: true } };
+    const withTestBooking = invoiceService({ ...reconciledBatch, lines: [testBooking] });
+    await expect(withTestBooking.service.createCommissionInvoice(maker, 'batch-1')).rejects.toThrow('COMMISSION_INVOICE_TEST_PAYMENT');
+    expect(withTestBooking.tx.commissionInvoice.create).not.toHaveBeenCalled();
+
+    const oldDraft = { id: 'invoice-1', status: CommissionInvoiceStatus.DRAFT, createdById: maker.sub };
+    const withMockPayout = invoiceService({ ...reconciledBatch, payout: { mockTransfer: true } }, oldDraft);
+    await expect(withMockPayout.service.issueCommissionInvoice(checker, 'invoice-1')).rejects.toThrow('COMMISSION_INVOICE_TEST_PAYMENT');
+    expect(withMockPayout.tx.commissionInvoice.update).not.toHaveBeenCalled();
+    expect(withMockPayout.audit.write).not.toHaveBeenCalled();
+  });
+
   it('never issues an invoice for adjustment-only or zero commission settlements', async () => {
     const adjustments = invoiceService({ ...reconciledBatch, lines: [reconciledBatch.lines[2]] });
     await expect(adjustments.service.createCommissionInvoice(maker, 'batch-1')).rejects.toThrow('COMMISSION_INVOICE_HAS_NO_BOOKING_LINES');
@@ -110,7 +161,8 @@ describe('issued invoice month report', () => {
     await service.issuedInvoices('2026-12');
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
       status: 'ISSUED', issuedAt: { gte: new Date('2026-12-01T00:00:00Z'), lt: new Date('2027-01-01T00:00:00Z') },
+      NOT: { invoiceNumber: { startsWith: 'SIM/' } }, settlementBatch: { NOT: testPaymentSettlement },
     } }));
-    expect(() => service.issuedInvoices('2026-13')).toThrow('valid report month');
+    await expect(service.issuedInvoices('2026-13')).rejects.toThrow('valid report month');
   });
 });

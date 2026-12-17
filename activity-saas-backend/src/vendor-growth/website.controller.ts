@@ -67,6 +67,9 @@ export class WebsiteManageController {
   @Get() @Header('Cache-Control', 'no-store')
   status(@Headers('x-booking-manage-token') token?: string) { return this.manage.status(token); }
 
+  @Post('review-link') @Header('Cache-Control', 'no-store')
+  reviewLink(@Headers('x-booking-manage-token') token?: string) { return this.manage.reviewLink(token); }
+
   @Post('support') @Header('Cache-Control', 'no-store')
   issue(@Headers('x-booking-manage-token') token: string | undefined, @Body() body: ReportBookingIssue) {
     return this.manage.reportIssue(token, body);

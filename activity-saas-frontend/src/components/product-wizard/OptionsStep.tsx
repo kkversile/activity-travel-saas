@@ -3,6 +3,7 @@ import { validMeetingPin } from '../../../../activity-saas-backend/src/common/si
 import { vendorGroupPricing } from '../../../../activity-saas-backend/src/common/vendor-group-pricing';
 import { OnboardingLocationMap } from '../OnboardingLocationMap';
 import { durationLabel, durationUnits } from "./duration";
+import { useBookingCutoff } from './useBookingCutoff';
 import { useEffect, useRef, useState } from 'react';
 import { api, type ProductVariant } from '../../api';
 import { Badge, Field, FieldFeedback } from '../Ui';
@@ -29,8 +30,15 @@ export type OptionSaveHandlers = { validate: () => boolean; save: () => Promise<
 
 export default function OptionsStep({ snapshot, locked, singleProduct, editorV2, revisionForm, fieldErrors, onRefresh, onError, onRegisterOptionSave, beforeOptionSave }: WizardStepProps & { beforeOptionSave?: () => Promise<boolean>; onRegisterOptionSave?: (handlers: OptionSaveHandlers | null) => void }) {
   const [editing, setEditing] = useState<string | null>(null);
+  const cutoff = useBookingCutoff(!editing && !locked);
   const baseline = useRef<VariantForm>({ ...emptyVariantForm, ...(singleProduct ? { maxPax: "10", cutOffMinutes: revisionForm.subType === "ATTRACTION" ? "0" : "12" } : {}) });
   const [form, setForm] = useState<VariantForm>(baseline.current);
+  useEffect(()=>{
+    if (!editing && cutoff && form.cutOffMinutes===baseline.current.cutOffMinutes) {
+      baseline.current={...baseline.current,cutOffMinutes:cutoff};
+      setForm(old=>({...old,cutOffMinutes:cutoff}));
+    }
+  },[cutoff,editing]);
   const firstBlankTicketName = form.ticketTypes.findIndex(ticket => !ticket.name.trim());
   const infantsExcluded = singleProduct && Number(revisionForm.guestEligibility?.minAge ?? 0) >= 3;
   const savedTicketTypes = infantsExcluded ? form.ticketTypes.filter(ticket => ticket.name.trim().toUpperCase() !== 'INFANT') : form.ticketTypes;
@@ -54,7 +62,7 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
   const variants = snapshot.variants;
   const update = <K extends keyof VariantForm>(key: K, value: VariantForm[K]) => setForm((old) => ({ ...old, [key]: value }));
   function edit(variant: ProductVariant) { validation.clear(); setDurationUnit("Minutes"); setEditing(variant.id); baseline.current = toVariantForm(variant); setForm(baseline.current); }
-  function reset() { validation.clear(); setEditing(null); baseline.current = { ...emptyVariantForm, ...(singleProduct ? { maxPax: "10", cutOffMinutes: revisionForm.subType === "ATTRACTION" ? "0" : "12" } : {}) }; setForm(baseline.current); }
+  function reset() { validation.clear(); setEditing(null); baseline.current = { ...emptyVariantForm, ...(singleProduct ? { maxPax: "10", cutOffMinutes: revisionForm.subType === "ATTRACTION" ? "0" : "12" } : {}), ...(cutoff?{cutOffMinutes:cutoff}:{}) }; setForm(baseline.current); }
   function addTicket() {
     setForm(old => ({ ...old, ticketTypes: [...old.ticketTypes, { name: '', ageFrom: '', ageTo: '', needsAdult: false, countsCapacity: true }] }));
   }

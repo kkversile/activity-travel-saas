@@ -1,3 +1,4 @@
+import { publishedReviews } from '../vendor-reviews/published-reviews';
 import { CommercialService } from "../commercial/commercial.service";
 import { availableProductAddOns } from '../common/product-add-ons';
 import { ageAssignedTicketBands } from "../common/vendor-editor-rules";
@@ -62,7 +63,8 @@ export class MarketplaceService {
   private safeMedia(media: any) {
     if (!media || (media.fileAssetId && (!media.fileAsset || media.fileAsset.archivedAt || media.fileAsset.visibility !== FileVisibility.PUBLIC || media.fileAsset.purpose !== FilePurpose.PRODUCT_MEDIA))) return null;
     const url = media.externalUrl ?? (media.fileAssetId ? `/api/files/public/${media.fileAssetId}/content` : null);
-    return url ? { id: media.id, kind: media.kind, description: media.description, rank: media.rank, url } : null;
+    return url ? { id: media.id, kind: media.kind, description: media.description, rank: media.rank, url,
+      ...(media.sourceType === 'AI_GENERATED' ? { aiGenerated: true } : {}) } : null;
   }
 
   private searchable(plan: any, query?: string) {
@@ -147,7 +149,7 @@ export class MarketplaceService {
         if ('bookingMode' in s && s.bookingMode && result.bookingMode !== s.bookingMode) continue;
         if ('minRating' in s && s.minRating != null && Number(revision.starRating ?? 0) < s.minRating) continue;
         const coverMedia = revision.media
-          .filter((item: any) => item.kind === 'IMAGE')
+          .filter((item: any) => item.kind === 'IMAGE' && item.sourceType !== 'AI_GENERATED')
           .map((item: any) => this.safeMedia(item))
           .find(Boolean) ?? null;
         const adminMetadata = revision.sourcePayload && typeof revision.sourcePayload === 'object' ? (revision.sourcePayload as any).admin : null;
@@ -356,7 +358,8 @@ export class MarketplaceService {
     const agentTenantId = await this.assertApprovedAgent(user); const result = await this.findEligibleOffers(agentTenantId, dto, { productId });
     if (!result.offers.length) throw new NotFoundException('Product has no eligible marketplace offer for this context');
     const qaOverrides = await getQaOnlyEligibilityOverridesForAgent(this.prisma, agentTenantId);
-    const source: any = await this.prisma.product.findFirst({ where: { id: productId, outlet: { status: 'ACTIVE' }, OR: [{ status: ProductStatus.LIVE, isTestData: false }, ...(qaOverrides.some((override) => override.productId === productId) ? [{ status: ProductStatus.SUSPENDED }] : [])], currentRevision: { status: ProductRevisionStatus.PUBLISHED } }, include: { currentRevision: { include: { media: { where: { archivedAt: null }, include: { fileAsset: { select: { id: true, visibility: true, purpose: true, archivedAt: true } } }, orderBy: { rank: 'asc' } } } } } });
+    const qaOnlyTestFixture = qaOverrides.some((override) => override.productId === productId);
+    const source: any = await this.prisma.product.findFirst({ where: { id: productId, outlet: { status: 'ACTIVE' }, OR: [{ status: ProductStatus.LIVE, isTestData: false }, ...(qaOnlyTestFixture ? [{ status: ProductStatus.SUSPENDED }] : [])], currentRevision: { status: ProductRevisionStatus.PUBLISHED } }, include: { reviews: publishedReviews, currentRevision: { include: { media: { where: { archivedAt: null }, include: { fileAsset: { select: { id: true, visibility: true, purpose: true, archivedAt: true } } }, orderBy: { rank: 'asc' } } } } } });
     if (!source?.currentRevision) throw new NotFoundException('Published product not found');
     let selectedOffers = result.offers;
     let searchSelection: any = null;
@@ -368,8 +371,10 @@ export class MarketplaceService {
     }
     const selectionRules = await this.prisma.experienceSelectionRuleSet?.findFirst?.({ where: { scope: { in: ['VOYA_AGENT', 'GLOBAL'] }, status: 'LIVE' }, orderBy: { scope: 'desc' } }); const [publicProductCode] = await Promise.all([publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, [source.id])]); const revision = source.currentRevision; const grouped = new Map<string, any>();
     for (const item of selectedOffers) { let variant = grouped.get(item.variant.id); if (!variant) { variant = { ...item.variant, offers: [] }; grouped.set(item.variant.id, variant); } variant.offers.push({ ...item.offer, selectionContext: !dto.openDated && source.experienceMasterId ? { experienceMasterId: source.experienceMasterId, ruleSetId: selectionRules?.id ?? null, ruleScope: selectionRules?.scope ?? null, allocation: selectionRules?.allocation ?? 'WINNER_TAKES_ALL', autoFailover: selectionRules?.autoFailover ?? false, absorbPriceGap: selectionRules?.absorbPriceGap ?? 'NEVER', lockMinutes: selectionRules?.lockMinutes ?? null, searchAttemptId: dto.searchAttemptId ?? null, lockedUntil: searchSelection?.expiresAt ?? null } : null }); }
-    await this.prisma.productViewEvent.create({ data: { productId: source.id, vendorTenantId: source.tenantId, viewerTenantId: agentTenantId } });
-    const view = { availableAddOns: availableProductAddOns(revision.sourcePayload), _listingRevisionId: revision.id, id: source.id, productCode: source.productCode, publicCode: publicProductCode.get(source.id) || null, experienceMasterId: source.experienceMasterId || null, name: revision.productName, guestEligibility: guestEligibilityOf(revision.sourcePayload), description: revision.description, shortDescription: revision.shortDescription, highlights: revision.highlights, inclusions: revision.included?.length ? revision.included : [...new Set(selectedOffers.flatMap((item: any) => item.variant.inclusions ?? []))], exclusions: revision.notIncluded?.length ? revision.notIncluded : [...new Set(selectedOffers.flatMap((item: any) => item.variant.exclusions ?? []))], terms: revision.terms, importantInfo: revision.importantInfo, destination: { city: revision.cityName, state: revision.stateName, country: revision.countryName }, media: revision.media.map((item: any) => this.safeMedia(item)).filter(Boolean), variants: [...grouped.values()], ...(qaOverrides.some((override) => override.productId === productId) ? { qaOnlyTestFixture: true, insuranceDocumentStatus: 'UNVERIFIED_TEST_FIXTURE' } : {}) };
+    if (!qaOnlyTestFixture) {
+      await this.prisma.productViewEvent.create({ data: { productId: source.id, vendorTenantId: source.tenantId, viewerTenantId: agentTenantId } });
+    }
+    const view = { reviews: qaOnlyTestFixture ? [] : source.reviews, availableAddOns: availableProductAddOns(revision.sourcePayload), _listingRevisionId: revision.id, id: source.id, productCode: source.productCode, publicCode: publicProductCode.get(source.id) || null, experienceMasterId: source.experienceMasterId || null, name: revision.productName, guestEligibility: guestEligibilityOf(revision.sourcePayload), description: revision.description, shortDescription: revision.shortDescription, highlights: revision.highlights, inclusions: revision.included?.length ? revision.included : [...new Set(selectedOffers.flatMap((item: any) => item.variant.inclusions ?? []))], exclusions: revision.notIncluded?.length ? revision.notIncluded : [...new Set(selectedOffers.flatMap((item: any) => item.variant.exclusions ?? []))], terms: revision.terms, importantInfo: revision.importantInfo, destination: { city: revision.cityName, state: revision.stateName, country: revision.countryName }, media: revision.media.map((item: any) => this.safeMedia(item)).filter(Boolean), variants: [...grouped.values()], ...(qaOnlyTestFixture ? { qaOnlyTestFixture: true, insuranceDocumentStatus: 'UNVERIFIED_TEST_FIXTURE' } : {}) };
     await this.attachListingSummaries([view]);
     return view;
   }

@@ -26,7 +26,7 @@ export class DashboardController {
   }
 
   @Get('bookings-trend')
-  bookingTrend(@CurrentUser() user: AuthUser, @Query('from') from?: string, @Query('to') to?: string, @Query('outletId') outletId?: string) {
-    return this.service.bookingTrend(user, from, to, outletId);
+  bookingTrend(@CurrentUser() user: AuthUser, @Query('from') from?: string, @Query('to') to?: string, @Query('outletId') outletId?: string, @Query('dateBy') dateBy?: string) {
+    return this.service.bookingTrend(user, from, to, outletId, dateBy === 'booking');
   }
 }

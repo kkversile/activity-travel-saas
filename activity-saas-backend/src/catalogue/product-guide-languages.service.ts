@@ -15,7 +15,10 @@ export class ProductGuideLanguagesService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
 
   private setting(db: Pick<Prisma.TransactionClient, 'globalSetting'>) {
-    return db.globalSetting.findFirst({ where: { key, tenantId: null }, orderBy: { createdAt: 'asc' }, select: { id: true, value: true } });
+    return db.globalSetting.findFirst({
+      where: { key, tenantId: null }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, value: true },
+    });
   }
 
   private custom(value: unknown): string[] {

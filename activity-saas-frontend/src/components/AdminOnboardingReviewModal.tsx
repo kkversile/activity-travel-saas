@@ -17,6 +17,7 @@ type Props = {
   onReopen: () => void;
   busy?: boolean;
   readOnly?: boolean;
+  initialSection?: 'documents' | 'agreement' | 'decision';
   reviewActions?: {
     onDecision: (decision: VendorReviewDecision, comment: string) => void;
     busy?: boolean;
@@ -125,8 +126,9 @@ function DocumentStatus({ application, type, label, actions, compact = false }: 
   </div>;
 }
 
-export default function AdminOnboardingReviewModal({ application, tenantId, vendorName, reviewCode, reviewRequester, reviewAgeMinutes, onCommercialSaved, onClose, onReview, onReopen, busy = false, readOnly = false, reviewActions, documentActions }: Props) {
-  const [step, setStep] = useState(reviewActions ? 2 : 0);
+export default function AdminOnboardingReviewModal({ application, tenantId, vendorName, reviewCode, reviewRequester, reviewAgeMinutes, onCommercialSaved, onClose, onReview, onReopen, busy = false, readOnly = false, initialSection, reviewActions, documentActions }: Props) {
+  const sectionIndex = { documents: 2, agreement: 6, decision: 7 };
+  const [step, setStep] = useState(initialSection ? sectionIndex[initialSection] : reviewActions ? 2 : 0);
   const [fullApplication, setFullApplication] = useState(false);
   const [commercialEditState, setCommercialEditState] = useState<CommercialEditState>(null);
   const [comment, setComment] = useState('');

@@ -8,11 +8,11 @@ describe('DashboardService', () => {
     const expiresAt = new Date(Date.now() + 10 * 86400000);
     const expiredAt = new Date(Date.now() - 10 * 86400000);
     const prisma: any = {
-      booking: { count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockImplementation(({ where, select }: any) => {
-        if (!select?.pax) return Promise.resolve([]);
+      booking: { groupBy: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockImplementation(({ where, select }: any) => {
+        if (!select?.pax || select.serviceDate) return Promise.resolve([]);
         const windowMs = where?.serviceDate?.lt && where?.serviceDate?.gte ? where.serviceDate.lt.getTime() - where.serviceDate.gte.getTime() : 0;
         if (windowMs >= 6 * 86400000) return Promise.resolve([{ pax: 3 }, { pax: 2 }, { pax: 1 }]);
-        if (windowMs > 0) return Promise.resolve([{ pax: 4 }, { pax: 3 }]);
+        if (where.serviceDate instanceof Date || windowMs > 0) return Promise.resolve([{ pax: 4 }, { pax: 3 }]);
         return Promise.resolve([]);
       }) },
       bookingEconomicsSnapshot: { aggregate: jest.fn()
@@ -36,7 +36,7 @@ describe('DashboardService', () => {
     const outletAccess = { resolve: jest.fn().mockResolvedValue({ tenantId: 'tenant-1', outletIds: ['outlet-1'], aggregate: false }) };
     const result = await new DashboardService(prisma, performance as any, outletAccess as any).summary(user);
 
-    expect(prisma.vendorDocument.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: 'tenant-1', currentStatus: 'VERIFIED' } }));
+    expect(prisma.vendorDocument.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: 'tenant-1' } }));
     expect(result.nextPayout).toMatchObject({ amount: 0, heldAmount: 150 });
     expect(result.readinessScore).toBe(expectedScore);
     expect(result.documentsExpiring).toBe(1);
@@ -83,6 +83,19 @@ describe('DashboardService', () => {
       { date: '2026-10-30', bookings: 2, guests: 3, revenue: 525 },
       { date: '2026-10-31', bookings: 0, guests: 0, revenue: 0 },
     ]);
+  });
+
+  it('groups the Home trend by the India booking date instead of the activity date', async () => {
+    const prisma = { booking: { findMany: jest.fn().mockResolvedValue([
+      { serviceDate: new Date('2026-11-06T00:00:00.000Z'), createdAt: new Date('2026-10-30T19:00:00.000Z'), pax: 3, amount: '200' },
+    ]) } };
+    const service = new DashboardService(prisma as any, {} as any, { resolve: jest.fn().mockResolvedValue({ outletIds: ['outlet-1'] }) } as any);
+    const result = await service.bookingTrend(user, '2026-10-31', '2026-10-31', 'outlet-1', true);
+    expect(prisma.booking.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      outletId: { in: ['outlet-1'] },
+      createdAt: { gte: new Date('2026-10-30T18:30:00.000Z'), lt: new Date('2026-10-31T18:30:00.000Z') },
+    }) }));
+    expect(result.days).toEqual([{ date: '2026-10-31', bookings: 1, guests: 3, revenue: 200 }]);
   });
 
   it('rejects malformed trend date input', async () => {

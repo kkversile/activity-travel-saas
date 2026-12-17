@@ -22,11 +22,12 @@ import { RolesGuard } from "../common/roles.guard";
 import {
   AdminPricePreviewDto,
   AgentGroupMemberDto,
-  CalculatorOptionsDto,
+  PriceCalculatorOptionsDto,
   CreateAgentGroupDto,
   CreateCommercialRuleDto,
   CreateCommercialRuleVersionDto,
   CreateCommercialRuleWithVersionDto,
+  CommercialRuleScopeOptionsDto,
   CreateCommercialVersionDto,
   QuoteDto,
   UpdateCommercialVersionDto,
@@ -97,6 +98,13 @@ export class CommercialController {
   @Header("Cache-Control", "private, no-store")
   rules() {
     return this.service.listRules();
+  }
+  @Get("admin/commercial-rules/scope-options")
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @Permissions("commercial.internal.edit")
+  @Header("Cache-Control", "private, no-store")
+  ruleScopeOptions(@Query() query: CommercialRuleScopeOptionsDto) {
+    return this.service.ruleScopeOptions(query.scope, query.q);
   }
   @Post("admin/commercial-rules")
   @ApiBody({
@@ -188,20 +196,17 @@ export class CommercialController {
   @Get("admin/commercial/quote-options")
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   @Permissions("commercial.quote.internal")
-  calculatorOptions(@Query() query: CalculatorOptionsDto) {
-    return this.service.calculatorOptions(query.q);
+  @Header("Cache-Control", "private, no-store")
+  calculatorOptions(@Query() query: PriceCalculatorOptionsDto) {
+    return this.service.calculatorOptions(query.q, query.ratePlanId);
   }
 
   @Post("admin/commercial/price-preview")
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   @Permissions("commercial.quote.internal")
+  @Header("Cache-Control", "private, no-store")
   pricePreview(@Body() dto: AdminPricePreviewDto) {
-    const { commissionBoostVersionId, expectedBookings, ...quote } = dto;
-    const input = { ...quote, serviceDate: new Date(quote.serviceDate), agentFacingRequired: quote.channel === 'VOYA_AGENT' };
-    if (!commissionBoostVersionId) return this.service.evaluateInternal(input);
-    return this.service.evaluateInternal(input, undefined, undefined, {
-      commissionBoost: { versionId: commissionBoostVersionId, expectedBookings },
-    });
+    return this.service.adminPricePreview(dto);
   }
 
   @Post("admin/commercial/quote")

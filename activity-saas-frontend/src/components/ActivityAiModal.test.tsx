@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api';
 import ActivityAiModal from './ActivityAiModal';
 
-const generated = { generationId: 'AI-TEST-1', model: 'mock', draft: { Basic_Info: [{ product_name: 'Dream Land Fun and Adventure', type: 'ACTIVITY', sub_type: 'Adventure park', city: 'Munnar', state: 'Kerala', country: 'India', short_description: 'Draft' }], Experience: [{ full_description: 'Supplier-confirmed description', highlights: ['Family activity'] }], Options: [{ option_code: 'STANDARD', option_name: 'Standard entry', description: 'Supplier-confirmed option' }], Media: [{ kind: 'IMAGE', url: 'https://images.example.com/park.jpg', source_url: 'https://example.com/park', description: 'Park entrance', requires_review: true }], Rate_Plans: [{ rate_plan_name: 'Do not import this' }], Availability: [{ schedule_name: 'Do not import this' }] }, missingSupplierData: ['Supplier pricing and rate-plan rules'], warnings: [], requiresVerification: ['Meeting point'] };
+const generated = { generationId: 'AI-TEST-1', model: 'mock', draft: { Basic_Info: [{ product_name: 'Dream Land Fun and Adventure', type: 'ACTIVITY', sub_type: 'Adventure park', city: 'Munnar', state: 'Kerala', country: 'India', short_description: 'Draft' }], Experience: [{ full_description: 'Supplier-confirmed description', highlights: ['Family activity', 'Garden walk', 'Located in Munnar'] }], Options: [{ option_code: 'STANDARD', option_name: 'Standard entry', description: 'Supplier-confirmed option' }], Media: [{ kind: 'IMAGE', url: 'https://images.example.com/park.jpg', source_url: 'https://example.com/park', description: 'Park entrance', requires_review: true }], Rate_Plans: [{ rate_plan_name: 'Do not import this' }], Availability: [{ schedule_name: 'Do not import this' }] }, missingSupplierData: ['Supplier pricing and rate-plan rules'], warnings: [], requiresVerification: ['Meeting point'] };
 afterEach(() => vi.restoreAllMocks());
 
 describe('ActivityAiModal', () => {
@@ -36,7 +36,13 @@ describe('ActivityAiModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Accept all' }));
     for (const label of ['Accept Short description', 'Accept Description', 'Accept Highlights', 'Accept Important information', 'Accept Things to carry', 'Accept Safety measures', 'Accept Terms', 'Accept How to redeem', 'Accept Additional information']) expect(screen.getByLabelText(label)).toBeChecked();
     const checkboxes = screen.getAllByRole('checkbox'); expect(checkboxes[checkboxes.length - 1]).toBeChecked();
-    expect(screen.getByRole('button', { name: 'Save draft & open product wizard' })).not.toBeDisabled();
+    const save = screen.getByRole('button', { name: 'Save draft & open product wizard' });
+    expect(save).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('Highlights'), { target: { value: 'One\nTwo' } });
+    expect(screen.getByText(/Use 3 to 6 lines/)).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Highlights'), { target: { value: 'One\nTwo\nThree' } });
+    expect(save).toBeEnabled();
   });
 
   it('keeps reviewed text on a failed refresh and applies only a changed selected field after retry', async () => {

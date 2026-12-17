@@ -2,21 +2,43 @@ import type { ImpersonationTarget } from '../api';
 
 export type AgentTier = { name: string; threshold: string; commissionPercent: number; creditLimit: number; creditDays: number };
 
+export const agentWalletPaymentMethods = [
+  ['MANUAL', 'Manual adjustment'], ['UPI', 'UPI'], ['NEFT', 'NEFT'], ['IMPS', 'IMPS'],
+  ['BANK_TRANSFER', 'Bank transfer'], ['CHEQUE', 'Cheque'],
+] as const;
+
+export const agentKycChecks = [
+  ['gstinVerified', 'GSTIN valid'],
+  ['panMatches', 'PAN matches company'],
+  ['membershipVerified', 'IATA / TAAI membership (optional)'],
+  ['directorKycVerified', 'Director KYC'],
+] as const;
+
 export type CreditAging = {
   overdue: string; oldestDaysOverdue: number | null; undatedBalance: string; statementDate: string | null;
   paid: number; paidOnTime: number;
 };
 
+export type CreditStatementEvidence = { agencyId: string; id: string; reference: string; matchesOutstanding: boolean };
+
 export type AgentCreditAccount = {
   creditAging?: CreditAging;
+  creditStatementEvidence?: CreditStatementEvidence;
   creditStatementPending?: boolean;
   agentCommercialProfile?: { creditOutstanding?: string | number } | null;
 };
+
+export function creditStatementHref(agencyId: string, statementId: string) {
+  return import.meta.env.BASE_URL + 'admin/settlements?' + new URLSearchParams({
+    tab: 'wallets', creditAgency: agencyId, creditStatement: statementId,
+  });
+}
 
 export type TravelAgent = {
   id: string;
   name: string;
   publicCode?: string | null;
+  awaitingOwner?: boolean;
   agentProfile?: { legalBusinessName?: string | null; operatingCity?: string | null; reviewedAt?: string | null; reviewReason?: string | null; verificationStatus?: string | null } | null;
   agentCommercialProfile?: { tier: string; commissionPercent: number | string; creditLimit: number | string; creditDays: number; walletBalance: number | string; creditOutstanding: number | string; markupAllowedPercent: number | string } | null;
   bookings30d: number;
@@ -50,6 +72,7 @@ export function salesTotal(agents: TravelAgent[]) {
 
 export function agentStatus(agent: TravelAgent) {
   const status = agent.agentProfile?.verificationStatus;
+  if (agent.awaitingOwner) return 'Invited';
   if (status === 'APPROVED') return 'Active';
   if (status === 'SUSPENDED') return 'Suspended';
   if (status === 'CHANGES_REQUESTED') return 'Documents requested';

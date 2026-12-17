@@ -1,16 +1,12 @@
 import type { ProductDestinationsService } from '../catalogue/product-destinations.service';
-import { indexActivityLabels } from '../common/activity-taxonomy-labels';
-import { indexProductDestinations, locationToken, productDestinationKey, type ProductDestination } from '../common/product-entry-contract';
+import { activityTaxonomyTags, indexActivityLabels } from '../common/activity-taxonomy-labels';
+import { currentGuideLanguageTokens } from '../common/guide-languages';
+import { indexProductDestinations, productDestinationKey, type ProductDestination } from '../common/product-entry-contract';
 import { liveFeedProduct } from '../distribution/mmt-category-mappings';
 import type { PrismaService } from '../prisma/prisma.service';
 
 function increment(counts: Map<string, number>, key: string) {
   counts.set(key, (counts.get(key) ?? 0) + 1);
-}
-
-function listValues(value: unknown): string[] {
-  const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [];
-  return items.filter((item): item is string => typeof item === 'string');
 }
 
 export async function readCatalogueUsage(prisma: PrismaService, destinations: ProductDestinationsService) {
@@ -56,18 +52,15 @@ export async function readCatalogueUsage(prisma: PrismaService, destinations: Pr
 
   for (const { currentRevision: rev, tenantId } of products) {
     if (!rev) continue;
-    const prototype = (rev.sourcePayload as { prototype?: { guideLanguages?: unknown; subCategories?: unknown } } | null)?.prototype;
     const category = lookupCategory(rev.category);
     const categoryCode = category?.code ?? rev.category?.trim();
     if (categoryCode) increment(categoryCounts, categoryCode);
     if (category) {
       const lookupTag = lookupTags.get(category.code);
-      const tags = Array.isArray(prototype?.subCategories) ? prototype.subCategories : listValues(rev.subCategory);
-      const matched = new Set(listValues(tags).map(tag => lookupTag?.(tag)?.id));
+      const matched = new Set(activityTaxonomyTags(rev).map(tag => lookupTag?.(tag)?.id));
       for (const id of matched) if (id) increment(subcategoryCounts, id);
     }
-    const languages = rev.guideLanguages.length ? rev.guideLanguages : listValues(prototype?.guideLanguages);
-    for (const language of new Set(languages.map(locationToken).filter(Boolean))) increment(languageCounts, language);
+    for (const language of new Set(currentGuideLanguageTokens(rev))) increment(languageCounts, language);
     const row = destinationRow({ country: rev.countryName, state: rev.stateName, city: rev.cityName });
     row.products++;
     row.vendors.add(tenantId);

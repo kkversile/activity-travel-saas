@@ -58,6 +58,7 @@
     "rehearse:multi-outlet": "node scripts/rehearse-multi-outlet.cjs",
     "rehearse:staging-snapshot": "node scripts/rehearse-staging-snapshot.cjs",
     "verify:staging-copy": "node scripts/verify-staging-copy.cjs",
+    "db:migrate:fresh": "node scripts/bootstrap-fresh-database.cjs --replay",
     "db:bootstrap:fresh": "node scripts/bootstrap-fresh-database.cjs",
     "verify:release:matrix": "node scripts/verify-release-matrix.cjs",
     "verify:schema:alignment": "node scripts/verify-schema-alignment.cjs",
@@ -90,8 +91,10 @@
     "nodemailer": "^10.1.2",
     "open-location-code": "1.0.3",
     "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
+    "sharp": "^0.35.6",
     "undici": "7.30.5"
   },
   "devDependencies": {
@@ -101,6 +104,7 @@
     "@types/jest": "^29.5.14",
     "@types/node": "^22.18.0",
     "@types/nodemailer": "^8.0.2",
+    "@types/qrcode": "^1.5.6",
     "@types/supertest": "^6.0.3",
     "jest": "^29.7.0",
     "prisma": "^6.16.2",

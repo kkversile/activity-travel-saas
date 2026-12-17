@@ -47,6 +47,7 @@ enum CommercialRuleKind {
   PROMOTION
   FOC
   ELIGIBILITY
+  CHANNEL_MARKUP
 }
 
 enum CommercialScopeType {
@@ -57,6 +58,8 @@ enum CommercialScopeType {
   RATE_PLAN
   AGENT_GROUP
   AGENT
+  CATEGORY_CITY
+  AGENT_TIER
 }
 
 enum CommercialStackingMode {
@@ -187,6 +190,7 @@ enum DistributionEventType {
 }
 
 enum OrganizationRole {
+  CHECK_IN
   OWNER
   CATALOGUE
   OPERATIONS
@@ -832,6 +836,7 @@ enum PayoutAttemptStatus {
 }
 
 model Tenant {
+  profileRevisions               VendorProfileRevision[]
   vendorWebsite VendorWebsite?
   vendorSupportTickets VendorSupportTicket[]
   vendorSocialConnections VendorSocialConnection[]
@@ -877,6 +882,7 @@ model Tenant {
   reviews                        VendorReview[]
   productViewsAsVendor           ProductViewEvent[]                       @relation("ProductViewVendor")
   productViewsAsViewer           ProductViewEvent[]                       @relation("ProductViewAgent")
+  productCloneRequests           ProductCloneRequest[]
   activityPriceApplyRequests     ActivityPriceApplyRequest[]
   buyBoxOffers                   BuyBoxOffer[]                            @relation("BuyBoxOfferVendor")
   buyBoxBids                     BuyBoxBid[]                              @relation("BuyBoxBidVendor")
@@ -893,7 +899,32 @@ model Tenant {
   updatedAt                      DateTime                                 @updatedAt
 }
 
+model PortalSession {
+  id               String    @id
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role             UserRole
+  tenantId         String?
+  staffFactorAt    DateTime?
+  demoStaff        Boolean   @default(false)
+  device           String
+  persistent       Boolean
+  refreshHash      String?
+  failedChecks     Int       @default(0)
+  rotation         Int       @default(0)
+  createdAt        DateTime  @default(now())
+  lastUsedAt       DateTime
+  verifiedAt       DateTime
+  expiresAt        DateTime
+  absoluteExpiry   DateTime
+  revokedAt        DateTime?
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
 model User {
+  portalSessions PortalSession[]
   staffSlaLead Boolean @default(false)
   authenticator StaffAuthenticator?
   staffEnrollmentTicket StaffEnrollmentTicket?
@@ -913,6 +944,7 @@ model User {
   active                          Boolean                            @default(true)
   mustChangePassword              Boolean                            @default(false)
   lastLoginAt                     DateTime?
+  lastActiveAt                    DateTime?
   trustedVendorDevices            VendorTrustedDevice[]
   createdFileAssets               FileAsset[]
   createdDocumentVersions         VendorDocumentVersion[]            @relation("DocumentVersionCreatedBy")
@@ -972,6 +1004,8 @@ model User {
 }
 
 model VendorOutlet {
+  reserveTerms ReserveTerms?
+  securityFunds SecurityFund[]
   id                    String                       @id @default(uuid())
   tenantId              String
   tenant                Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -1009,6 +1043,7 @@ model VendorBankAccount {
   id                      String                        @id @default(uuid())
   tenantId                String
   tenant                  Tenant                        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  onboardingApplicationId String?                       @unique
   accountNumberCiphertext String
   accountNumberMasked     String
   bankName                String
@@ -1153,10 +1188,26 @@ model VendorProfile {
   payoutAccountType                String?
   payoutCurrency                   String?
   documentStatus                   Json                     @default("{}")
+  agreement                        VendorAgreementRecord?
   createdAt                        DateTime                 @default(now())
   updatedAt                        DateTime                 @updatedAt
 
   @@index([accountManagerId])
+}
+
+model VendorAgreementRecord {
+  tenantId           String        @id
+  vendor             VendorProfile @relation(fields: [tenantId], references: [tenantId], onDelete: Cascade)
+  effectiveFrom      DateTime?     @db.Date
+  renewalDate        DateTime?     @db.Date
+  autoRenews         Boolean?
+  rateParity         String?
+  vendorCancellation String?
+  fileAssetId        String?
+  fileAsset          FileAsset?    @relation(fields: [fileAssetId], references: [id], onDelete: SetNull)
+  updatedAt          DateTime      @updatedAt
+
+  @@index([fileAssetId])
 }
 
 model VendorCommercialChangeRequest {
@@ -1284,6 +1335,22 @@ model AgentWalletLedger {
   @@index([agentTenantId, createdAt])
 }
 
+model VendorProfileRevision {
+  id         String    @id @default(uuid())
+  tenantId   String
+  tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  section    String
+  status     String
+  data       Json
+  createdBy  String
+  createdAt  DateTime  @default(now())
+  reviewedBy String?
+  reviewedAt DateTime?
+  reason     String?
+
+  @@index([tenantId, section, status, createdAt])
+}
+
 model AgentWalletCreditApprovalRequest {
   id            String                          @id @default(uuid())
   agentTenantId String
@@ -1383,6 +1450,7 @@ model FileAsset {
   archivedAt         DateTime?
   createdAt          DateTime                @default(now())
   documentVersions   VendorDocumentVersion[]
+  vendorAgreements   VendorAgreementRecord[]
   productMedia       ProductMedia[]
   fulfilmentEvidence FulfilmentEvidence[]
   voucherVersions    VoucherVersion[]
@@ -1462,6 +1530,7 @@ model Product {
   activityPriceApplyRequests ActivityPriceApplyRequest[]
   matchSuggestionsFrom       ProductMatchSuggestion[]    @relation("MatchSourceProduct")
   matchSuggestionsTo         ProductMatchSuggestion[]    @relation("MatchCandidateProduct")
+  masterMatchRejections      ProductMasterMatchRejection[]
   createdAt                  DateTime                    @default(now())
   updatedAt                  DateTime                    @updatedAt
 
@@ -1491,6 +1560,39 @@ model ProductViewEvent {
   @@index([viewerTenantId, viewedAt])
 }
 
+enum ProductCloneAvailabilityStatus {
+  PENDING
+  NEEDS_REVIEW
+  COMPLETE
+}
+
+model ProductCloneRequest {
+  id                 String                         @id @default(uuid())
+  tenantId           String
+  tenant             Tenant                         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  outletId           String
+  actorId            String
+  // Keep provenance and idempotency after a source or target is deleted.
+  sourceProductId    String
+  sourceRevisionId   String
+  targetProductId    String?                        @unique
+  targetRevisionId   String?
+  idempotencyKey     String
+  payloadFingerprint String
+  responsePayload    Json?
+  availabilityStatus ProductCloneAvailabilityStatus @default(COMPLETE)
+  reviewRequired     String[]                       @default([])
+  progress           Json?
+  retryCount         Int                            @default(0)
+  nextRetryAt        DateTime?
+  leaseExpiresAt     DateTime?
+  createdAt          DateTime                       @default(now())
+  updatedAt          DateTime                       @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "ProductCloneRequest_tenant_key")
+  @@index([availabilityStatus, nextRetryAt], map: "ProductCloneRequest_availability_retry_idx")
+}
+
 model ActivityPriceApplyRequest {
   id                 String   @id @default(uuid())
   tenantId           String
@@ -1508,7 +1610,40 @@ model ActivityPriceApplyRequest {
   @@index([productId, createdAt])
 }
 
+model ReviewInvite {
+  id         String @id @default(uuid())
+  bookingId  String @unique
+  booking    Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime
+  deliveries ReviewDelivery[]
+}
+
+model ReviewDelivery {
+  id         String @id @default(uuid())
+  inviteId   String
+  invite     ReviewInvite @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+  channel    String
+  kind       String
+  dueAt      DateTime
+  sentAt     DateTime?
+  attempts   Int @default(0)
+  state      String @default("QUEUED")
+  @@unique([inviteId, channel, kind])
+  @@index([state, dueAt])
+}
+
 model VendorReview {
+  bookingId      String? @unique
+  booking        Booking? @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  topics         String[] @default([])
+  photos         String[] @default([])
+  reportedAt     DateTime?
+  reportReason   String?
+  moderatedAt    DateTime?
+  moderationNote String?
+  @@index([status, reviewedAt])
+
   id             String    @id @default(uuid())
   tenantId       String
   tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -1547,6 +1682,7 @@ model ExperienceMaster {
   placements      ExperienceOfferPlacement[]
   options         ExperienceMasterOption[]
   suggestions     ProductMatchSuggestion[]
+  matchRejections ProductMasterMatchRejection[]
   buyBox          BuyBox?
   createdById     String?
   updatedById     String?
@@ -1574,6 +1710,7 @@ model ExperienceSelectionRuleSet {
   allocation           String    @default("WINNER_TAKES_ALL")
   status               String    @default("LIVE")
   pendingConfiguration Json?
+  pendingReviewId      String?   @unique
   pendingUpdatedById   String?
   pendingUpdatedAt     DateTime?
   createdById          String?
@@ -1728,6 +1865,17 @@ model ProductMatchSuggestion {
   @@unique([sourceProductId, candidateProductId])
   @@index([status, createdAt])
   @@index([fingerprint])
+}
+
+model ProductMasterMatchRejection {
+  productId          String
+  experienceMasterId String
+  product            Product          @relation(fields: [productId], references: [id], onDelete: Cascade)
+  experienceMaster   ExperienceMaster @relation(fields: [experienceMasterId], references: [id], onDelete: Cascade)
+  createdAt          DateTime         @default(now())
+
+  @@id([productId, experienceMasterId])
+  @@index([experienceMasterId])
 }
 
 model ProductRevision {
@@ -1978,6 +2126,8 @@ model OpenActivityLocation {
 }
 
 model VendorTeamInvitation {
+  fullName          String?
+  mobile            String?
   id                String                       @id @default(uuid())
   tenantId          String
   tenant            Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -1997,6 +2147,14 @@ model VendorTeamInvitation {
 }
 
 model ReportSchedule {
+  teamKey    String?       @unique
+  channel    String        @default("EMAIL")
+  format     String        @default("CSV")
+  weekday    String        @default("Mon")
+  coverage   String        @default("PREVIOUS")
+  slot       String?
+  includeCancelled Boolean @default(false)
+  staffId    String?
   id         String        @id @default(uuid())
   tenantId   String
   tenant     Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -2017,6 +2175,9 @@ model ReportSchedule {
 }
 
 model VendorReportExport {
+  slot       String?
+  includeCancelled Boolean @default(false)
+  rowCount   Int?
   id          String        @id @default(uuid())
   tenantId    String
   tenant      Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -2458,6 +2619,8 @@ model CommercialRule {
   agentGroup            AgentGroup?             @relation(fields: [agentGroupId], references: [id], onDelete: Cascade)
   agentTenantId         String?
   agentTenant           Tenant?                 @relation("CommercialRuleAgent", fields: [agentTenantId], references: [id], onDelete: Cascade)
+  categoryCity          Json?
+  agentTier             String?
   distributionChannelId String?
   distributionChannel   DistributionChannel?    @relation("CommercialRuleChannel", fields: [distributionChannelId], references: [id], onDelete: Cascade)
   createdById           String
@@ -2483,6 +2646,7 @@ model CommercialRuleVersion {
   priority      Int                         @default(0)
   stackingMode  CommercialStackingMode      @default(EXCLUSIVE)
   config        Json                        @default("{}")
+  proposalReason String?
   createdById   String
   createdBy     User                        @relation("CommercialRuleVersionCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   activatedById String?
@@ -2928,6 +3092,10 @@ view AdminBookingAttention {
 }
 
 model Booking {
+  mockPayment Boolean @default(false)
+  paymentOrder PaymentOrder?
+  reviewInvite ReviewInvite?
+  guestReview VendorReview?
   adminAttention AdminBookingAttention?
   websiteOrder VendorWebsiteOrder?
   id                                      String                                   @id @default(uuid())
@@ -3010,6 +3178,8 @@ model Booking {
 
 enum WeatherRescheduleStatus {
   PENDING
+  REFUND_REQUESTED
+  REFUND_FAILED
   RESCHEDULED
   REFUNDED
 }
@@ -3043,6 +3213,7 @@ model BookingRescheduleRequest {
 }
 
 model BookingWeatherReschedule {
+  sourceCategory      CancellationReasonCategory?
   id                  String                  @id @default(uuid())
   bookingId           String
   booking             Booking                 @relation(fields: [bookingId], references: [id], onDelete: Restrict)
@@ -3124,6 +3295,7 @@ model BookingSnapshot {
 }
 
 model BookingTraveller {
+  reviewWhatsApp Boolean @default(false)
   id            String        @id @default(uuid())
   bookingId     String
   booking       Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
@@ -3347,6 +3519,13 @@ model BookingCancellation {
 }
 
 model Refund {
+  vendorRecovery VendorRecovery?
+  autoReason        String?
+  autoAttempts      Int @default(0)
+  autoRetryLimit    Int @default(0)
+  autoNotify        Boolean @default(true)
+  nextAttemptAt     DateTime?
+  @@index([status, nextAttemptAt])
   id                String              @id @default(uuid())
   bookingId         String
   booking           Booking             @relation(fields: [bookingId], references: [id], onDelete: Restrict)
@@ -3419,6 +3598,8 @@ model FinancialEvent {
 }
 
 model Payout {
+  mockOnDemand Boolean @default(false)
+  mockTransfer Boolean @default(false)
   id                      String                         @id @default(uuid())
   tenantId                String
   tenant                  Tenant                         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
@@ -3519,6 +3700,7 @@ model VendorSettlementPolicy {
 }
 
 model CancellationVendorSettlementResolution {
+  recovery VendorRecovery?
   id                     String              @id @default(uuid())
   cancellationId         String              @unique
   cancellation           BookingCancellation @relation(fields: [cancellationId], references: [id], onDelete: Restrict)
@@ -3562,6 +3744,8 @@ model SettlementHold {
 }
 
 model SettlementBatch {
+  originalRecoveries VendorRecovery[]
+  recoveryEntries RecoveryEntry[]
   id                 String                      @id @default(uuid())
   batchCode          String                      @unique
   vendorTenantId     String
@@ -4189,6 +4373,7 @@ model VendorSupportTicket {
   status       VendorSupportStatus @default(OPEN)
   assigneeId   String?
   assignee     User? @relation("SupportAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  firstResponseRequestedAt DateTime? @default(now())
   firstResponseAt DateTime?
   resolvedAt      DateTime?
   createdById  String
@@ -4388,6 +4573,7 @@ model DistributionTrafficDay {
 model DistributionProjectionFailure {
   sourceEventId String @id
   channelId String?
+  affectedChannelIds String[] @default([])
   resourceType String
   resourceId String
   errorCode String
@@ -4409,20 +4595,196 @@ enum AdminReportDeliveryStatus {
   SENT
   FAILED
   ACCESS_REVOKED
+  PREPARING
+  CANCELLED
+  UNCONFIRMED
 }
 
 model AdminReportSchedule {
-  userId       String
-  user         User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  reportId     String
-  format       AdminReportScheduleFormat
-  enabled      Boolean                   @default(true)
-  nextRunAt    DateTime
-  lastRunAt    DateTime?
-  lastStatus   AdminReportDeliveryStatus?
-  createdAt    DateTime                  @default(now())
-  updatedAt    DateTime                  @updatedAt
+  userId             String
+  user               User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reportId           String
+  format             AdminReportScheduleFormat
+  enabled            Boolean                    @default(true)
+  nextRunAt          DateTime
+  lastRunAt          DateTime?
+  lastStatus         AdminReportDeliveryStatus?
+  lastAttachmentName String?
+  lastEmailSubject   String?
+  lastRecipientEmail String?
+  lastSmtpAcceptedAt DateTime?
+  lastMessageId      String?
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @updatedAt
 
   @@id([userId, reportId])
   @@index([enabled, nextRunAt])
+}
+
+// Standalone Phase 11 records stay unlinked. New orders attach to a booking at capture.
+model PaymentGatewayConfig {
+  recoveryReminderDays Int @default(7)
+  secondNoticeDays Int @default(15)
+  finalNoticeDays Int @default(25)
+  restrictDays Int @default(45)
+  suspensionReviewDays Int @default(60)
+  writeOffReviewDays Int @default(90)
+  repeatDays Int @default(7)
+  recoveryOverdueDays Int @default(30)
+  autoReject        Boolean @default(true)
+  autoExpiry        Boolean @default(true)
+  autoWeather       Boolean @default(true)
+  autoDirectWeather Boolean @default(true)
+  autoCustomerFull  Boolean @default(true)
+  autoCustomerPartial Boolean @default(true)
+  autoRetry         Boolean @default(true)
+  retryLimit        Int @default(3)
+  notifyFinance     Boolean @default(true)
+  id          String @id
+  enabled     Boolean @default(false)
+  trigger     String @default("COMPLETED")
+  weekday     Int @default(2)
+  cycle       String @default("WEEKLY")
+  updatedBy   String
+  updatedAt   DateTime @updatedAt
+}
+
+model PaymentOrder {
+  bookingId String? @unique
+  reservation Booking? @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  provider String @default("LEGACY_SIMULATION")
+  @@index([provider, state, updatedAt])
+  id String @id @default(uuid())
+  requestKey String
+  agentTenantId String
+  vendorTenantId String
+  outletId String
+  source String
+  title String
+  mode String
+  booking String @default("UNPAID")
+  slaMinutes Int
+  amount Decimal @db.Decimal(14, 2)
+  vendorNet Decimal @db.Decimal(14, 2)
+  state String
+  method String?
+  trigger String
+  weekday Int
+  cycle String
+  deadline DateTime?
+  dueAt DateTime?
+  version Int @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  events PaymentTransaction[]
+  @@unique([agentTenantId, requestKey])
+  @@index([vendorTenantId, outletId, updatedAt])
+  @@index([state, deadline])
+  @@index([state, dueAt])
+}
+
+model PaymentTransaction {
+  amount Decimal? @db.Decimal(14, 2)
+  id String @id @default(uuid())
+  orderId String
+  order PaymentOrder @relation(fields:[orderId],references:[id])
+  version Int
+  action String
+  actor String
+  state String
+  method String?
+  reference String @unique
+  createdAt DateTime @default(now())
+  receipt PaymentWebhookEvent?
+  @@unique([orderId, version])
+}
+
+model PaymentWebhookEvent {
+  eventId String @id
+  transactionId String @unique
+  transaction PaymentTransaction @relation(fields:[transactionId],references:[id])
+  outcome String
+  receivedAt DateTime @default(now())
+}
+
+model VendorRecovery {
+  id String @id @default(uuid())
+  vendorTenantId String
+  outletId String
+  currency String
+  refundId String @unique
+  refund Refund @relation(fields:[refundId], references:[id], onDelete:Restrict)
+  resolutionId String @unique
+  resolution CancellationVendorSettlementResolution @relation(fields:[resolutionId], references:[id], onDelete:Restrict)
+  originalBatchId String
+  originalBatch SettlementBatch @relation(fields:[originalBatchId], references:[id], onDelete:Restrict)
+  amount Decimal @db.Decimal(18,4)
+  recovered Decimal @default(0) @db.Decimal(18,4)
+  reserved Decimal @default(0) @db.Decimal(18,4)
+  createdAt DateTime @default(now())
+  remindedAt DateTime?
+  escalatedAt DateTime?
+  closedAt DateTime?
+  writtenOff Decimal @default(0) @db.Decimal(18,4)
+  requestType String?
+  requestNote String?
+  decisionNote String?
+  extensionUntil DateTime?
+  suspendedAt DateTime?
+  version Int @default(0)
+  notices RecoveryNotice[]
+  entries RecoveryEntry[]
+  @@index([vendorTenantId,outletId,currency,closedAt])
+}
+
+model RecoveryEntry {
+  id String @id @default(uuid())
+  recoveryId String
+  recovery VendorRecovery @relation(fields:[recoveryId], references:[id],onDelete:Restrict)
+  batchId String?
+  batch SettlementBatch? @relation(fields:[batchId], references:[id],onDelete:Restrict)
+  amount Decimal @db.Decimal(18,4)
+  reference String @unique
+  actorId String
+  createdAt DateTime @default(now())
+  appliedAt DateTime?
+  @@unique([batchId,recoveryId])
+}
+
+model RecoveryNotice {
+  id String @id @default(uuid())
+  recoveryId String
+  recovery VendorRecovery @relation(fields:[recoveryId], references:[id], onDelete:Restrict)
+  milestone String
+  channels String[]
+  message String
+  createdAt DateTime @default(now())
+  @@unique([recoveryId,milestone])
+}
+
+model ReserveTerms {
+  outletId String @id
+  outlet VendorOutlet @relation(fields:[outletId], references:[id], onDelete:Restrict)
+  percent Int
+  days Int
+  acceptedBy String
+  acceptedAt DateTime @updatedAt
+}
+
+model SecurityFund {
+  id String @id @default(uuid())
+  outletId String
+  outlet VendorOutlet @relation(fields:[outletId], references:[id], onDelete:Restrict)
+  reference String @unique
+  currency String @default("INR")
+  kind String
+  amount Decimal @db.Decimal(18,4)
+  remaining Decimal @db.Decimal(18,4)
+  days Int?
+  fundedAt DateTime?
+  releaseAt DateTime?
+  returnedAt DateTime?
+  returned Decimal @default(0) @db.Decimal(18,4)
+  createdAt DateTime @default(now())
+  @@index([outletId,currency,returnedAt])
 }

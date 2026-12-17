@@ -1,3 +1,4 @@
+import { documentVersions, effectiveVersion } from '../vendor/document-health';
 import { Injectable } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import nodemailer from 'nodemailer';
@@ -12,6 +13,10 @@ import {
   promotionModerationEvent, rescheduleAgentEvent, vendorConfirmationReminder, type MailTemplate, type NotificationEvent,
 } from '../common/notification-templates';
 
+import { messagingReady, sendStaffAlert } from './staff-messaging';
+import { preference } from '../vendor-tools/team-settings';
+import { indiaDay } from '../vendor-tools/report-delivery';
+
 const BOOKING_EVENTS = Object.keys(bookingNotificationTypes);
 const PAYOUT_EVENTS = Object.keys(payoutNotificationTypes);
 const DOCUMENT_EVENTS = Object.keys(documentNotificationTypes);
@@ -24,12 +29,25 @@ const EVENT_TYPES = Object.keys(notificationNames) as NotificationEvent[];
 export class VendorNotificationWorker {
   constructor(private readonly prisma: PrismaService, private readonly outbox: OutboxService) {}
 
+  @Cron('0 0 18 * * *', { timeZone:'Asia/Kolkata' })
+  async tomorrow() {
+    const day = indiaDay(new Date(Date.now()+86400000));
+    const rows = await this.prisma.booking.findMany({where:{serviceDate:new Date(day),status:'CONFIRMED',recordType:'CANONICAL',
+      product:{isTestData:false}},select:{vendorTenantId:true,outletId:true},distinct:['vendorTenantId','outletId']});
+    if (rows.length) await this.prisma.outboxEvent.createMany({skipDuplicates:true,data:rows.map(b=>({
+      id:'checkin-'+day+'-'+b.vendorTenantId+'-'+b.outletId,tenantId:b.vendorTenantId,
+      eventType:'VENDOR_CHECKIN_TOMORROW',aggregateType:'VendorOutlet',aggregateId:b.outletId,payload:{day}
+    }))});
+  }
+
   @Cron(CronExpression.EVERY_30_SECONDS)
   async dispatch() {
     const host = process.env.SMTP_HOST?.trim();
     const user = process.env.SMTP_USER?.trim();
     const password = process.env.SMTP_PASSWORD;
-    if (!host || !user || !password) return;
+    const emailReady = !!(host && user && password);
+    const mobile = (['Whatsapp','Sms'] as const).filter(messagingReady);
+    if (!emailReady && !mobile.length) return;
 
     const port = Number(process.env.SMTP_PORT || 587);
     const transporter = nodemailer.createTransport({
@@ -39,10 +57,10 @@ export class VendorNotificationWorker {
       auth: { user, pass: password },
       connectionTimeout: 15000, greetingTimeout: 10000, socketTimeout: 30000,
     });
-    const from = { name: process.env.SMTP_FROM_NAME?.trim() || 'Voya', address: process.env.SMTP_FROM_EMAIL?.trim() || user };
+    const from = { name: process.env.SMTP_FROM_NAME?.trim() || 'Voya', address: process.env.SMTP_FROM_EMAIL?.trim() || user || '' };
     const templates = await readNotificationTemplates(this.prisma, EVENT_TYPES);
     await this.outbox.requeueExpiredProcessing(LEASED_EVENTS);
-    const events = await this.outbox.claimPending(25, EVENT_TYPES, LEASED_EVENTS);
+    const events = await this.outbox.claimPending(25, emailReady ? EVENT_TYPES : EVENT_TYPES.filter(e=>e!==rescheduleAgentEvent), LEASED_EVENTS);
     for (const event of events) {
       try {
         const payload = event.payload && typeof event.payload === 'object' ? event.payload as Record<string, unknown> : {};
@@ -73,7 +91,9 @@ export class VendorNotificationWorker {
         const preferences = setting?.value && typeof setting.value === 'object'
           ? setting.value as Record<string, unknown>
           : {};
-        if (preferences[preferenceKey] === false) {
+        const email = emailReady && preference(preferences, preferenceKey);
+        const other = mobile.filter(c=>preference(preferences, preferenceKey.replace(/Email$/,c)));
+        if (!email && !other.length) {
           await this.outbox.markProcessed(event.id);
           continue;
         }
@@ -93,6 +113,10 @@ export class VendorNotificationWorker {
           const saved = payload[receiptField];
           const delivered = new Set(Array.isArray(saved) ? saved.filter((key): key is string => typeof key === 'string') : []);
           for (const recipient of recipients.filter((recipient) => hasPermission({ role: 'VENDOR', organizationRole: recipient.organizationRole }, permission))) {
+            for (const channel of other) {
+              await sendStaffAlert(channel,{id:event.id,tenantId,staffId:recipient.id,event:event.eventType,label,reference});
+            }
+            if (!email) continue;
             const receipt = createHash('sha256').update(`${recipient.id}:${recipient.email.trim().toLowerCase()}`).digest('hex');
             if ((preferenceKey === 'reviewEmail' || isReminder) && delivered.has(receipt)) continue;
             await transporter.sendMail({ from, to: recipient.email,
@@ -152,6 +176,19 @@ export class VendorNotificationWorker {
   }
 
   private async resolveVendor(event: { tenantId: string | null; eventType: string; aggregateType: string; aggregateId: string | null; payload: unknown }) {
+    if (event.eventType === 'VENDOR_NEW_GUEST_REVIEW' && event.tenantId && event.aggregateId) {
+      const review = await this.prisma.vendorReview.findFirst({where:{id:event.aggregateId,tenantId:event.tenantId,status:'PUBLISHED',product:{isTestData:false}},
+        select:{product:{select:{outletId:true,productCode:true}}}});
+      if (!review) return null;
+      return {tenantId:event.tenantId,outletId:review.product.outletId,preferenceKey:'guestReviewEmail',label:'New guest review',
+        reference:review.product.productCode,detail:'A guest review is now visible. Open Reviews to read it and reply.'};
+    }
+    if (event.eventType === 'VENDOR_CHECKIN_TOMORROW' && event.tenantId) {
+      const day = (event.payload as {day:string}).day;
+      if (day!==indiaDay(new Date(Date.now()+86400000))) return null;
+      return {tenantId:event.tenantId,outletId:event.aggregateId,preferenceKey:'checkinEmail',label:'Guest check-in reminder',
+        reference:day,detail:'Check tomorrow’s guest list and departure times in Bookings.'};
+    }
     if (event.eventType === vendorConfirmationReminder) {
       if (!event.tenantId || !event.aggregateId || event.aggregateType !== 'Booking') return null;
       const deadlineText = (event.payload as { deadline?: unknown } | null)?.deadline;
@@ -166,7 +203,7 @@ export class VendorNotificationWorker {
       if (!booking) return null;
       const due = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short',
         hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(deadline);
-      return { tenantId: event.tenantId, outletId: booking.outletId, preferenceKey: 'bookingEmail',
+      return { tenantId: event.tenantId, outletId: booking.outletId, preferenceKey: 'acceptanceEmail',
         label: 'Booking confirmation reminder', reference: booking.bookingCode,
         detail: `Accept or decline booking ${booking.bookingCode} in the vendor portal by ${due}.` };
     }
@@ -221,9 +258,9 @@ export class VendorNotificationWorker {
     if (event.eventType.startsWith('VENDOR_DOCUMENT_EXPIRY_REMINDER_') && event.aggregateType === 'VendorDocumentVersion' && event.aggregateId && event.tenantId) {
       const version = await this.prisma.vendorDocumentVersion.findFirst({
         where: { id: event.aggregateId, vendorDocument: { tenantId: event.tenantId } },
-        select: { expiresAt: true, vendorDocument: { select: { type: true } } },
+        select: { expiresAt: true, vendorDocument: { select: { type: true, versions: documentVersions } } },
       });
-      if (!version) return null;
+      if (!version || effectiveVersion(version.vendorDocument)?.id !== event.aggregateId) return null;
       const days = Number(event.eventType.split('_').at(-1));
       return {
         tenantId: event.tenantId,
@@ -258,6 +295,8 @@ export class VendorNotificationWorker {
         select: { vendorTenantId: true, outletId: true, bookingCode: true, status: true, serviceDate: true },
       });
       if (!booking) return null;
+      const acceptance = ['VENDOR_ACCEPTANCE_REQUESTED','BOOKING_FAILOVER_PENDING_VENDOR'].includes(event.eventType);
+      if (acceptance && (booking.status!=='PENDING_VENDOR_CONFIRMATION' || (event.eventType==='VENDOR_ACCEPTANCE_REQUESTED' && event.tenantId!==booking.vendorTenantId))) return null;
       const isCancellation = event.eventType.includes('CANCEL');
       const isReschedule = event.eventType === 'BOOKING_RESCHEDULE_APPROVED';
       const payload = event.payload && typeof event.payload === 'object' ? event.payload as Record<string, unknown> : {};
@@ -266,8 +305,8 @@ export class VendorNotificationWorker {
       return {
         tenantId: booking.vendorTenantId,
         outletId: booking.outletId,
-        preferenceKey: isCancellation ? 'cancellationEmail' : 'bookingEmail',
-        label: isCancellation ? 'Booking cancelled' : isReschedule ? 'Booking date changed' : 'Booking update',
+        preferenceKey: acceptance ? 'acceptanceEmail' : isCancellation ? 'cancellationEmail' : 'bookingEmail',
+        label: acceptance ? 'Booking needs your acceptance' : isCancellation ? 'Booking cancelled' : isReschedule ? 'Booking date changed' : 'Booking update',
         reference: booking.bookingCode,
         detail: isReschedule ? `Booking ${booking.bookingCode} moved to ${serviceDate}. Sign in to view the current departure.`
           : `Booking ${booking.bookingCode} is now ${booking.status.replaceAll('_', ' ').toLowerCase()}. Service date: ${serviceDate}.${payload.reason ? ` Reason: ${String(payload.reason)}` : ''}`,

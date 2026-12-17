@@ -15,6 +15,7 @@ function make() {
   const pendingConfiguration = { objective: 'MARGIN', priceWeight: 50, ratingWeight: 20, reliabilityWeight: 20, inventoryWeight: 10, contractWeight: 0, autoFailover: true, absorbPriceGap: 'LOWER_OF_50_OR_5_PERCENT', lockMinutes: 15, allocation: 'WINNER_TAKES_ALL' };
   const tx: any = {
     $queryRaw: jest.fn(),
+    adminWorkItem: { upsert: jest.fn() },
     experienceSelectionRuleSet: {
       upsert: jest.fn().mockResolvedValue(current),
       findUnique: jest.fn().mockImplementation(() => Promise.resolve(pendingForApproval ? { ...current, pendingConfiguration, pendingUpdatedById: 'admin-1' } : current)),
@@ -26,6 +27,7 @@ function make() {
   const prisma: any = {
     experienceSelectionRuleSet: {
       upsert: jest.fn().mockResolvedValue(current),
+      findFirst: jest.fn().mockResolvedValue(current),
       findUnique: jest.fn().mockResolvedValue(current),
       update: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ ...current, ...data })),
     },
@@ -47,6 +49,7 @@ describe('ExperienceMatchingService selection-rule governance', () => {
     const f = make();
     const result = await f.service.updateSelectionRules(admin, { scope: 'VOYA_AGENT', priceWeight: 50, contractWeight: 0, submitForApproval: true });
     expect(result.status).toBe('PENDING_APPROVAL');
+    expect(result.pendingReviewId).toEqual(expect.any(String));
     expect(result.liveStatus).toBe('LIVE');
     expect(f.tx.$queryRaw).toHaveBeenCalledTimes(1);
     expect(f.tx.experienceSelectionRuleSet.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ pendingConfiguration: expect.objectContaining({ priceWeight: 50, contractWeight: 0 }), pendingUpdatedById: 'admin-1' }) }));
@@ -84,6 +87,33 @@ describe('ExperienceMatchingService selection-rule governance', () => {
     f.setPendingForApproval();
     const result = await f.service.approveSelectionRules(superAdmin, 'VOYA_AGENT');
     expect(result.status).toBe('LIVE');
+  });
+
+  it('rejects an exact queue proposal while retaining the approved rule and recording the note', async () => {
+    const f = make();
+    f.setPendingForApproval();
+    const qc = { ...admin, sub: 'qc-1', staffRole: 'QC' };
+    await expect(f.service.decideSelectionRuleReview(qc, 'rules-1', 'reject', ' ')).rejects.toThrow('Enter a reason');
+    await expect(f.service.decideSelectionRuleReview(qc, 'rules-1', 'reject', 'Review at higher volume'))
+      .resolves.toMatchObject({ status: 'LIVE', priceWeight: 40, pendingReviewId: null });
+    expect(f.tx.adminWorkItem.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { type_referenceId: { type: 'SELECTION_RULE', referenceId: 'rules-1' } },
+      update: expect.objectContaining({ decision: 'REJECTED', decidedById: 'qc-1' }),
+    }));
+    expect(f.audit.write).toHaveBeenCalledWith(f.tx, expect.objectContaining({
+      action: 'EXPERIENCE_SELECTION_RULES_REJECTED', reason: 'Review at higher volume',
+    }));
+  });
+
+  it('prevents Revenue decisions and rejects a stale review after a new proposal takes its place', async () => {
+    const f = make();
+    f.setPendingForApproval();
+    const revenue = { ...admin, sub: 'revenue-1', staffRole: 'REVENUE' };
+    await expect(f.service.decideSelectionRuleReview(revenue, 'rules-1', 'approve')).rejects.toThrow('Your role cannot decide');
+    const pending = await f.tx.experienceSelectionRuleSet.findUnique();
+    f.tx.experienceSelectionRuleSet.findUnique.mockResolvedValueOnce({ ...pending, pendingReviewId: 'new-proposal' });
+    await expect(f.service.decideSelectionRuleReview(superAdmin, 'rules-1', 'approve')).rejects.toThrow('The proposal changed');
+    expect(f.tx.experienceSelectionRuleSet.update).not.toHaveBeenCalled();
   });
 
   it('reads an inherited channel rule without provisioning or publishing an override', async () => {
@@ -134,6 +164,45 @@ describe('ExperienceMatchingService selection-rule governance', () => {
     expect(pending).toMatchObject({ factorBasis: 'OPERATIONAL_QUALITY', pendingConfiguration: {
       factorBasis: 'ACCEPTANCE_AND_LIVE_SLOT', objective: 'LOWEST_VENDOR_COST', reliabilityWeight: 20, inventoryWeight: 15,
     } });
+  });
+});
+
+describe('ExperienceMatchingService pending master suggestions', () => {
+  it('shows the strongest offer for each product and master and retains other possible masters', async () => {
+    const product = (id: string, name: string, master: string | null) => ({
+      id, productCode: id, currentRevisionId: id + '-revision', tenantId: id + '-vendor',
+      tenant: { id: id + '-vendor', name: id }, experienceMasterId: master,
+      experienceMaster: master ? { canonicalName: master } : null,
+      currentRevision: { productName: name, type: 'ACTIVITY', cityName: 'Panjim', stateName: 'Goa',
+        countryName: 'India', category: 'WATER_SPORTS', durationValue: '1', durationUnit: 'HOURS', lat: 15.45, lon: 73.81 },
+    });
+    const pending = (id: string, sourceProduct: ReturnType<typeof product>, candidateProduct: ReturnType<typeof product>) => ({
+      id, createdAt: new Date('2026-12-14T01:00:00Z'), sourceProduct, candidateProduct,
+    });
+    const incoming = product('incoming', 'Dona Paula sunset kayak trip', null);
+    const weak = product('weaker', 'Dona Paula guided sunset kayak trip', 'original-master');
+    const strong = product('stronger', 'Sunset kayak trip at Dona Paula', 'original-master');
+    const other = product('other', 'Dona Paula sunset kayak trip', 'other-master');
+    const db = {
+      productMatchSuggestion: { findMany: jest.fn().mockResolvedValue([
+        pending('weak', incoming, weak), pending('strong', strong, incoming), pending('other', incoming, other),
+      ]) },
+      product: { findMany: jest.fn().mockResolvedValue([]) },
+      productMasterMatchRejection: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const service = new ExperienceMatchingService(db as any, {} as any);
+    await expect(service.pendingSuggestions()).resolves.toEqual([
+      expect.objectContaining({ id: 'other', existingMasterName: 'other-master', confidence: 100 }),
+      expect.objectContaining({
+        id: 'strong', existingMasterName: 'original-master', confidence: 100,
+        candidate: expect.objectContaining({ id: strong.id, name: strong.currentRevision.productName }),
+        factors: { name: 82, category: 6, duration: 6, proximity: 6 },
+      }),
+    ]);
+    db.productMasterMatchRejection.findMany.mockResolvedValue([{ productId: incoming.id, experienceMasterId: 'original-master' }]);
+    await expect(service.pendingSuggestions()).resolves.toEqual([
+      expect.objectContaining({ id: 'other', existingMasterName: 'other-master' }),
+    ]);
   });
 });
 

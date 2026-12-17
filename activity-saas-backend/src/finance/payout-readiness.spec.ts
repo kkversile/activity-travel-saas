@@ -3,7 +3,7 @@ import { FinanceService } from './finance.service';
 import { vendorPayoutPublicCode } from '../common/public-identifiers';
 
 function setup(existingWeeklyPayout: any = null) {
-  const batch = { id: 'batch-1', vendorTenantId: 'vendor-1', status: SettlementBatchStatus.PAYOUT_BLOCKED, netPayable: '2998', currency: 'INR', payout: null };
+  const batch = { id: 'batch-1', vendorTenantId: 'vendor-1', status: SettlementBatchStatus.PAYOUT_BLOCKED, netPayable: '2998', currency: 'INR', payout: null, lines: [] };
   const tx: any = {
     $queryRawUnsafe: jest.fn(),
     settlementBatch: { findUnique: jest.fn().mockResolvedValue(batch), update: jest.fn().mockResolvedValue({ ...batch, status: SettlementBatchStatus.READY_FOR_PAYOUT }) },
@@ -16,6 +16,15 @@ function setup(existingWeeklyPayout: any = null) {
 }
 
 describe('blocked settlement payout readiness', () => {
+  it('keeps QA batches out of ready-to-release payouts', async () => {
+    const { service, tx } = setup();
+    const batch = await tx.settlementBatch.findUnique();
+    tx.settlementBatch.findUnique.mockResolvedValue({ ...batch, lines: [{ booking: { product: { isTestData: true } } }] });
+    await expect(service.reEvaluatePayoutReadiness({ sub: 'admin-1', role: UserRole.ADMIN } as any, 'batch-1'))
+      .rejects.toThrow('PAYOUT_TEST_BOOKING');
+    expect(tx.payout.create).not.toHaveBeenCalled();
+  });
+
   it('creates a public payout reference and checks weekly uniqueness under the Vendor lock', async () => {
     const { service, tx } = setup();
     await service.reEvaluatePayoutReadiness({ sub: 'admin-1', role: UserRole.ADMIN } as any, 'batch-1');

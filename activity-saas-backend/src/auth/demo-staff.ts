@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 
 export type StaffRequest = {
+  res?: import('express').Response;
   socket?: { remoteAddress?: string };
   headers: Record<string, string | string[] | undefined>;
 };

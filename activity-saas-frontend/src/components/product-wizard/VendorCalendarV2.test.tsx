@@ -95,7 +95,7 @@ it('fills from each normal price without compounding, skipping blackouts and res
   expect(screen.getByText('08:00–17:00')).toBeVisible();
   expect(screen.getByLabelText('Spots · Day')).toHaveValue(12);
   expect(screen.getByLabelText('Open · Day')).toBeChecked();
-  expect(screen.getByText(/Foreign and SAARC/)).toBeVisible();
+  expect(screen.getByText(/Each category keeps its own MRP/)).toBeVisible();
   click('Fill below'); click('Fill below');
   expect(screen.getByText('₹1,020 – ₹1,200')).toBeVisible();
   click('Apply to selected dates');

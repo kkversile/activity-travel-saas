@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { indexActivityLabels } from '../common/activity-taxonomy-labels';
 import type { OutboxService } from '../outbox/outbox.service';
 import { appendFeedChanges } from './distribution-event.service';
 
@@ -14,26 +15,32 @@ export const liveFeedProduct = {
   tenant: { kind: 'VENDOR', vendorProfile: { verificationStatus: 'VERIFIED' } },
 } satisfies Prisma.ProductWhereInput;
 
-function mmtProducts(categories: string[], now: Date, requireEventFeed: boolean): Prisma.ProductChannelMappingWhereInput {
+async function categoryRows(db: Prisma.TransactionClient) {
+  return db.activityCategory.findMany({ select: { id: true, code: true, name: true, active: true, mmtCategoryCode: true } });
+}
+
+export async function readMmtCategoryLookup(db: Prisma.TransactionClient) {
+  return indexActivityLabels(await categoryRows(db));
+}
+
+function mmtProducts(now: Date, requireEventFeed: boolean): Prisma.ProductChannelMappingWhereInput {
   return {
     status: 'ACTIVE',
     channel: { active: true, code: { mode: 'insensitive', in: mmtCodes }, contracts: { some: {
       status: 'ACTIVE', effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
       capabilities: { hasEvery: requireEventFeed ? ['CATALOG_READ', 'EVENT_READ'] : ['CATALOG_READ'] },
     } } },
-    product: { ...liveFeedProduct, currentRevision: { status: 'PUBLISHED', category: { in: categories } } },
+    product: liveFeedProduct,
   };
 }
 
 export async function listMissingMmtMappings(db: Prisma.TransactionClient, now: Date, productIds?: string[]) {
-  const categories = await db.activityCategory.findMany({
-    where: { active: true, OR: [{ mmtCategoryCode: null }, { mmtCategoryCode: '' }] },
-    select: { id: true, code: true, name: true },
-  });
-  if (!categories.length) return [];
-  const byCode = new Map(categories.map(category => [category.code, category]));
+  if (productIds?.length === 0) return [];
+  const categories = await categoryRows(db);
+  if (!categories.some(category => category.active && !category.mmtCategoryCode?.trim())) return [];
+  const lookup = indexActivityLabels(categories);
   const listings = await db.productChannelMapping.findMany({
-    where: { ...mmtProducts(categories.map(category => category.code), now, false), productId: productIds && { in: productIds } },
+    where: { ...mmtProducts(now, false), productId: productIds && { in: productIds } },
     select: { productId: true, channelId: true, product: { select: {
       productCode: true, currentRevision: { select: { productName: true, category: true } },
       tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } },
@@ -42,8 +49,8 @@ export async function listMissingMmtMappings(db: Prisma.TransactionClient, now: 
   });
   return listings.flatMap(({ product, productId, channelId }) => {
     const revision = product.currentRevision;
-    const category = revision?.category ? byCode.get(revision.category) : undefined;
-    if (!category || !revision) return [];
+    const category = lookup(revision?.category);
+    if (!revision || !category?.active || category.mmtCategoryCode?.trim()) return [];
     return [{
       productId, channelId, title: revision.productName, code: product.productCode,
       vendor: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name,
@@ -53,13 +60,16 @@ export async function listMissingMmtMappings(db: Prisma.TransactionClient, now: 
 }
 
 export async function publishMmtCategoryChanges(tx: Prisma.TransactionClient, outbox: OutboxService, categoryCode: string, now: Date) {
+  const lookup = await readMmtCategoryLookup(tx);
   const mappings = await tx.productChannelMapping.findMany({
-    where: mmtProducts([categoryCode], now, true),
-    select: { productId: true, channelId: true, externalProductCode: true, product: { select: { tenantId: true } } },
+    where: mmtProducts(now, true),
+    select: { productId: true, channelId: true, externalProductCode: true,
+      product: { select: { tenantId: true, currentRevision: { select: { category: true } } } } },
     orderBy: [{ productId: 'asc' }, { channelId: 'asc' }],
   });
   const byProduct = new Map<string, (typeof mappings)[number][]>();
   for (const row of mappings) {
+    if (lookup(row.product.currentRevision?.category)?.code !== categoryCode) continue;
     const siblings = byProduct.get(row.productId) ?? [];
     siblings.push(row);
     byProduct.set(row.productId, siblings);

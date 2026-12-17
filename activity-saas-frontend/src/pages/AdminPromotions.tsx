@@ -1,17 +1,19 @@
 import { SharedDatePicker } from '../components/SharedDatePicker';
-import { DateTimePicker } from '../components/DateTimePicker';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
-import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
+import { Badge, ErrorBox, Field, Loading, Panel } from '../components/Ui';
 import AdminCouponRedemptions from './AdminCouponRedemptions';
+import { promotionDates, promotionTypes } from './vendorPromotion';
 
-type Product = { id: string; name: string; productCode: string; vendor: { name: string } };
+type Product = { id: string; name: string; productCode: string; publicCode?: string | null; vendor: { name: string } };
 type Promotion = {
   id: string; publicCode?: string | null; name: string; productId: string; productName: string; productCode: string;
   vendorName: string; promotionType: string; discountPercent: number; discountAmount?: number | null;
   conditionValue?: number | null; validWeekdays?: string[]; startsAt: string | null; endsAt: string | null;
   bookingStartsAt?: string | null; bookingEndsAt?: string | null; bookings: number; active: boolean; draft?: boolean;
+  maxDiscountedBookings?: number | null; bookingLimitReached?: boolean;
   adminPauseReason?: string | null;
+  pauseEmail?: { status: 'PENDING' | 'PROCESSING' | 'PROCESSED' | 'FAILED'; accepted: boolean } | null;
 };
 type Coupon = {
   id: string;
@@ -42,7 +44,11 @@ type Coupon = {
   decisionReason?: string | null;
   status: 'PENDING_APPROVAL' | 'ACTIVE' | 'PAUSED' | 'REJECTED';
 };
-type ProductResponse = { items: Product[] };
+type ProductResponse = { items: Product[]; pagination: { totalPages: number } };
+type CouponSubmission = Pick<Coupon, 'id' | 'code' | 'publicCode'>;
+type PromotionNotice = { coupon: CouponSubmission } | { message: string };
+const couponReviewHref = (id: string) => import.meta.env.BASE_URL + 'admin/approvals?' +
+  new URLSearchParams({ type: 'PLATFORM_COUPON', couponReview: id });
 const initialCoupon = {
   code: '', name: '', discountType: 'PERCENT', discountValue: '', discountCap: '',
   minimumOrder: '', budgetAmount: '', firstBookingOnly: false,
@@ -52,6 +58,11 @@ const couponMoney = new Intl.NumberFormat('en-IN', { style: 'currency', currency
 const couponMoneyWithPaise = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 });
 const couponDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' });
 const weekdayNames: Record<string, string> = { MON: 'Mon', TUE: 'Tue', WED: 'Wed', THU: 'Thu', FRI: 'Fri', SAT: 'Sat', SUN: 'Sun' };
+const conditionLabels: Record<string, string> = {
+  EARLY_BIRD: 'Minimum days ahead', LAST_MINUTE: 'Maximum hours before departure', GROUP_DISCOUNT: 'Minimum guests',
+};
+const initialPromotion = { name: '', type: 'PERCENTAGE_OFF', discount: '', condition: '', startsAt: '', endsAt: '',
+  weekdays: [] as string[] };
 
 function formatCouponBudget(value?: string) {
   const amount = Number(value ?? 0);
@@ -68,7 +79,7 @@ function vendorDiscount(row: Promotion) {
   const weekdays = row.validWeekdays ?? [];
   const when = weekdays.length === 5 && ['MON', 'TUE', 'WED', 'THU', 'FRI'].every(day => weekdays.includes(day))
     ? 'weekdays' : weekdays.map(day => weekdayNames[day]).filter(Boolean).join(', ');
-  const discount = row.promotionType === 'FLAT_OFF' ? couponMoney.format(row.discountAmount ?? 0) + ' off' : `${row.discountPercent}% off`;
+  const discount = row.promotionType === 'FLAT_OFF' || (row.discountAmount != null && Number(row.discountPercent) === 0) ? couponMoney.format(row.discountAmount ?? 0) + ' off' : `${row.discountPercent}% off`;
   return [discount, value && conditions[row.promotionType], when].filter(Boolean).join(' · ');
 }
 
@@ -95,38 +106,182 @@ function couponLimit(row: Coupon) {
   return '';
 }
 
+function pauseEmailStatus(result: NonNullable<Promotion['pauseEmail']>) {
+  if (result.status === 'FAILED') return result.accepted ? 'Some vendor emails accepted before an error' : 'Vendor email failed';
+  if (result.status === 'PROCESSED') return result.accepted ? 'Vendor email accepted by mail server' : 'No vendor email receipt';
+  return 'Vendor email pending';
+}
+
+function PromotionProductField({ selected, onSelect }: { selected?: Product; onSelect: (product?: Product) => void }) {
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [results, setResults] = useState<ProductResponse>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const request = new AbortController();
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ search, page: String(page), limit: '25' });
+      api.request<ProductResponse>(`/admin/products?${params}`, { signal: request.signal })
+        .then(data => { if (!request.signal.aborted) setResults(data); })
+        .catch(error => { if (!request.signal.aborted) setError(error instanceof Error ? error.message : String(error)); });
+    }, search ? 250 : 0);
+    return () => { window.clearTimeout(timer); request.abort(); };
+  }, [search, page]);
+
+  function changePage(next: number) {
+    setResults(undefined);
+    setError('');
+    setPage(next);
+  }
+
+  const matches = results?.items ?? [];
+  const products = selected && !matches.some(product => product.id === selected.id) ? [selected, ...matches] : matches;
+  const lastPage = results?.pagination.totalPages ?? 0;
+  return <div className="admin-promotion-product">
+    <Field label="Find a product">
+      <input type="search" value={search} placeholder="Product, vendor or code"
+        onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }}
+        onChange={event => { setSearch(event.target.value); changePage(1); }} />
+    </Field>
+    <Field label="Product">
+      <select aria-label="Product" required value={selected?.id ?? ''} onChange={event => onSelect(products.find(product => product.id === event.target.value))}>
+        <option value="">Select product</option>
+        {products.map(product => <option key={product.id} value={product.id}>
+          {product.vendor.name} · {product.name || product.productCode} · {product.publicCode || product.productCode}
+        </option>)}
+      </select>
+    </Field>
+    {error ? <ErrorBox error={error} /> : <div className="admin-promotion-product-pages">
+      <small role="status">{!results ? 'Loading products…' : !matches.length ? 'No matching products.' : lastPage > 1 ? `Page ${page} of ${lastPage}` : ''}</small>
+      {lastPage > 1 && <>
+        <button type="button" className="btn small" disabled={page <= 1} onClick={() => changePage(page - 1)}>Previous products</button>
+        <button type="button" className="btn small" disabled={page >= lastPage} onClick={() => changePage(page + 1)}>Next products</button>
+      </>}
+    </div>}
+  </div>;
+}
+
+function couponLedgerLocation() {
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get('couponId');
+  return id ? { id, recordId: params.get('redemptionId') } : null;
+}
+
 export default function AdminPromotions({ showVendorPromotions = true, canEditVendorPromotions = true, canProposeCoupon = true, canManageCoupon = true, canOpenCouponQueue = true, currentUserId = '' }: {
   showVendorPromotions?: boolean; canEditVendorPromotions?: boolean; canProposeCoupon?: boolean; canManageCoupon?: boolean; canOpenCouponQueue?: boolean; currentUserId?: string;
 } = {}) {
   const [couponFormOpen, setCouponFormOpen] = useState(false);
   const [vendorFormOpen, setVendorFormOpen] = useState(false);
-  const [rows, setRows] = useState<Promotion[]>([]); const [products, setProducts] = useState<Product[]>([]); const [coupons, setCoupons] = useState<Coupon[]>([]);
-  const [productId, setProductId] = useState(''); const [name, setName] = useState(''); const [discount, setDiscount] = useState(''); const [startsAt, setStartsAt] = useState(''); const [endsAt, setEndsAt] = useState('');
+  const [rows, setRows] = useState<Promotion[]>([]); const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [promotion, setPromotion] = useState(initialPromotion);
+  const [promotionProduct, setPromotionProduct] = useState<Product>();
   const [coupon, setCoupon] = useState(initialCoupon); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(true);
   const [pauseTarget, setPauseTarget] = useState<Promotion>();
   const [pauseReason, setPauseReason] = useState('');
   const [pauseError, setPauseError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [couponLedger, setCouponLedger] = useState(() => {
-    const params = new URLSearchParams(window.location.search);
-    const id = params.get('couponId');
-    return id ? { id, recordId: params.get('redemptionId') } : null;
-  });
+  const [notice, setNotice] = useState<PromotionNotice>();
+  const [couponLedger, setCouponLedger] = useState(couponLedgerLocation);
   const ledgerCoupon = coupons.find(row => row.id === couponLedger?.id);
   const pauseDialog = useRef<HTMLDialogElement>(null);
+  const receipt = useRef<HTMLDivElement>(null);
+  const couponStart = useRef<HTMLInputElement>(null);
   const updateCoupon = <K extends keyof typeof initialCoupon,>(field: K, value: (typeof initialCoupon)[K]) =>
     setCoupon(current => ({ ...current, [field]: value }));
-  async function load() { setLoading(true); setError(''); try { const [nextRows, nextProducts, nextCoupons] = await Promise.all([showVendorPromotions ? api.request<Promotion[]>('/admin/promotions') : Promise.resolve([]), showVendorPromotions && canEditVendorPromotions ? api.request<ProductResponse>('/admin/products?limit=100') : Promise.resolve({ items: [] }), api.request<Coupon[]>('/admin/platform-coupons')]); setRows(nextRows); setProducts(nextProducts.items); setCoupons(nextCoupons); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setLoading(false); } }
-  useEffect(() => { void load(); }, []);
-  async function createPromotion() { setBusy(true); setError(''); try { await api.request('/admin/promotions', { method: 'POST', body: JSON.stringify({ productId, name, promotionType: 'PERCENTAGE_OFF', discountPercent: Number(discount), startsAt: new Date(startsAt).toISOString(), endsAt: new Date(endsAt).toISOString(), validWeekdays: [] }) }); setName(''); setDiscount(''); setStartsAt(''); setEndsAt(''); setVendorFormOpen(false); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }
-  async function createCoupon(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
+  const updatePromotionForm = <K extends keyof typeof initialPromotion,>(field: K, value: (typeof initialPromotion)[K]) =>
+    setPromotion(current => ({ ...current, [field]: value }));
+  const fixedPromotion = promotion.type === 'FLAT_OFF';
+  const conditionLabel = conditionLabels[promotion.type];
+  async function load() {
+    setLoading(true); setError('');
+    try {
+      const [nextRows, nextCoupons] = await Promise.all([
+        showVendorPromotions ? api.request<Promotion[]>('/admin/promotions') : Promise.resolve([]),
+        api.request<Coupon[]>('/admin/platform-coupons'),
+      ]);
+      setRows(nextRows); setCoupons(nextCoupons);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setLoading(false); }
+  }
+  async function refreshVendorPromotions() {
     setBusy(true);
     setError('');
     try {
+      setRows(await api.request<Promotion[]>('/admin/promotions'));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const followLink = () => setCouponLedger(couponLedgerLocation());
+    window.addEventListener('popstate', followLink);
+    return () => window.removeEventListener('popstate', followLink);
+  }, []);
+
+  function openCouponLedger(id: string | null, recordId: string | null = null) {
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set('couponId', id);
+    else url.searchParams.delete('couponId');
+    if (id && recordId) url.searchParams.set('redemptionId', recordId);
+    else url.searchParams.delete('redemptionId');
+    window.history.replaceState(window.history.state, '', url);
+    setCouponLedger(id ? { id, recordId } : null);
+  }
+
+  useEffect(() => {
+    if (couponFormOpen) couponStart.current?.focus();
+  }, [couponFormOpen]);
+  useEffect(() => {
+    if (notice && 'coupon' in notice) receipt.current?.focus();
+  }, [notice]);
+  async function createPromotion(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !canEditVendorPromotions || !promotionProduct) return;
+    const { name, type, discount, condition, startsAt, endsAt, weekdays } = promotion;
+    if (!startsAt || !endsAt || endsAt < startsAt) {
+      setError('Choose the first and last activity dates in order.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice(undefined);
+    try {
+      const created = await api.request<{ publicCode: string }>('/admin/promotions', {
+        method: 'POST',
+        body: JSON.stringify({
+          productId: promotionProduct.id, name: name.trim(), promotionType: type,
+          discountPercent: fixedPromotion ? undefined : Number(discount),
+          discountAmount: fixedPromotion ? Number(discount) : undefined,
+          conditionValue: conditionLabel ? Number(condition) : undefined,
+          startsAt, endsAt, validWeekdays: weekdays,
+        }),
+      });
+      setNotice({ message: `${name.trim()} (${created.publicCode}) created.` });
+      setPromotion(initialPromotion);
+      setPromotionProduct(undefined);
+      setVendorFormOpen(false);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function createCoupon(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !canProposeCoupon) return;
+    if (!coupon.always && (!coupon.startsAt || !coupon.endsAt || coupon.startsAt > coupon.endsAt)) {
+      setError('Choose a start and end date in order, or select Always valid.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice(undefined);
+    try {
       const { always, startsAt, endsAt, maxRedemptions, discountCap, minimumOrder, ...terms } = coupon;
-      await api.request('/admin/platform-coupons', { method: 'POST', body: JSON.stringify({
+      const submitted = await api.request<CouponSubmission>('/admin/platform-coupons', { method: 'POST', body: JSON.stringify({
         ...terms,
         code: terms.code.trim().toUpperCase(),
         discountCap: terms.discountType === 'PERCENT' && discountCap ? discountCap : undefined,
@@ -137,6 +292,8 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
       }) });
       setCoupon(initialCoupon);
       setCouponFormOpen(false);
+      setNotice({ coupon: submitted });
+      window.dispatchEvent(new Event('voya:approvals-changed'));
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -168,11 +325,11 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
     setBusy(true);
     setError('');
     setPauseError('');
-    setNotice('');
+    setNotice(undefined);
     try {
       await api.request(`/admin/promotions/${row.id}`, { method: 'PATCH', body: JSON.stringify({ active, reason }) });
       pauseDialog.current?.close();
-      setNotice(active ? 'Promotion resumed.' : 'Promotion paused. The vendor can see your reason in their portal.');
+      setNotice({ message: active ? 'Promotion resumed.' : 'Promotion paused. The vendor can see your reason in their portal.' });
       await load();
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -182,22 +339,28 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
       setBusy(false);
     }
   }
-  return <div className="admin-products-page">
+  return <div className="admin-products-page admin-promotions">
     <div className="admin-hero">
       <div><h2>Promotions</h2><p className="muted">{showVendorPromotions ? 'Coupons Voya funds, and promotions vendors run on their own products.' : 'Coupons funded by Voya.'}</p></div>
-      {canProposeCoupon && <button className="btn primary" aria-expanded={couponFormOpen} onClick={() => setCouponFormOpen(!couponFormOpen)}>{couponFormOpen ? 'Close coupon form' : '+ New coupon'}</button>}
+      {canProposeCoupon && <button type="button" className="btn primary" aria-expanded={couponFormOpen} disabled={busy}
+        onClick={() => setCouponFormOpen(open => !open)}>{couponFormOpen ? 'Close coupon form' : '+ New coupon'}</button>}
     </div>
     {error && <div role="alert"><ErrorBox error={error} /></div>}
-    {notice && <div className="alert success" role="status">{notice}</div>}
-    <Panel title="Voya coupons">
+    {notice && <div className="alert success coupon-submission-receipt" role="status" ref={receipt} tabIndex={-1}>
+      {'coupon' in notice ? <>
+        <strong>{notice.coupon.code}</strong>{notice.coupon.publicCode && ` (${notice.coupon.publicCode})`} submitted for approval.
+        {canOpenCouponQueue && <> <a href={couponReviewHref(notice.coupon.id)}>View in Work queue</a></>}
+      </> : notice.message}
+    </div>}
+    <Panel title="Voya coupons" className="admin-promotion-panel">
       {canProposeCoupon && couponFormOpen && <>
         <p className="muted">A different Super Admin reviews this coupon in the Work queue.</p>
         <form className="form-grid three" onSubmit={event => void createCoupon(event)}>
-          <label className="field"><span>Public code</span><input required minLength={3} maxLength={40}
+          <label className="field"><span>Public code</span><input ref={couponStart} required minLength={3} maxLength={40}
             value={coupon.code} onChange={event => updateCoupon('code', event.target.value.toUpperCase())} placeholder="GOAFEST" /></label>
           <label className="field"><span>Name</span><input required minLength={2} maxLength={160}
             value={coupon.name} onChange={event => updateCoupon('name', event.target.value)} placeholder="Goa festival offer" /></label>
-          <label className="field"><span>Discount type</span><select value={coupon.discountType} onChange={event => updateCoupon('discountType', event.target.value)}>
+          <label className="field"><span>Discount type</span><select aria-label="Discount type" value={coupon.discountType} onChange={event => updateCoupon('discountType', event.target.value)}>
             <option value="PERCENT">Percent off</option><option value="FIXED">Fixed amount off</option></select></label>
           <label className="field"><span>{coupon.discountType === 'PERCENT' ? 'Discount (%)' : 'Discount (₹)'}</span>
             <input required aria-label="Discount value" type="number" min=".01" step=".01" max={coupon.discountType === 'PERCENT' ? 100 : 9999999999.99}
@@ -225,7 +388,10 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
         </form>
       </>}
       {loading ? <Loading /> : <div className="table-wrap admin-coupon-table">
-        <table><thead><tr><th>Code</th><th>Offer</th><th>Channels</th><th>Valid</th><th>Budget used</th><th>Status</th><th /></tr></thead>
+        <table><thead><tr>
+          <th scope="col">Code</th><th scope="col">Offer</th><th scope="col">Channels</th><th scope="col">Valid</th>
+          <th scope="col" className="num">Budget used</th><th scope="col">Status</th>
+        </tr></thead>
           <tbody>{coupons.map(row => {
             const offer = row.discountType === 'PERCENT' ? row.discountValue + '% off' : couponMoney.format(Number(row.discountValue)) + ' off';
             const cap = row.discountCap != null && 'max ' + couponMoney.format(Number(row.discountCap));
@@ -240,7 +406,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
               <td>{[offer, cap, minimum, row.firstBookingOnly && 'first booking'].filter(Boolean).join(' · ')}</td>
               <td>Website &amp; app</td>
               <td>{row.startsAt && row.endsAt ? couponDate.format(new Date(row.startsAt)) + ' – ' + couponDate.format(new Date(row.endsAt)) : 'Always'}</td>
-              <td className="admin-coupon-budget">{row.budgetUsed == null
+              <td className="admin-coupon-budget num">{row.budgetUsed == null
                 ? Number(row.verifiedCount) > 0 ? `${formatCouponBudget(row.verifiedSpend)} verified` : 'Spend unavailable'
                 : formatCouponBudget(row.budgetUsed)}
                 {row.budgetAmount == null ? <small>Budget not set</small> : ' / ' + formatCouponBudget(row.budgetAmount)}
@@ -251,16 +417,16 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
               </td>
               <td>{limit === status ? <span className="badge coupon-limit-status">{status}</span> : <Badge value={status} />}
                 {row.status === 'REJECTED' && row.decisionReason && <small>{row.decisionReason}</small>}
-              </td>
-              <td className="status-actions">
+                <div className="status-actions promotion-row-actions">
                 {['ACTIVE', 'PAUSED'].includes(row.status) && <button className="btn small" type="button"
-                  aria-label={`Redemptions for ${row.code}`} onClick={() => setCouponLedger({ id: row.id, recordId: null })}>
+                  aria-label={`Redemptions for ${row.code}`} onClick={() => openCouponLedger(row.id)}>
                   Redemptions{Boolean(row.pendingRedemptions) && ` (${row.pendingRedemptions} to review)`}
                 </button>}
                 {canOpenCouponQueue && row.status === 'PENDING_APPROVAL' && <a className="btn small"
-                  href={import.meta.env.BASE_URL + 'admin/approvals?' + new URLSearchParams({ type: 'PLATFORM_COUPON', couponReview: row.id })}>Review coupon</a>}
+                  href={couponReviewHref(row.id)}>Review coupon</a>}
                 {canManageCoupon && status !== 'Ended' && row.status === 'ACTIVE' && <button className="btn small" disabled={busy} onClick={() => void setCouponStatus(row, 'PAUSED')}>Pause</button>}
                 {canManageCoupon && status !== 'Ended' && row.status === 'PAUSED' && <button className="btn small" disabled={busy || Boolean(limit)} onClick={() => void setCouponStatus(row, 'ACTIVE')}>Resume</button>}
+                </div>
               </td>
             </tr>;
           })}</tbody>
@@ -268,21 +434,58 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
         {!coupons.length && <div className="empty">No platform coupons found.</div>}
       </div>}
     </Panel>
-    {ledgerCoupon && <AdminCouponRedemptions key={ledgerCoupon.id} coupon={ledgerCoupon} initialRecordId={couponLedger?.recordId}
+    {ledgerCoupon && <AdminCouponRedemptions key={ledgerCoupon.id} coupon={ledgerCoupon} recordId={couponLedger?.recordId}
       canReport={canProposeCoupon} canReview={canManageCoupon} currentUserId={currentUserId}
-      onClose={() => setCouponLedger(null)} refreshCoupons={async () => setCoupons(await api.request<Coupon[]>('/admin/platform-coupons'))} />}
-    {showVendorPromotions && <Panel title="Vendor promotions" action={canEditVendorPromotions && <button className="btn small" aria-expanded={vendorFormOpen} onClick={() => setVendorFormOpen(!vendorFormOpen)}>{vendorFormOpen ? 'Close promotion form' : '+ New vendor promotion'}</button>}>
-      {vendorFormOpen && canEditVendorPromotions && <div className="form-grid five"><label className="field"><span>Product</span><select aria-label="Product" value={productId} onChange={(e) => setProductId(e.target.value)}><option value="">Select product</option>{products.map((item) => <option key={item.id} value={item.id}>{item.vendor.name} · {item.name || item.productCode}</option>)}</select></label><label className="field"><span>Name</span><input value={name} onChange={(e) => setName(e.target.value)} /></label><label className="field"><span>Discount %</span><input type="number" min="1" max="100" value={discount} onChange={(e) => setDiscount(e.target.value)} /></label><DateTimePicker label="Starts" required value={startsAt} onChange={setStartsAt} /><DateTimePicker label="Ends" required value={endsAt} onChange={setEndsAt} /><button className="btn primary" disabled={busy || !productId || !name.trim() || !discount || !startsAt || !endsAt} onClick={() => void createPromotion()}>Create</button></div>}{loading ? <Loading /> : <div className="table-wrap"><table><thead><tr><th>Promotion</th><th>Vendor</th><th>Discount</th><th>Valid</th><th>Bookings</th><th>Status</th><th /></tr></thead>
+      onRecordChange={recordId => openCouponLedger(ledgerCoupon.id, recordId)}
+      onClose={() => openCouponLedger(null)} refreshCoupons={async () => setCoupons(await api.request<Coupon[]>('/admin/platform-coupons'))} />}
+    {showVendorPromotions && <Panel title="Vendor promotions" className="admin-promotion-panel" action={<div className="row-actions">
+      {rows.some(row => row.pauseEmail) && <button className="btn small" type="button" disabled={busy || loading} onClick={() => void refreshVendorPromotions()}>Refresh vendor email status</button>}
+      {canEditVendorPromotions && <button className="btn small" aria-expanded={vendorFormOpen} onClick={() => setVendorFormOpen(!vendorFormOpen)}>{vendorFormOpen ? 'Close promotion form' : '+ New vendor promotion'}</button>}
+    </div>}>
+      {vendorFormOpen && canEditVendorPromotions && <form className="form-grid four" aria-label="New vendor promotion" onSubmit={event => void createPromotion(event)}>
+        <PromotionProductField selected={promotionProduct} onSelect={setPromotionProduct} />
+        <label className="field"><span>Name</span><input required value={promotion.name} onChange={e => updatePromotionForm('name', e.target.value)} /></label>
+        <label className="field"><span>Promotion type</span><select value={promotion.type} onChange={e =>
+          setPromotion(current => ({ ...current, type: e.target.value, condition: '' }))}>
+          {promotionTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select></label>
+        <label className="field"><span>{fixedPromotion ? 'Amount off' : 'Discount %'}</span>
+          <input type="number" required min="0.01" max={fixedPromotion ? undefined : 100} step="0.01"
+            value={promotion.discount} onChange={e => updatePromotionForm('discount', e.target.value)} />
+        </label>
+        {conditionLabel && <label className="field"><span>{conditionLabel}</span><input type="number" min={1} step={1} required
+          value={promotion.condition} onChange={e => updatePromotionForm('condition', e.target.value)} /></label>}
+        <Field label="First activity date"><SharedDatePicker ariaLabel="First activity date" required
+          value={promotion.startsAt} onChange={value => updatePromotionForm('startsAt', value)} /></Field>
+        <Field label="Last activity date"><SharedDatePicker ariaLabel="Last activity date" required min={promotion.startsAt}
+          value={promotion.endsAt} onChange={value => updatePromotionForm('endsAt', value)} /></Field>
+        <fieldset className="admin-promotion-weekdays">
+          <legend>Activity weekdays (any day if none selected)</legend>
+          {Object.entries(weekdayNames).map(([code, label]) => <label key={code}><input type="checkbox" value={code}
+            checked={promotion.weekdays.includes(code)} onChange={e => setPromotion(current => ({ ...current,
+              weekdays: e.target.checked ? [...current.weekdays, code] : current.weekdays.filter(day => day !== code),
+            }))} /> {label}</label>)}
+        </fieldset>
+        <div><button type="submit" className="btn primary" disabled={busy || !promotionProduct || !promotion.name.trim() || !promotion.startsAt || !promotion.endsAt}>Create promotion</button></div>
+      </form>}
+      {loading ? <Loading /> : <div className="table-wrap"><table><thead><tr><th scope="col">Promotion</th><th scope="col">Vendor</th><th scope="col">Discount</th><th scope="col" className="num">Bookings</th><th scope="col">Status</th><th scope="col" aria-label="Actions" /></tr></thead>
         <tbody>{rows.map((row) => {
           const status = offerStatus(row.draft ? 'Draft' : row.active ? 'Live' : row.adminPauseReason ? 'Paused by Voya' : 'Paused', row.bookingStartsAt ?? null, row.endsAt);
           const displayStatus = status !== 'Draft' && row.bookingEndsAt && Date.parse(row.bookingEndsAt) < Date.now() ? 'Ended' : status;
+          const exhausted = row.active && row.bookingLimitReached && !['Draft', 'Ended'].includes(displayStatus);
           return <tr key={row.id}>
             <td><b>{row.name}</b><small>{row.productName} · {row.productCode}</small>
               {row.publicCode && <button className="btn small" aria-label={`Copy ${row.publicCode}`} onClick={() => void navigator.clipboard.writeText(row.publicCode!)}>{row.publicCode} · Copy</button>}
             </td>
-            <td>{row.vendorName}</td><td>{vendorDiscount(row)}</td>
-            <td>{row.startsAt && row.endsAt ? `${couponDate.format(new Date(row.startsAt))} – ${couponDate.format(new Date(row.endsAt))}` : 'Dates not set'}</td>
-            <td>{row.bookings}</td><td><Badge value={displayStatus} />{row.adminPauseReason && <small>{row.adminPauseReason}</small>}</td>
+            <td>{row.vendorName}</td><td>{vendorDiscount(row)}
+              <small>{promotionDates(row)}</small></td>
+            <td className="num">{row.bookings.toLocaleString('en-IN')}
+              {row.maxDiscountedBookings != null && <small>Limit {row.maxDiscountedBookings.toLocaleString('en-IN')}</small>}
+            </td>
+            <td>{exhausted ? <span className="badge promotion-limit-status">Use limit reached</span> : <Badge value={displayStatus} />}
+              {row.adminPauseReason && <small>{row.adminPauseReason}</small>}
+              {row.pauseEmail && <small>{pauseEmailStatus(row.pauseEmail)}</small>}
+            </td>
             <td>{canEditVendorPromotions && !row.draft && displayStatus !== 'Ended' && <button className="btn small" disabled={busy} onClick={() => row.active ? openPause(row) : void updatePromotion(row, true)}>{row.active ? 'Pause' : 'Resume'}</button>}</td>
           </tr>;
         })}</tbody></table>{!rows.length && <div className="empty">No vendor promotions found.</div>}</div>}</Panel>}

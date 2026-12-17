@@ -1,0 +1,13 @@
+ALTER TABLE "ReportSchedule"
+  ADD COLUMN "channel" TEXT NOT NULL DEFAULT 'EMAIL',
+  ADD COLUMN "format" TEXT NOT NULL DEFAULT 'CSV',
+  ADD COLUMN "weekday" TEXT NOT NULL DEFAULT 'Mon',
+  ADD COLUMN "coverage" TEXT NOT NULL DEFAULT 'PREVIOUS',
+  ADD COLUMN "slot" TEXT,
+  ADD COLUMN "includeCancelled" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN "staffId" TEXT;
+
+ALTER TABLE "VendorReportExport"
+  ADD COLUMN "slot" TEXT,
+  ADD COLUMN "includeCancelled" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN "rowCount" INTEGER;

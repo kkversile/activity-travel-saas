@@ -47,7 +47,7 @@ describe('vendor document signatures', () => {
       fileAsset: { create: jest.fn().mockResolvedValue({ id: 'asset' }) },
       vendorDocument: { upsert: jest.fn().mockImplementation(async ({ where, update }: any) => { uploadedTypes.push(where.tenantId_type.type); currentStatus = update.currentStatus; return { id: 'doc-1' }; }) },
       vendorDocumentVersion: {
-        findFirst: jest.fn().mockImplementation(async () => versionNumber ? { versionNumber } : null),
+        findFirst: jest.fn().mockImplementation(async () => versionNumber ? { id: `version-${versionNumber}`, versionNumber } : null),
         create: jest.fn().mockImplementation(async ({ data }: any) => { versionNumber = data.versionNumber; return { id: `version-${versionNumber}`, vendorDocumentId: 'doc-1', versionNumber, status: data.status }; }),
       },
     };
@@ -74,5 +74,22 @@ describe('vendor document signatures', () => {
 
     await service.uploadDocument(user, 'boatLicense', file);
     expect(uploadedTypes).toContain('BOAT_LICENSE');
+
+    prisma.vendorProfile.findUnique.mockResolvedValue({ id: 'profile', tenant: { vendorOnboarding: { status: 'APPROVED' } } });
+    await expect(service.uploadDocument(user, 'boatLicense', file, '2099-12-31', 'version-2')).rejects.toThrow('newer copy');
+    expect(versionNumber).toBe(3);
+    expect(storage.remove).toHaveBeenCalledTimes(1);
   });
+});
+
+it('keeps category retirement checks on the legacy approved profile endpoint', async () => {
+  const tx = {
+    $queryRaw: jest.fn().mockResolvedValueOnce([{status: 'APPROVED'}]).mockResolvedValueOnce([{category:'Camping'}]).mockResolvedValue([]),
+    activityCategory: { findMany: jest.fn().mockResolvedValue([{code:'RETIRED',name:'Retired',active:false,subcategories:[]}]) },
+    vendorProfile: { update: jest.fn() },
+  };
+  const db = { vendorProfile: { findUnique: jest.fn().mockResolvedValue({ category: 'Camping' }) }, $transaction: jest.fn(callback => callback(tx)) };
+  const service = new VendorService(db as any, {} as any, {} as any, {} as any);
+  await expect(service.updateProfile({ sub:'owner', role:'VENDOR', tenantId:'tenant', email:'owner@example.test' }, { category: 'Retired' })).rejects.toThrow('retired');
+  expect(tx.vendorProfile.update).not.toHaveBeenCalled();
 });

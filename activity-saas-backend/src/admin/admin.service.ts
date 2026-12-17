@@ -8,10 +8,11 @@ import { readCatalogueUsage } from './admin-catalogue-usage';
 import { listAdminTaxonomy, readTaxonomyRetirement, setTaxonomyActive } from './admin-taxonomy-retirement';
 import { lockActivityTaxonomy } from '../common/activity-taxonomy-lock';
 import { refreshVendorProductFeeds } from '../distribution/vendor-availability-feed';
-import { readProductFeedStatuses } from '../distribution/product-feed-status';
+import { readProductRegisterFeeds } from '../distribution/product-feed-status';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import type { OutboxStatus } from '@prisma/client';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutRecordType, PayoutReleaseApprovalStatus, PayoutStatus, PlatformCouponStatus, type PlatformCoupon, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
 import { canProposePlatformCoupon, canProposeVendorCommercial, requireApprovalReviewer } from '../common/work-queue-approval-roles';
@@ -38,18 +39,23 @@ import type { AgentApplicationDecisionDto, AgentApplicationReviewDto, CreateAdmi
 import { STAFF_ROLES, StaffRole } from '../common/staff-roles';
 import { issueStaffSetup, staffDirectoryEntry, staffDirectorySelect } from './admin-staff';
 import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-review';
+import { agencyApplicationReady, agencyOwnerCounts, isAwaitingAgencyOwner, isOpenAgencyApplication } from './agent-application-readiness';
 import { platformCouponActivationBlocker, readPlatformCouponUsage } from './platform-coupon-usage';
+import { canSelfApproveDemoCoupon } from './demo-coupon-approval';
 import { readAdminDashboard } from './admin-dashboard';
+import { readAdminOperationalAlerts } from './admin-operational-alerts';
+import { readAdminNavigationCounts } from './admin-navigation-counts';
 import { readVendorDirectory } from './vendor-directory';
+import { canManageVendorAgreementRecord } from '../vendor-tools/vendor-agreement-record.service';
 import { productionBookingSql, productionBookingWhere } from '../common/booking-reporting';
-import { platformSettingsSnapshot, platformTemplates, previewPlatformTemplate, updatePlatformControls, updatePlatformTemplate } from './admin-platform-settings';
-import type { CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
+import { supplyContacts, updateSupplyContact, platformSettingsSnapshot, platformTemplates, previewPlatformTemplate, updatePlatformControls, updatePlatformTemplate } from './admin-platform-settings';
+import type { SupplyContactDto, CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
 import { AuditFilters, listAdminAudit } from './admin-audit-query';
 import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
 import { promotionModerationEvent } from '../common/notification-templates';
-import { latestAgentCreditStatement, summarizeAgentCredit } from './agent-credit-aging';
+import { agentCreditStatementEvidence, latestAgentCreditStatement, summarizeAgentCredit } from './agent-credit-aging';
 import { addVendorStaffNote, listVendorStaffNotes } from './vendor-staff-notes';
-import { activeSupplyManager, supplyManagerChoices, vendorInvitationPhone } from './vendor-invitation';
+import { activeSupplyManager, canAssignSupplyManager, supplyManagerChoices, vendorInvitationPhone } from './vendor-invitation';
 import { vendorSetupUrl } from '../common/vendor-portal-url';
 import { CommercialService } from '../commercial/commercial.service';
 import { readAdminProductQuotes } from './admin-product-quotes';
@@ -96,6 +102,13 @@ export class AdminService {
   private assertSuperAdmin(actor: AuthUser) {
     if (actor.role !== UserRole.SUPER_ADMIN)
       throw new ForbiddenException('Only a Super Admin can manage platform accounts');
+  }
+
+  supplyContacts() { return supplyContacts(this.prisma); }
+
+  saveSupplyContact(actor: AuthUser, dto: SupplyContactDto) {
+    this.assertSuperAdmin(actor);
+    return updateSupplyContact(this.prisma, this.audit, actor, dto);
   }
 
   platformControls() { return platformSettingsSnapshot(this.prisma); }
@@ -244,17 +257,17 @@ export class AdminService {
     const cities = new Set(products.map((row) => row.cityName).filter(Boolean)).size;
     const pois = new Set(variants.flatMap((row) => row.pointsOfInterest || []).filter(Boolean)).size;
     return [
-      { key: 'categories', title: 'Categories & tags', detail: `${categories} categories · ${subcategories} active subcategories`, route: '/admin/products' },
-      { key: 'cities', title: 'Cities & POIs', detail: `${cities} cities · ${pois} linked points of interest`, route: '/admin/products' },
-      { key: 'cancellation', title: 'Cancellation templates', detail: `${cancellationRules} persisted cancellation rules`, route: '/admin/settings' },
+      { key: 'categories', title: 'Categories & tags', detail: `${categories} categories · ${subcategories} active subcategories`, route: '/admin/catalogue' },
+      { key: 'cities', title: 'Cities & POIs', detail: `${cities} cities · ${pois} linked points of interest`, route: '/admin/locations' },
+      { key: 'cancellation', title: 'Cancellation rules', detail: `${cancellationRules} persisted cancellation rules`, route: null },
       { key: 'rejection', title: 'Rejection reasons', detail: 'Recorded through approval and audit decisions', route: '/admin/approvals' },
       { key: 'documents', title: 'Document rules', detail: 'Vendor KYC and licence requirements are managed in onboarding', route: '/admin/vendors' },
       { key: 'agents', title: 'Agent tiers', detail: 'Tier thresholds, commission and credit defaults', route: '/admin/agents' },
       { key: 'tax', title: 'Tax settings', detail: `${taxRules} active tax pricing rules`, route: '/admin/commercial' },
       { key: 'gateway', title: 'Payment gateway', detail: 'Collection mode and base currency', route: '/admin/settlements' },
-      { key: 'notifications', title: 'Notification templates', detail: 'Operational notifications are recorded by workflow services', route: '/admin/developer-notes' },
-      { key: 'api', title: 'API partners', detail: `${channels} active distribution channels`, route: '/admin/developer-notes' },
-      { key: 'content', title: 'Content guidelines', detail: `${content.terms.length} default terms · ${content.howToRedeem.length} redemption instructions`, route: '/admin/settings' },
+      { key: 'notifications', title: 'Notification templates', detail: 'Edit and preview operational email templates', route: '/admin/settings#notification-templates' },
+      { key: 'api', title: 'API partners', detail: `${channels} active distribution channels`, route: '/admin/distribution' },
+      { key: 'content', title: 'Content guidelines', detail: `${content.terms.length} default terms · ${content.howToRedeem.length} redemption instructions`, route: '/admin/settings#activity-content' },
       { key: 'blackouts', title: 'Holidays & blackouts', detail: `${scheduleExceptions} persisted schedule exceptions`, route: '/admin/products' },
     ];
   }
@@ -296,10 +309,24 @@ export class AdminService {
   async promotions() {
     const rows = await this.prisma.promotion.findMany({ include: { product: { include: { currentRevision: { select: { productName: true } }, tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: [{ active: 'desc' }, { startsAt: 'desc' }] });
     const ids = rows.map(row => row.id);
-    const [codes, impact] = await Promise.all([
+    const paused = rows.filter(row => !row.active && row.adminPauseReason).map(row => row.id);
+    const [codes, impact, pauseEmails] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.PROMOTION, ids),
       vendorPromotionImpact(this.prisma, ids),
+      paused.length ? this.prisma.$queryRaw<Array<{ promotionId: string; status: OutboxStatus; accepted: boolean }>>`
+        SELECT DISTINCT ON (event."aggregateId") event."aggregateId" AS "promotionId", event.status::text,
+          CASE WHEN jsonb_typeof(event.payload->'reviewEmailReceipts') = 'array'
+            THEN jsonb_array_length(event.payload->'reviewEmailReceipts') > 0 ELSE FALSE END AS accepted
+        FROM "OutboxEvent" event
+        JOIN "Promotion" promotion ON promotion.id = event."aggregateId"
+        JOIN "Product" product ON product.id = promotion."productId" AND product."tenantId" = event."tenantId"
+        WHERE event."aggregateType" = 'Promotion' AND event."eventType" = ${promotionModerationEvent}
+          AND event."aggregateId" IN (${Prisma.join(paused)}) AND NOT promotion.active
+          AND event.payload->'active' = 'false'::jsonb AND event.payload->>'reason' = promotion."adminPauseReason"
+        ORDER BY event."aggregateId", event."createdAt" DESC, event.id DESC
+      ` : Promise.resolve([]),
     ]);
+    const pauseEmailByPromotion = new Map(pauseEmails.map(({ promotionId, status, accepted }) => [promotionId, { status, accepted }]));
     return rows.map(row => ({
       id: row.id, publicCode: codes.get(row.id) ?? null, name: row.name, productId: row.productId,
       productName: row.product.currentRevision?.productName || row.product.productCode, productCode: row.product.productCode,
@@ -309,16 +336,57 @@ export class AdminService {
       startsAt: row.startsAt, endsAt: row.endsAt, bookingStartsAt: row.bookingStartsAt, bookingEndsAt: row.bookingEndsAt,
       validWeekdays: row.validWeekdays, stackWithPlatform: row.stackWithPlatform, fundingOwner: row.fundingOwner,
       maxDiscountedBookings: row.maxDiscountedBookings, bookings: impact.get(row.id)?.bookings ?? 0,
+      bookingLimitReached: row.maxDiscountedBookings != null && (impact.get(row.id)?.limitUses ?? 0) >= row.maxDiscountedBookings,
       active: row.active, draft: row.draft, adminPauseReason: row.adminPauseReason,
+      pauseEmail: row.adminPauseReason ? pauseEmailByPromotion.get(row.id) ?? null : null,
     }));
   }
 
   async createPromotion(actor: AuthUser, input: Record<string, unknown>) {
-    const productId = String(input.productId || ''); const name = String(input.name || '').trim(); const promotionType = String(input.promotionType || 'PERCENTAGE_OFF').toUpperCase(); const discountPercent = Number(input.discountPercent || 0); const discountAmount = input.discountAmount == null || input.discountAmount === '' ? null : Number(input.discountAmount); const startsAt = new Date(String(input.startsAt || '')); const endsAt = new Date(String(input.endsAt || '')); const validWeekdays = Array.isArray(input.validWeekdays) ? input.validWeekdays.map(String) : [];
-    if (!productId || !name || !['PERCENTAGE_OFF', 'FLAT_OFF', 'EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(promotionType) || (promotionType === 'FLAT_OFF' ? (!Number.isFinite(discountAmount) || (discountAmount as number) <= 0) : (!Number.isFinite(discountPercent) || discountPercent <= 0 || discountPercent > 100)) || Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || endsAt <= startsAt || validWeekdays.some((day) => !['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].includes(day))) throw new ConflictException('Provide a valid promotion type, discount, date window and weekdays.');
-    const product = await this.prisma.product.findUnique({ where: { id: productId }, select: { id: true, tenantId: true } }); if (!product) throw new NotFoundException('Product not found.');
-    const overlap = await this.prisma.promotion.findFirst({ where: { productId, active: true, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } }, select: { id: true } }); if (overlap) throw new ConflictException('An active promotion already overlaps this product and date window.');
-    return this.prisma.$transaction(async (tx) => { const row = await tx.promotion.create({ data: { productId, name, promotionType, discountPercent: promotionType === 'FLAT_OFF' ? 0 : discountPercent, discountAmount, startsAt, endsAt, validWeekdays, stackWithPlatform: Boolean(input.stackWithPlatform), fundingOwner: String(input.fundingOwner || 'SUPPLIER'), maxDiscountedBookings: input.maxDiscountedBookings ? Number(input.maxDiscountedBookings) : undefined } }); const publicCode = await allocatePublicCode(tx, PublicEntity.PROMOTION, 'PRM-', 4); await ensurePublicIdentifier(tx, PublicEntity.PROMOTION, row.id, publicCode); await this.audit.write(tx, { actor, tenantId: product.tenantId, action: 'ADMIN_PROMOTION_CREATED', entityType: 'Promotion', entityId: row.id, afterState: { publicCode, productId, name, promotionType, discountPercent, discountAmount, startsAt, endsAt } }); return { ...row, publicCode }; });
+    const productId = String(input.productId || '');
+    const name = String(input.name || '').trim();
+    const promotionType = String(input.promotionType || 'PERCENTAGE_OFF').toUpperCase();
+    const conditional = ['EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(promotionType);
+    const conditionValue = conditional ? Number(input.conditionValue) : null;
+    const discountPercent = Number(input.discountPercent || 0);
+    const discountAmount = input.discountAmount == null || input.discountAmount === '' ? null : Number(input.discountAmount);
+    const fixed = promotionType === 'FLAT_OFF' || (conditional && discountAmount != null && discountPercent === 0);
+    const discountValue = fixed ? discountAmount : discountPercent;
+    const startsAt = new Date(String(input.startsAt || ''));
+    const endsAtInput = String(input.endsAt || '');
+    const endsAt = new Date(endsAtInput);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(endsAtInput)) endsAt.setUTCHours(23, 59, 59, 999);
+    const validWeekdays = Array.isArray(input.validWeekdays) ? [...new Set(input.validWeekdays.map(String))] : [];
+    const maxDiscountedBookings = input.maxDiscountedBookings == null || input.maxDiscountedBookings === ''
+      ? null : Number(input.maxDiscountedBookings);
+    if (!productId || !name || (!conditional && !['PERCENTAGE_OFF', 'FLAT_OFF'].includes(promotionType)) ||
+        discountValue == null || !Number.isFinite(discountValue) || discountValue <= 0 || (!fixed && discountValue > 100) ||
+        !(endsAt > startsAt) || validWeekdays.some(day => !['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].includes(day))) {
+      throw new ConflictException('Provide a valid promotion type, discount, activity dates and weekdays.');
+    }
+    if (conditional && (conditionValue == null || !Number.isInteger(conditionValue) || conditionValue < 1 || conditionValue > 2_147_483_647)) {
+      throw new BadRequestException('Enter a positive whole number for the booking condition.');
+    }
+    if (maxDiscountedBookings != null && (!Number.isInteger(maxDiscountedBookings) || maxDiscountedBookings < 1 || maxDiscountedBookings > 2_147_483_647)) {
+      throw new BadRequestException('Enter a positive whole number for the discounted booking limit.');
+    }
+    const terms = { productId, name, promotionType, discountPercent: fixed ? 0 : discountPercent,
+      discountAmount: fixed ? discountAmount : null, conditionValue, startsAt, endsAt, validWeekdays,
+      stackWithPlatform: Boolean(input.stackWithPlatform), fundingOwner: String(input.fundingOwner || 'SUPPLIER'), maxDiscountedBookings };
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Product" WHERE id = ${productId} FOR UPDATE`;
+      const product = await tx.product.findFirst({ where: { id: productId, deletedAt: null }, select: { tenantId: true } });
+      if (!product) throw new NotFoundException('Product not found.');
+      const overlap = await tx.promotion.findFirst({ where: { productId, active: true, draft: false,
+        startsAt: { lte: endsAt }, endsAt: { gte: startsAt } }, select: { id: true } });
+      if (overlap) throw new ConflictException('An active promotion already overlaps this product and activity dates.');
+      const row = await tx.promotion.create({ data: terms });
+      const publicCode = await allocatePublicCode(tx, PublicEntity.PROMOTION, 'PRM-', 4);
+      await ensurePublicIdentifier(tx, PublicEntity.PROMOTION, row.id, publicCode);
+      await this.audit.write(tx, { actor, tenantId: product.tenantId, action: 'ADMIN_PROMOTION_CREATED',
+        entityType: 'Promotion', entityId: row.id, afterState: { publicCode, ...terms } });
+      return { ...row, publicCode };
+    });
   }
 
   async updatePromotion(actor: AuthUser, id: string, input: Record<string, unknown>) {
@@ -341,9 +409,10 @@ export class AdminService {
         throw new ConflictException('Only current or scheduled promotions can be paused or resumed.');
       }
       if (active && existing.startsAt && existing.endsAt) {
+        await tx.$queryRaw`SELECT id FROM "Product" WHERE id = ${existing.productId} FOR UPDATE`;
         const overlaps = await tx.promotion.findFirst({
           where: { id: { not: id }, productId: existing.productId, active: true, draft: false,
-            startsAt: { lt: existing.endsAt }, endsAt: { gt: existing.startsAt } },
+            startsAt: { lte: existing.endsAt }, endsAt: { gte: existing.startsAt } },
           select: { id: true },
         });
         if (overlaps) throw new ConflictException('An active promotion already overlaps this product and activity window.');
@@ -439,7 +508,8 @@ export class AdminService {
       const existing = await tx.platformCoupon.findUnique({ where: { id } });
       if (!existing) throw new NotFoundException('Platform coupon not found.');
       if (existing.status !== PlatformCouponStatus.PENDING_APPROVAL) throw new ConflictException('This coupon is no longer awaiting approval.');
-      if (existing.createdById === actor.sub) throw new ConflictException('A different Super Admin must review this coupon.');
+      const demoSelfApproval = decision === 'APPROVE' && canSelfApproveDemoCoupon(actor, existing);
+      if (existing.createdById === actor.sub && !demoSelfApproval) throw new ConflictException('A different Super Admin must review this coupon.');
       if (decision === 'APPROVE') await this.requireCouponCapacity(tx, existing);
       const status = decision === 'APPROVE' ? PlatformCouponStatus.ACTIVE : PlatformCouponStatus.REJECTED;
       const update = await tx.platformCoupon.updateMany({ where: { id, status: PlatformCouponStatus.PENDING_APPROVAL },
@@ -448,7 +518,8 @@ export class AdminService {
       const row = await tx.platformCoupon.findUniqueOrThrow({ where: { id } });
       const publicCode = await publicIdentifier(tx, PublicEntity.PLATFORM_COUPON, id);
       await this.audit.write(tx, { actor, action: decision === 'APPROVE' ? 'PLATFORM_COUPON_APPROVED' : 'PLATFORM_COUPON_REJECTED',
-        entityType: 'PlatformCoupon', entityId: id, reason, beforeState: { status: existing.status }, afterState: { publicCode, status } });
+        entityType: 'PlatformCoupon', entityId: id, reason, beforeState: { status: existing.status }, afterState: { publicCode, status },
+        ...(demoSelfApproval ? { metadata: { demoSelfApproval: true } } : {}) });
       return { ...row, publicCode };
     });
   }
@@ -555,7 +626,7 @@ export class AdminService {
   }
 
   private assertVendorInvitationAccess(actor: AuthUser) {
-    if (!canProposeVendorCommercial(actor) || !hasPermission(actor, 'vendor.profile.edit')) {
+    if (!canAssignSupplyManager(actor)) {
       throw new ForbiddenException('Only Supply and authorized admins can invite vendors.');
     }
   }
@@ -758,7 +829,7 @@ export class AdminService {
     });
   }
 
-  async agents(includeContacts = true) {
+  async agents(includeContacts = true, includeCreditStatement = false) {
     const now = new Date(); const since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
     const agents = await this.prisma.tenant.findMany({
       where: { kind: TenantKind.TRAVEL_AGENT }, select: {
@@ -769,7 +840,7 @@ export class AdminService {
           walletBalance: true, creditOutstanding: true, markupAllowedPercent: true,
         } },
         agentCreditStatements: latestAgentCreditStatement,
-        _count: { select: { agentCreditStatements: { where: { status: 'PENDING' } } } },
+        _count: { select: { ...agencyOwnerCounts, agentCreditStatements: { where: { status: 'PENDING' } } } },
         users: { select: { active: true, organizationRole: true, lastLoginAt: true, ...(includeContacts && { id: true, email: true, fullName: true }) } },
       }, orderBy: { createdAt: 'desc' },
     });
@@ -790,13 +861,17 @@ export class AdminService {
     }
     return agents.map(({ users, agentCreditStatements, _count, ...agent }) => {
       const sales30d = byAgent.get(agent.id) ?? [];
+      const statement = agentCreditStatements?.[0];
+      const balance = agent.agentCommercialProfile?.creditOutstanding;
       const userSummary = (users || []).reduce((summary, account) => ({
         active: summary.active + Number(account.active), total: summary.total + 1,
         lastLoginAt: account.lastLoginAt && (!summary.lastLoginAt || account.lastLoginAt > summary.lastLoginAt)
           ? account.lastLoginAt : summary.lastLoginAt,
       }), { active: 0, total: 0, lastLoginAt: null as Date | null });
       return { ...agent, ...(includeContacts ? { users } : { userSummary }), publicCode: publicCodes.get(agent.id) || null, sales30d,
-        creditAging: summarizeAgentCredit(agentCreditStatements?.[0], agent.agentCommercialProfile?.creditOutstanding, now),
+        awaitingOwner: isOpenAgencyApplication(agent.agentProfile?.verificationStatus) && isAwaitingAgencyOwner(_count),
+        creditAging: summarizeAgentCredit(statement, balance, now),
+        ...(includeCreditStatement && statement && { creditStatementEvidence: agentCreditStatementEvidence(agent.id, statement, balance) }),
         creditStatementPending: Boolean(_count?.agentCreditStatements),
         bookings30d: sales30d.reduce((sum, row) => sum + row.count, 0),
         gmv30d: sales30d.reduce((sum, row) => sum + Number(row.amount), 0) };
@@ -838,23 +913,49 @@ export class AdminService {
       }
       await this.audit.write(tx, { actor, tenantId, entityType: 'Agent', entityId: tenantId,
         action: previous ? 'AGENCY_INVITATION_RENEWED' : 'AGENCY_INVITED' });
-      return { inviteToken, expiresAt };
+      return { inviteToken, expiresAt, tenantId };
     });
   }
 
   async agentActivity(actor: AuthUser, tenantId: string) {
+    const canViewGovernance = hasPermission(actor, 'agent.governance.view');
     const tenant = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.TRAVEL_AGENT }, select: { id: true } });
     if (!tenant) throw new NotFoundException('Travel agent not found');
-    const [ledger, bookings] = await Promise.all([
+    const [ledger, bookings, profile] = await Promise.all([
       this.prisma.agentWalletLedger.findMany({ where: { agentTenantId: tenantId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 5,
-        select: { id: true, createdAt: true, entryType: true, amount: true, balanceAfter: true, paymentMethod: true } }),
+        select: { id: true, createdAt: true, entryType: true, amount: true, balanceAfter: true, paymentMethod: true,
+          ...(canViewGovernance && { reference: true }) } }),
       hasPermission(actor, 'booking.view.admin') ? this.prisma.booking.findMany({
         where: { ...productionBookingWhere, agentTenantId: tenantId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 5,
         select: { id: true, bookingCode: true, serviceDate: true, status: true, amount: true, currency: true },
       }) : null,
+      canViewGovernance ? this.prisma.agentProfile.findUnique({
+        where: { tenantId }, select: { applicationEvidence: true, reviewedBy: { select: { fullName: true } } },
+      }) : null,
     ]);
-    const codes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, bookings?.map(row => row.id) ?? []);
-    return { ledger, bookings: bookings?.map(row => ({ ...row, publicCode: codes.get(row.id) ?? null })) ?? null };
+    const [bookingCodes, ledgerCodes] = await Promise.all([
+      publicIdentifierMap(this.prisma, PublicEntity.BOOKING, bookings?.map(row => row.id) ?? []),
+      canViewGovernance ? publicIdentifierMap(this.prisma, PublicEntity.WALLET_LEDGER, ledger.map(row => row.id)) : null,
+    ]);
+    const evidence = profile?.applicationEvidence;
+    const recordedEvidence = evidence && typeof evidence === 'object' && !Array.isArray(evidence) ? evidence : null;
+    return {
+      ledger: ledgerCodes ? ledger.map(row => ({ ...row, publicCode: ledgerCodes.get(row.id) ?? null })) : ledger,
+      bookings: bookings?.map(row => ({ ...row, publicCode: bookingCodes.get(row.id) ?? null })) ?? null,
+      ...(canViewGovernance && {
+        canOpenWalletLedger: hasPermission(actor, 'settlement.view'),
+        verification: profile ? {
+          reviewerName: profile.reviewedBy?.fullName ?? null,
+          checks: recordedEvidence ? {
+            gstinVerified: typeof recordedEvidence.gstinVerified === 'boolean' ? recordedEvidence.gstinVerified : null,
+            panMatches: typeof recordedEvidence.panMatches === 'boolean' ? recordedEvidence.panMatches : null,
+            membershipVerified: typeof recordedEvidence.membershipVerified === 'boolean' ? recordedEvidence.membershipVerified : null,
+            directorKycVerified: typeof recordedEvidence.directorKycVerified === 'boolean' ? recordedEvidence.directorKycVerified : null,
+            reference: typeof recordedEvidence.reference === 'string' && recordedEvidence.reference.trim() ? recordedEvidence.reference : null,
+          } : null,
+        } : null,
+      }),
+    };
   }
 
   async updateAgentCommercials(actor: AuthUser, tenantId: string, input: { tier?: string; commissionPercent?: number; creditLimit?: number; creditDays?: number; markupAllowedPercent?: number; reason: string }) {
@@ -892,6 +993,7 @@ export class AdminService {
       throw new ForbiddenException('Finance can review credit limit and credit days changes.');
     }
     const now = new Date();
+    const statement = request.tenant.agentCreditStatements?.[0];
     const gmv = await this.prisma.$queryRaw<Array<{ currency: string; amount: string }>>`
       SELECT b.currency, sum(b.amount)::text AS amount
       FROM "Booking" b
@@ -904,7 +1006,10 @@ export class AdminService {
       changes: agentTermChanges(request.proposedConfiguration, profile),
       gmv,
       creditOutstanding: profile?.creditOutstanding.toString() ?? '0',
-      creditAging: summarizeAgentCredit(request.tenant.agentCreditStatements?.[0], profile?.creditOutstanding, now),
+      creditAging: summarizeAgentCredit(statement, profile?.creditOutstanding, now),
+      ...(statement && hasPermission(actor, 'agent.credit.statement.manage') && {
+        creditStatementEvidence: agentCreditStatementEvidence(request.tenantId, statement, profile?.creditOutstanding),
+      }),
     };
   }
 
@@ -954,7 +1059,7 @@ export class AdminService {
 
   async creditAgentWallet(actor: AuthUser, tenantId: string, amountInput: number, reason: string, reference?: string, paymentMethod?: string) {
     const amount = Number(amountInput);
-    if (!Number.isFinite(amount) || amount <= 0 || Math.round(amount * 100) !== amount * 100 || !reason?.trim()) throw new ConflictException('A positive amount with at most two decimal places and a reason are required for a wallet credit.');
+    if (!Number.isFinite(amount) || amount <= 0 || new Prisma.Decimal(amount).decimalPlaces() > 2 || !reason?.trim()) throw new ConflictException('A positive amount with at most two decimal places and a reason are required for a wallet credit.');
     const normalizedPaymentMethod = String(paymentMethod || 'MANUAL').trim().toUpperCase();
     if (!['MANUAL', 'UPI', 'NEFT', 'IMPS', 'BANK_TRANSFER', 'CHEQUE'].includes(normalizedPaymentMethod)) throw new ConflictException('Unsupported wallet payment method.');
     const tenant = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.TRAVEL_AGENT }, select: { id: true } });
@@ -1002,29 +1107,33 @@ export class AdminService {
     });
   }
 
-  async agentWalletLedger() {
+  async agentWalletLedger(agentTenantId?: string, entryId?: string) {
     const rows = await this.prisma.agentWalletLedger.findMany({
+      where: { ...(agentTenantId && { agentTenantId }), ...(entryId && { id: entryId }) },
       include: { agentTenant: { select: { id: true, name: true } } },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       take: 200,
     });
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.WALLET_LEDGER, rows.map((row) => row.id));
     return rows.map((row) => ({ ...row, publicCode: codes.get(row.id) || null }));
   }
   async agentApplicationReview(actor: AuthUser, tenantId: string) {
-    const profile = await this.prisma.agentProfile.findFirst({
+    const application = await this.prisma.agentProfile.findFirst({
       where: { tenantId, tenant: { kind: TenantKind.TRAVEL_AGENT } },
       select: {
         id: true, legalBusinessName: true, verificationStatus: true, updatedAt: true,
         reviewReason: true, reviewedAt: true, applicationEvidence: true, applicationResponse: true,
+        tenant: { select: { _count: { select: agencyOwnerCounts } } },
       },
     });
-    if (!profile) throw new NotFoundException('Agent application not found.');
+    if (!application) throw new NotFoundException('Agent application not found.');
+    const { tenant, ...profile } = application;
+    const open = isOpenAgencyApplication(profile.verificationStatus);
+    const awaitingOwner = open && isAwaitingAgencyOwner(tenant._count);
     const [code, { tiers }] = await Promise.all([
       publicIdentifier(this.prisma, PublicEntity.APPROVAL, 'AGENT:' + profile.id), this.agentTiers(),
     ]);
-    return { ...profile, code, tiers, canReview: hasPermission(actor, 'agent.governance.edit')
-      && (profile.verificationStatus === 'PENDING' || profile.verificationStatus === 'CHANGES_REQUESTED') };
+    return { ...profile, code, tiers, awaitingOwner, canReview: open && !awaitingOwner && hasPermission(actor, 'agent.governance.edit') };
   }
 
   async decideAgentApplication(actor: AuthUser, tenantId: string, decision: AgentApplicationDecisionDto['decision'], input: AgentApplicationReviewDto) {
@@ -1044,10 +1153,15 @@ export class AdminService {
     const eventType = { APPROVE: 'AGENT_APPROVED', REQUEST_DOCUMENTS: 'AGENT_DOCUMENTS_REQUESTED', REJECT: 'AGENT_APPLICATION_REJECTED' }[decision];
     return this.prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "Tenant" WHERE "id" = ${tenantId} FOR UPDATE`;
-      const before = await tx.agentProfile.findFirst({ where: { tenantId, tenant: { kind: TenantKind.TRAVEL_AGENT } } });
+      const before = await tx.agentProfile.findFirst({
+        where: { tenantId, tenant: { kind: TenantKind.TRAVEL_AGENT } },
+        include: { tenant: { select: { _count: { select: agencyOwnerCounts } } } },
+      });
       if (!before) throw new NotFoundException('Agent application not found.');
-      if (before.verificationStatus !== 'PENDING' && before.verificationStatus !== 'CHANGES_REQUESTED')
+      if (!isOpenAgencyApplication(before.verificationStatus))
         throw new ConflictException('This application has already been decided.');
+      if (isAwaitingAgencyOwner(before.tenant._count))
+        throw new ConflictException('The agency owner must accept the invitation before review.');
       if (before.updatedAt.getTime() !== Date.parse(input.expectedUpdatedAt))
         throw new ConflictException('The application changed. Reload it before submitting a decision.');
 
@@ -1159,7 +1273,13 @@ export class AdminService {
   dashboard(actor: AuthUser, period = '30d') {
     return readAdminDashboard(this.prisma, actor, period);
   }
-  async approvals(type?: string, currentUserId?: string, forEscalation = false) {
+  operationalAlerts(actor: AuthUser) {
+    return readAdminOperationalAlerts(this.prisma, actor);
+  }
+  navigationCounts(actor: AuthUser) {
+    return readAdminNavigationCounts(this.prisma, actor);
+  }
+  async approvals(type?: string, currentUserId?: string, forEscalation = false, limit = forEscalation ? null : 100) {
     const normalized = type?.trim().toUpperCase();
     const [vendors, products, agents, refunds, payouts, walletCredits, agentCommercialChanges, agentTierChanges] = await Promise.all([
       normalized && normalized !== 'VENDOR' ? [] : this.prisma.vendorProfile.findMany({
@@ -1174,9 +1294,9 @@ export class AdminService {
           } } } },
         },
       }),
-      normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, createdById: true, product: { select: { tenantId: true, currentRevision: { select: { status: true } }, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, createdById: true, product: { select: { tenantId: true, currentRevision: { select: { status: true } }, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: limit ?? undefined }),
       normalized && normalized !== 'AGENT' ? [] : this.prisma.agentProfile.findMany({
-        where: { verificationStatus: AgentVerificationStatus.PENDING },
+        where: { verificationStatus: AgentVerificationStatus.PENDING, tenant: agencyApplicationReady },
         select: {
           id: true, tenantId: true, legalBusinessName: true, verificationStatus: true, updatedAt: true,
           tenant: { select: { users: {
@@ -1186,11 +1306,11 @@ export class AdminService {
         },
       }),
       normalized && normalized !== 'REFUND' ? [] : this.prisma.refund.findMany({
-        where: { status: { in: [RefundStatus.PENDING, RefundStatus.FAILED] }, OR: [{ reviewDecision: null }, { reviewDecision: 'APPROVED' }] },
+        where: { AND: [{ OR:[{autoReason:null},{status:RefundStatus.FAILED}] }], status: { in: [RefundStatus.PENDING, RefundStatus.FAILED] }, OR: [{ reviewDecision: null }, { reviewDecision: 'APPROVED' }] },
         select: { id: true, bookingId: true, amount: true, currency: true, status: true, requestedAt: true, failedAt: true, updatedAt: true,
-          reviewDecision: true, reviewedAt: true, createdById: true, cancellation: { select: { initiatedByUserId: true } },
+          autoReason:true, reviewDecision: true, reviewedAt: true, createdById: true, cancellation: { select: { initiatedByUserId: true } },
           booking: { select: { bookingCode: true, channel: true } } },
-        orderBy: { requestedAt: 'asc' }, take: forEscalation ? undefined : 100,
+        orderBy: { requestedAt: 'asc' }, take: limit ?? undefined,
       }),
       normalized && normalized !== 'PAYOUT' ? [] : this.prisma.payout.findMany({
         where: { recordType: PayoutRecordType.CANONICAL,
@@ -1203,11 +1323,11 @@ export class AdminService {
             requestedBy: { select: { fullName: true } },
           } },
         },
-        orderBy: { dueDate: 'asc' }, take: forEscalation ? undefined : 100,
+        orderBy: { dueDate: 'asc' }, take: limit ?? undefined,
       }),
-      normalized && normalized !== 'AGENT_WALLET_CREDIT' ? [] : this.prisma.agentWalletCreditApprovalRequest.findMany({ where: { status: AgentWalletCreditApprovalStatus.PENDING }, include: { agentTenant: { select: { id: true, name: true } }, requestedBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
-      normalized && normalized !== 'AGENT_COMMERCIAL' ? [] : this.prisma.agentCommercialChangeRequest.findMany({ where: { status: AgentCommercialChangeStatus.PENDING }, include: { tenant: { select: { id: true, name: true, agentCommercialProfile: true } }, createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
-      normalized && normalized !== 'AGENT_TIER_DEFAULTS' ? [] : this.prisma.globalSetting.findMany({ where: { tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'AGENT_WALLET_CREDIT' ? [] : this.prisma.agentWalletCreditApprovalRequest.findMany({ where: { status: AgentWalletCreditApprovalStatus.PENDING }, include: { agentTenant: { select: { id: true, name: true } }, requestedBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: limit ?? undefined }),
+      normalized && normalized !== 'AGENT_COMMERCIAL' ? [] : this.prisma.agentCommercialChangeRequest.findMany({ where: { status: AgentCommercialChangeStatus.PENDING }, include: { tenant: { select: { id: true, name: true, agentCommercialProfile: true } }, createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: limit ?? undefined }),
+      normalized && normalized !== 'AGENT_TIER_DEFAULTS' ? [] : this.prisma.globalSetting.findMany({ where: { tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY }, orderBy: { createdAt: 'asc' }, take: limit ?? undefined }),
     ]);
     const refundRequesterIds = refunds.map(row => row.createdById ?? row.cancellation?.initiatedByUserId)
       .filter((value): value is string => Boolean(value));
@@ -1264,7 +1384,7 @@ export class AdminService {
           : authorized ? 'Payout bank handoff ready' : 'Prepare payout release';
         const reference = payoutCodes.get(row.id);
         return { id: row.id, type: 'PAYOUT', title: `${task} · ${reference || ownerName}`, status: row.status,
-          amount: Number(row.amount), currency: row.currency, ownerId: row.tenantId, ownerName,
+          amount: Number(row.amount), currency: row.currency, ownerId: row.tenantId, ownerName, awaitingPayoutApproval: pendingApproval,
           requesterId: pendingApproval ? approval.requestedById : undefined,
           requesterName: pendingApproval ? approval.requestedBy.fullName : undefined,
           canDecide: pendingApproval ? approval.requestedById !== currentUserId : undefined,
@@ -1289,17 +1409,20 @@ export class AdminService {
       })),
     ].sort((a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime());
     if (forEscalation || !(this.prisma as any).publicIdentifier) return items.map((item) => ({ ...item, publicCode: null }));
+    if (!items.length) return [];
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))::text AS locked`;
-      const itemsWithCodes = await Promise.all(items.map(async (item) => {
+      const codes = await publicIdentifierMap(tx, PublicEntity.APPROVAL, items.map(item => `${item.type}:${item.id}`));
+      const itemsWithCodes = [];
+      for (const item of items) {
         const identifierId = `${item.type}:${item.id}`;
-        const existing = await tx.publicIdentifier.findUnique({ where: { entityType_entityId: { entityType: PublicEntity.APPROVAL, entityId: identifierId } }, select: { publicCode: true } });
-        const publicCode = existing?.publicCode || await allocatePublicCode(tx, PublicEntity.APPROVAL, 'APR-', 6);
+        const existing: string | undefined = codes.get(identifierId);
+        const publicCode = existing ?? await allocatePublicCode(tx, PublicEntity.APPROVAL, 'APR-', 6);
         if (!existing) await ensurePublicIdentifier(tx, PublicEntity.APPROVAL, identifierId, publicCode);
-        return { ...item, publicCode };
-      }));
+        itemsWithCodes.push({ ...item, publicCode });
+      }
       return itemsWithCodes;
-    });
+    }, { timeout: 30000 });
   }
   productVendors(vendorId?: string) {
     return this.prisma.tenant.findMany({
@@ -1344,9 +1467,12 @@ export class AdminService {
   async vendorOverview(actor: AuthUser, tenantId: string) {
     const [vendor] = await readVendorDirectory(this.prisma, tenantId);
     if (!vendor) throw new NotFoundException('Vendor not found');
+    const { accountManagerId, ...overview } = vendor;
     const canViewOwnerContact = hasPermission(actor, 'vendor.contact.admin');
     const canReadSuspension = hasPermission(actor, 'document.review') || hasPermission(actor, 'booking.manual.decide');
-    const [products, payouts, onboarding, payoutPolicy, owner, profile, suspension] = await Promise.all([
+    const canReadAgreement = canManageVendorAgreementRecord(actor);
+    const canAssignManager = Boolean(vendor.vendorProfile) && canAssignSupplyManager(actor);
+    const [products, payouts, onboarding, payoutPolicy, owner, profile, suspension, agreement, managers] = await Promise.all([
       this.prisma.product.findMany({
         where: { tenantId, deletedAt: null, isTestData: false }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         select: { id: true, productCode: true, status: true, currentRevision: { select: { productName: true } } },
@@ -1374,28 +1500,48 @@ export class AdminService {
           where: { tenantId, entityType: 'VendorProfile', action: 'VENDOR_SUSPENDED' },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { reason: true },
         }) : null,
+      canReadAgreement ? this.prisma.vendorAgreementRecord.findUnique({
+        where: { tenantId },
+        select: { effectiveFrom: true, renewalDate: true, autoRenews: true, fileAsset: { select: { archivedAt: true } } },
+      }) : null,
+      canAssignManager ? supplyManagerChoices(this.prisma) : null,
     ]);
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, products.map(row => row.id));
     const phones = [onboarding?.phoneVerifiedAt ? onboarding.contactNumber : null, profile?.registrationMobile];
     const phone = phones.map(value => value?.trim().replace(/[\s().-]/g, ''))
       .find(value => value && /^\+?\d{7,15}$/.test(value));
-    return { ...vendor, products: products.map(row => ({ ...row, publicCode: codes.get(row.id) ?? null })),
+    return { ...overview, products: products.map(row => ({ ...row, publicCode: codes.get(row.id) ?? null })),
       payouts, payoutPolicy, bankVerificationStatus: onboarding?.bankVerificationStatus ?? null,
       ...(canViewOwnerContact && { ownerContact: { name: owner?.fullName ?? null, phone: phone ?? null } }),
       ...(canReadSuspension && { suspensionReason: suspension?.reason ?? null }),
+      ...(managers && { managerAssignment: { currentId: accountManagerId ?? null, choices: managers } }),
+      ...(agreement && { agreement: {
+        effectiveFrom: agreement.effectiveFrom, renewalDate: agreement.renewalDate, autoRenews: agreement.autoRenews,
+        signedPdfOnFile: Boolean(agreement.fileAsset && !agreement.fileAsset.archivedAt),
+      } }),
     };
   }
   // Use the same revision as the product list, including drafts without a published revision.
   private productFilterSource() {
+    // Keep the displayed revision in step with listingRevisions. The latest
+    // candidate is still used for the review status and may be a rejection.
     return Prisma.sql`
       FROM "Product" p
       JOIN "Tenant" t ON t.id = p."tenantId" AND t.kind = 'VENDOR'
+      LEFT JOIN "ProductRevision" current_revision ON current_revision.id = p."currentRevisionId"
       LEFT JOIN LATERAL (
         SELECT r.id, r.status, r."versionNumber" FROM "ProductRevision" r
         WHERE r."productId" = p.id AND r.status IN ('DRAFT', 'UNDER_REVIEW', 'REJECTED')
         ORDER BY r."versionNumber" DESC LIMIT 1
       ) working ON true
-      JOIN "ProductRevision" display ON display.id = COALESCE(p."currentRevisionId", working.id)
+      LEFT JOIN LATERAL (
+        SELECT r.id FROM "ProductRevision" r
+        WHERE r."productId" = p.id AND r.status IN ('DRAFT', 'UNDER_REVIEW')
+        ORDER BY r."versionNumber" DESC LIMIT 1
+      ) draft_or_review ON working.status = 'REJECTED' AND current_revision.status IS DISTINCT FROM 'PUBLISHED'
+      JOIN "ProductRevision" display ON display.id = COALESCE(
+        CASE WHEN current_revision.status = 'PUBLISHED' THEN current_revision.id END,
+        draft_or_review.id, working.id, current_revision.id)
       WHERE p."deletedAt" IS NULL`;
   }
 
@@ -1457,7 +1603,8 @@ export class AdminService {
           SELECT p.id ${this.productFilterSource()}
           ${query.city ? Prisma.sql`AND display."cityName" = ${query.city}` : Prisma.empty}
           ${query.category ? Prisma.sql`AND display.category = ${query.category}` : Prisma.empty}
-          ${legacyNeedsChanges ? Prisma.sql`AND p.status IN ('DRAFT', 'LIVE') AND working.status = 'REJECTED' AND working."versionNumber" >= display."versionNumber"` : Prisma.empty}
+          ${legacyNeedsChanges ? Prisma.sql`AND p.status IN ('DRAFT', 'LIVE') AND working.status = 'REJECTED'
+            AND (current_revision.id IS NULL OR working."versionNumber" >= current_revision."versionNumber")` : Prisma.empty}
         `;
         conditions.push({ id: { in: matching.map(product => product.id) } });
       }
@@ -1473,7 +1620,7 @@ export class AdminService {
         const latest = await tx.$queryRaw<Array<{ id: string; status: ProductRevisionStatus }>>`
           SELECT p.id, working.status ${this.productFilterSource()}
           AND p.status IN ('DRAFT', 'LIVE') AND working.status IN ('UNDER_REVIEW', 'REJECTED')
-          AND working."versionNumber" >= display."versionNumber"
+          AND (current_revision.id IS NULL OR working."versionNumber" >= current_revision."versionNumber")
           ${query.vendorId ? Prisma.sql`AND p."tenantId" = ${query.vendorId}` : Prisma.empty}
           ${query.hideTestData === 'true' ? Prisma.sql`AND NOT p."isTestData"` : Prisma.empty}
         `;
@@ -1512,7 +1659,13 @@ export class AdminService {
       ]);
       return { total, rows, statusCounts: counts };
     }, { isolationLevel: 'RepeatableRead', timeout: 15000 });
-    const listings = rows.map(product => ({ product, revision: listingRevisions(product).display }));
+    const listings = rows.map(product => {
+      const revision = listingRevisions(product).display;
+      const sourceAdmin = (revision?.sourcePayload as any)?.admin;
+      const selected = revision?.channels?.length ? revision.channels : sourceAdmin?.channels;
+      const channels = Array.isArray(selected) ? selected.filter((value): value is string => typeof value === 'string') : [];
+      return { product, revision, channels };
+    });
     const productPlans = listings.map(({ product, revision }) => ({
       id: product.id,
       previewOnly: product.status !== 'LIVE' || revision?.status !== 'PUBLISHED',
@@ -1522,7 +1675,7 @@ export class AdminService {
     }));
     const productByPlan = new Map(productPlans.flatMap(product => product.planIds.map(id => [id, product.id] as const)));
     const [productFeeds, publicCodes, quotesByProduct, boosts] = await Promise.all([
-      includeFeedStatus ? readProductFeedStatuses(this.prisma, rows) : [],
+      includeFeedStatus ? readProductRegisterFeeds(this.prisma, listings) : null,
       publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, rows.map(product => product.id)),
       this.commercial ? readAdminProductQuotes(this.prisma, this.commercial, productPlans, includeMargin) : null,
       includeBoosts && this.commercial && productByPlan.size ? this.commercial.commissionBoosts([...productByPlan.keys()]) : [],
@@ -1535,17 +1688,14 @@ export class AdminService {
       productBoosts.push(boost);
       boostsByProduct.set(productId, productBoosts);
     }
-    const items = await Promise.all(listings.map(async ({ product, revision }) => {
+    const items = await Promise.all(listings.map(async ({ product, revision, channels }) => {
       const latest = product.revisions[0];
       const workingRevision = latest && (!product.currentRevision || latest.versionNumber >= product.currentRevision.versionNumber) ? latest : product.currentRevision;
       const plans = product.variants.flatMap(variant => variant.ratePlans);
       const priceQuotes = quotesByProduct?.get(product.id) ?? [];
       const singleQuote = priceQuotes.length === 1 ? priceQuotes[0] : null;
-      const sourceAdmin = (revision?.sourcePayload as any)?.admin || {};
-      const channels = revision?.channels?.length ? revision.channels : sourceAdmin.channels || [];
       const contentScore = productContentScore(revision).score;
-      const feeds = productFeeds.filter(feed => feed.productId === product.id)
-        .map(({ id, code, name, state, error }) => ({ id, code, name, state, error }));
+      const feeds = productFeeds?.get(product.id);
       return {
         ...(includeFeedStatus ? { feeds } : {}),
         id: product.id, isTestData: product.isTestData, productCode: product.productCode,
@@ -1555,6 +1705,7 @@ export class AdminService {
         workingRejectionReason: workingRevision?.status === 'REJECTED' ? workingRevision.rejectionReason : null,
         name: revision?.productName || product.productCode, bookings30d: product._count.bookings,
         category: revision?.category || null, type: revision?.type || null, subCategory: revision?.subCategory || null,
+        city: revision?.cityName || null,
         destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '),
         channels, priceQuotes, commissionBoosts: boostsByProduct.get(product.id) ?? [], sellPrice: singleQuote?.amount ?? null, sellCurrency: singleQuote?.currency ?? product.currency,
         netMargin: singleQuote?.marginPercent ?? null, contentScore,
@@ -1584,7 +1735,10 @@ export class AdminService {
       ...(['SUPPLY', 'QC', 'REVENUE'].includes(staff.staffRole || '') ? [PublicEntity.MASTER_PRODUCT, PublicEntity.MASTER_OPTION, PublicEntity.SELECTION_RULE_SET] : []),
       ...(hasPermission(staff, 'commercial.internal.view') ? [PublicEntity.COMMERCIAL_RULE] : []),
       ...(hasPermission(staff, 'distribution.view') ? [PublicEntity.DISTRIBUTION_CHANNEL] : []),
-      ...(hasPermission(staff, 'payout.view') ? [PublicEntity.REFUND, PublicEntity.WALLET_LEDGER, PublicEntity.PAYOUT, PublicEntity.SETTLEMENT_BATCH, PublicEntity.COMMISSION_INVOICE] : []),
+      ...(hasPermission(staff, 'refund.view') ? [PublicEntity.REFUND] : []),
+      ...(hasPermission(staff, 'agent.governance.view') ? [PublicEntity.WALLET_LEDGER] : []),
+      ...(hasPermission(staff, 'payout.view') ? [PublicEntity.PAYOUT] : []),
+      ...(hasPermission(staff, 'settlement.view') ? [PublicEntity.SETTLEMENT_BATCH, PublicEntity.COMMISSION_INVOICE] : []),
       ...(hasPermission(staff, 'audit.view') ? [PublicEntity.AUDIT_EVENT] : []),
       ...(['REVENUE', 'AGENT_MANAGER'].includes(staff.staffRole || '') ? [PublicEntity.PLATFORM_COUPON] : []),
     ] : undefined;
@@ -1595,6 +1749,9 @@ export class AdminService {
     const items = await Promise.all(identifiers.map(async (identifier: any) => {
       const { entityType, entityId, publicCode } = identifier;
       let title = publicCode; let detail = entityType; let page: string | null = null;
+      let productId: string | undefined;
+      let bookingId: string | undefined;
+      let walletAgency: string | undefined;
       switch (entityType) {
         case PublicEntity.VENDOR: {
           const row = await this.prisma.tenant.findUnique({ where: { id: entityId }, select: { name: true, vendorProfile: { select: { legalBusinessName: true, operatingCity: true } } } });
@@ -1614,11 +1771,11 @@ export class AdminService {
         }
         case PublicEntity.VARIANT: {
           const row = await this.prisma.productVariant.findUnique({ where: { id: entityId }, select: { name: true, product: { select: { id: true, currentRevision: { select: { productName: true } } } } } });
-          if (!row) return null; title = row.name || row.product.currentRevision?.productName || publicCode; detail = publicCode; page = 'products'; break;
+          if (!row) return null; title = row.name || row.product.currentRevision?.productName || publicCode; detail = publicCode; page = 'products'; productId = row.product.id; break;
         }
         case PublicEntity.RATE_PLAN: {
-          const row = await this.prisma.ratePlan.findUnique({ where: { id: entityId }, select: { name: true, variant: { select: { product: { select: { currentRevision: { select: { productName: true } } } } } } } });
-          if (!row) return null; title = row.name || row.variant.product.currentRevision?.productName || publicCode; detail = publicCode; page = 'products'; break;
+          const row = await this.prisma.ratePlan.findUnique({ where: { id: entityId }, select: { name: true, variant: { select: { product: { select: { id: true, currentRevision: { select: { productName: true } } } } } } } });
+          if (!row) return null; title = row.name || row.variant.product.currentRevision?.productName || publicCode; detail = publicCode; page = 'products'; productId = row.variant.product.id; break;
         }
         case PublicEntity.MASTER_PRODUCT: {
           const row = await this.prisma.experienceMaster.findUnique({ where: { id: entityId }, select: { canonicalName: true, cityName: true } });
@@ -1637,12 +1794,12 @@ export class AdminService {
           if (!row) return null; title = row.product?.currentRevision?.productName || 'Booking'; detail = [publicCode, row.channel, row.status, new Date(row.serviceDate).toLocaleDateString('en-CA')].filter(Boolean).join(' · '); page = 'bookings'; break;
         }
         case PublicEntity.REFUND: {
-          const row: any = await this.prisma.refund.findUnique({ where: { id: entityId }, select: { status: true, amount: true, currency: true } });
-          if (!row) return null; title = `Refund · ${Number(row.amount).toLocaleString()} ${row.currency}`; detail = `${publicCode} · ${row.status}`; page = 'settlements'; break;
+          const row = await this.prisma.refund.findUnique({ where: { id: entityId }, select: { status: true, amount: true, currency: true, bookingId: true } });
+          if (!row) return null; title = `Refund · ${Number(row.amount).toLocaleString()} ${row.currency}`; detail = `${publicCode} · ${row.status}`; page = 'refunds'; bookingId = row.bookingId; break;
         }
         case PublicEntity.WALLET_LEDGER: {
-          const row: any = await this.prisma.agentWalletLedger.findUnique({ where: { id: entityId }, select: { entryType: true, amount: true, agentTenant: { select: { name: true } } } });
-          if (!row) return null; title = `${row.agentTenant.name} · ${row.entryType.replaceAll('_', ' ')}`; detail = `${publicCode} · ${Number(row.amount).toLocaleString()}`; page = 'settlements'; break;
+          const row = await this.prisma.agentWalletLedger.findUnique({ where: { id: entityId }, select: { entryType: true, amount: true, agentTenantId: true, agentTenant: { select: { name: true } } } });
+          if (!row) return null; title = `${row.agentTenant.name} · ${row.entryType.replaceAll('_', ' ')}`; detail = `${publicCode} · ${Number(row.amount).toLocaleString()}`; page = 'settlements'; walletAgency = row.agentTenantId; break;
         }
         case PublicEntity.PAYOUT: {
           const row: any = await this.prisma.payout.findUnique({ where: { id: entityId }, select: { status: true, amount: true, currency: true } });
@@ -1686,7 +1843,8 @@ export class AdminService {
         }
         default: return null;
       }
-      return { id: entityId, entityType, publicCode, title, detail, page };
+      return { id: entityId, entityType, publicCode, title, detail, page,
+        ...(productId && { productId }), ...(bookingId && { bookingId }), ...(walletAgency && { walletAgency }) };
     }));
     const [vendorShortCodes, voucherVersions] = await Promise.all([
       canReadVendor ? this.prisma.vendorProfile.findMany({
@@ -1812,7 +1970,7 @@ export class AdminService {
     });
     if (!profile) throw new NotFoundException('Vendor profile not found.');
     const canPropose = canProposeVendorCommercial(actor);
-    const canAssignManager = canPropose && hasPermission(actor, 'vendor.profile.edit');
+    const canAssignManager = canAssignSupplyManager(actor);
     const initialReview = isInitialVendorReview(profile.verificationStatus, profile.tenant);
     const [payout, change, managers, unapprovedCommission] = await Promise.all([
       this.prisma.vendorSettlementPolicy.findUnique({ where: { vendorTenantId: tenantId }, select: {
@@ -1821,7 +1979,7 @@ export class AdminService {
       } }),
       this.prisma.vendorCommercialChangeRequest.findFirst({
         where: { tenantId, OR: [{ status: VendorCommercialChangeStatus.PENDING }, scheduledVendorCommercialWhere] },
-        select: { ...pendingVendorCommercialSelect, status: true, effectiveAt: true },
+        select: { ...pendingVendorCommercialSelect, id: true, status: true, effectiveAt: true },
       }),
       canAssignManager ? supplyManagerChoices(this.prisma) : [],
       initialReview && hasUnapprovedInitialCommission(this.prisma, tenantId, profile.defaultSupplierModel, profile.defaultSupplierCommissionPercent),
@@ -1845,7 +2003,7 @@ export class AdminService {
   }
 
   async setVendorAccountManager(actor: AuthUser, tenantId: string, input: VendorAccountManagerDto) {
-    if (!canProposeVendorCommercial(actor) || !hasPermission(actor, 'vendor.profile.edit'))
+    if (!canAssignSupplyManager(actor))
       throw new ForbiddenException('Only Supply can assign a vendor account manager.');
     return this.prisma.$transaction(async tx => {
       const profile = await tx.vendorProfile.findFirst({

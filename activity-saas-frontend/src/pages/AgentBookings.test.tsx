@@ -14,12 +14,63 @@ const cancellation = { id: 'cancel-1', initiator: 'AGENT', reasonCategory: 'CUST
 afterEach(() => vi.restoreAllMocks());
 
 describe('Agent cancellation and refund details', () => {
+  it.each([true,false])('only submits a weather refund after confirmation (automatic %s)',async automatic=>{
+    const offer = {id:'rain',status:'PENDING',reason:'Heavy rain',refundAllowed:true};
+    const current = {...booking,weatherReschedule:offer,status:'WEATHER_RESCHEDULING',paymentMethod:'UPI'};
+    const submit=vi.fn();
+    vi.spyOn(api,'request').mockImplementation(async path=>{
+      if (path.endsWith('/weather/rain/refund')) { submit(); return {} as never; }
+      if (path.endsWith('/weather/rain')) return {sessions:[],automatic} as never;
+      return (path.includes('/bookings?') ? [current] : current) as never;
+    });
+    render(<AgentBookings canBook />);
+    fireEvent.click(await screen.findByRole('button',{name:'Weather options'}));
+    const request=await screen.findByRole('button',{name:'Request full refund'});
+    await waitFor(()=>expect(request.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(request);
+    expect(await screen.findByText(automatic ? /process the refund automatically/ : /Finance for review/)).toBeTruthy();
+    expect(screen.getByText(/Original payment.*UPI/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Keep rescheduling offer'}));
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Request full refund'}));
+    fireEvent.click(screen.getByRole('button',{name:'Confirm full refund'}));
+    await waitFor(()=>expect(submit).toHaveBeenCalledTimes(1));
+  });
+
+  it('keeps the weather confirmation inside the affected booking when searching for another guest', async () => {
+    const offer = { id: 'rain', status: 'PENDING', reason: 'Weather', refundAllowed: true };
+    const other = { ...booking, id: 'booking-2', publicCode: 'AG-26110013' };
+    let moved = false;
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.endsWith('/weather/rain/reschedule')) { moved = true; return {} as never; }
+      if (path.endsWith('/weather/rain'))
+        return { sessions: [{ id: 'next', serviceDate: '2026-11-21', timezone: 'Asia/Kolkata' }] } as never;
+      if (path.includes(other.publicCode!) || path.endsWith('/booking-2')) return (path.includes('?') ? [other] : other) as never;
+      if (path.endsWith('/voucher')) return {} as never;
+      const current = moved
+        ? { ...booking, weatherReschedule: { ...offer, status: 'RESCHEDULED' } }
+        : { ...booking, status: 'WEATHER_RESCHEDULING', weatherReschedule: offer };
+      return (path.includes('/bookings?') ? [current] : current) as never;
+    });
+    render(<AgentBookings canBook />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Weather options' }));
+    fireEvent.change(await screen.findByLabelText('Replacement date and time'), { target: { value: 'next' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm new date' }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(await dialog.findByText(/New date confirmed/)).toBeVisible();
+    fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
+    fireEvent.change(screen.getByLabelText('Search booking or customer'), { target: { value: other.publicCode } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByText(other.publicCode!)).toBeVisible();
+    expect(screen.queryByText(/New date confirmed/)).not.toBeInTheDocument();
+  });
+
   it.each([
     ['50 percent refund', '1260', '1260', 'REFUND_PENDING'],
     ['no refund', '2520', '0', 'CANCELLED_NO_REFUND'],
   ])('shows the full outcome before confirming %s', async (_scenario, charge, refund, financialState) => {
     let cancelled = false;
-    const refundRecord = refund === '0' ? null : { ...cancellation.refund, amount: refund };
+    const refundRecord = refund === '0' ? null : { ...cancellation.refund, amount: refund, autoReason: 'CUSTOMER_PARTIAL' };
     const outcome = { ...cancellation, cancellationCharge: charge, refundEntitlement: refund, financialState, refund: refundRecord };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
       if (path.endsWith('/cancellation/preview')) return { eligible: true, bookingAmount: '2520', cancellationCharge: charge, refundEntitlement: refund, financialState, currency: 'INR', cancellationFingerprint: 'booked-terms' } as never;
@@ -41,8 +92,9 @@ describe('Agent cancellation and refund details', () => {
     fireEvent.change(dialog.getByLabelText('Reason', { exact: true }), { target: { value: 'Guests cannot travel' } });
     fireEvent.click(dialog.getByRole('checkbox'));
     fireEvent.click(dialog.getByRole('button', { name: 'Confirm cancellation' }));
-    await dialog.findByText('Cancellation recorded.');
-    await waitFor(() => expect(dialog.getByRole('status')).toHaveTextContent(financialState.replaceAll('_', ' ')));
+    await dialog.findByText(refund === '0' ? 'Cancellation recorded.' : 'Cancellation recorded. Your refund will be processed automatically.');
+    await waitFor(() => expect(dialog.getByText(/^Financial status:/)).toHaveTextContent(financialState.replaceAll('_', ' ')));
+    if (refund !== '0') expect(dialog.getByText('Automatic refund in progress')).toBeInTheDocument();
     if (refund === '0') expect(dialog.getByText('No refund is due under the booked cancellation policy.')).toBeInTheDocument();
     expect(request.mock.calls.filter(([path]) => path.endsWith('/cancellation'))).toHaveLength(1);
   });
@@ -64,7 +116,7 @@ describe('Agent cancellation and refund details', () => {
     fireEvent.change(screen.getByLabelText('Reason', { exact: true }), { target: { value: 'Guests cannot travel' } });
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
-    await within(screen.getByRole('dialog')).findByText('Cancellation recorded.');
+    await within(screen.getByRole('dialog')).findByText('Cancellation recorded. Refund awaiting Finance review.');
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByRole('heading', { name: /Madurai Heritage Walk.*Shared walk/ })).toBeInTheDocument();
     expect(dialog.getByText(/Arjun Menon/)).toBeInTheDocument();

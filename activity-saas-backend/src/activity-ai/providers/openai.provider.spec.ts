@@ -1,4 +1,4 @@
-import { OpenAiProvider } from './openai.provider';
+import { OpenAiProvider, WebSearchUnavailableException } from './openai.provider';
 
 describe('OpenAiProvider', () => {
   const config = { get: (key: string, fallback?: string) => ({
@@ -32,6 +32,15 @@ describe('OpenAiProvider', () => {
     await expect(new OpenAiProvider(config as any).generate({ system: 'system', user: 'input' })).rejects.toThrow('OpenAI rejected the configured credential.');
   });
 
+  it('distinguishes a rejected search tool from an invalid model', async () => {
+    const invalid = (param: string) => Response.json({ error: { param } }, { status: 400 });
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(invalid('tools[0].type')).mockResolvedValueOnce(invalid('model'));
+    const provider = new OpenAiProvider(config as any);
+    const request = { system: 'Research the venue', user: 'A theme park', requireWebSearch: true };
+    await expect(provider.generate(request)).rejects.toBeInstanceOf(WebSearchUnavailableException);
+    await expect(provider.generate(request)).rejects.toThrow('HTTP 400');
+  });
+
   it('requires web search for researched wording and separates trusted citations from the paste-ready text', async () => {
     const sentence = 'Ramoji Film City is a film studio complex in Hyderabad.';
     const url = 'https://www.ramojifilmcity.com/about-us';
@@ -51,6 +60,23 @@ describe('OpenAiProvider', () => {
     expect(body).toMatchObject({ tools: [{ type: 'web_search' }], tool_choice: 'required', store: false, input: 'Ramoji Film City' });
     expect(body.text).toBeUndefined();
     expect(result).toMatchObject({ content: { text: sentence }, webSources: [{ url, title: 'About Ramoji Film City' }] });
+  });
+
+  it('reads image tool results only and ignores model-written links and unfinished calls', async () => {
+    const hit = { type: 'image_result', image_url: 'https://photo.example/real.jpg' };
+    const mock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      status: 'completed', output: [
+        { type: 'web_search_call', status: 'completed', results: [{ type: 'text_result' }, hit] },
+        { type: 'web_search_call', status: 'searching', results: null },
+        { type: 'message', content: [{ type: 'output_text', text: 'https://untrusted.example/fake' }] },
+      ],
+    }));
+    const result = await new OpenAiProvider(config as any).searchImages('Garden', 'Munnar', 'Tea tour');
+    expect(result).toEqual({ images: [hit], phrase: '' });
+    expect(JSON.parse(String(mock.mock.calls[0][1]?.body))).toMatchObject({
+      model: 'test-model', store: false, include: ['web_search_call.results'], max_tool_calls: 1,
+      tools: [{ type: 'web_search', search_content_types: ['image', 'text'] }],
+    });
   });
 
   it('rejects incomplete output without presenting it as a draft', async () => {

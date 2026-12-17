@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../api';
 import BasicInfoStep from './BasicInfoStep';
@@ -8,11 +8,9 @@ import { ADDITIONAL_GUIDE_LANGUAGES, STANDARD_GUIDE_LANGUAGES } from '../../../.
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-function renderStep(adminContext: boolean, viewOnly = false, channels: string[] = [], formOverrides: Partial<RevisionForm> = {}, profile?: { displayName?: string | null; legalBusinessName?: string; tenant?: { name?: string } }) {
+function renderStep(adminContext: boolean, viewOnly = false, channels: string[] = [], formOverrides: Partial<RevisionForm> = {}) {
   const onRevisionChange = vi.fn();
-  vi.spyOn(api, 'request').mockImplementation((path) => path === '/vendor/profile' && profile
-    ? Promise.resolve(profile as never)
-    : new Promise<never>(() => {}));
+  vi.spyOn(api, 'request').mockImplementation(() => new Promise<never>(() => {}));
   render(<BasicInfoStep
     adminContext={adminContext}
     viewOnly={viewOnly}
@@ -98,11 +96,39 @@ describe('Dependent product destinations', () => {
   });
 });
 
-describe('Vendor customer-facing name', () => {
-  it('uses the saved business display name for the Operated by listing field', async () => {
-    renderStep(false, false, [], {}, { displayName: 'Sunrise Experiences', legalBusinessName: 'Sunrise Experiences Private Limited' });
+describe('Catalogue guide languages', () => {
+  it('shows English and Hindi first and keeps the remaining reference languages in the disclosure', () => {
+    const change = renderStep(false, false, [], { guideLanguages: 'English' });
+    expect(screen.getByRole('button', { name: 'English', pressed: true })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Hindi', pressed: false })).toBeVisible();
+    const more = screen.getByText('More languages');
+    expect(more.closest('details')).not.toHaveAttribute('open');
+    expect(within(more.closest('details')!).getByText('Bengali')).not.toBeVisible();
+    fireEvent.click(more);
+    const options = within(more.closest('details')!);
+    expect(options.getAllByRole('button').map(button => button.textContent)).toEqual([
+      ...STANDARD_GUIDE_LANGUAGES.slice(2), ...ADDITIONAL_GUIDE_LANGUAGES, 'Add language',
+    ]);
+    const other = options.getByRole('textbox', { name: 'Other language' });
+    fireEvent.change(other, { target: { value: 'Hindi, Japanese' } });
+    expect(options.getByRole('button', { name: 'Add language' })).toBeDisabled();
+    fireEvent.change(other, { target: { value: '  Indonesian  ' } });
+    fireEvent.keyDown(other, { key: 'Enter' });
+    expect(change).toHaveBeenCalledWith('guideLanguages', 'English, Indonesian');
+    expect(other).toHaveValue('');
+  });
 
-    await waitFor(() => expect(screen.getByText('Operated by').closest('label')?.querySelector('input')).toHaveValue('Sunrise Experiences'));
+  it('keeps a product’s saved Japanese selection visible when it is absent from the defaults', () => {
+    renderStep(false, false, [], { guideLanguages: 'Japanese' });
+    expect(screen.getByRole('button', { name: 'Japanese', pressed: true })).toBeVisible();
+  });
+});
+
+describe('Vendor customer-facing name', () => {
+  it('leaves the operator name out of the vendor Basics form', () => {
+    renderStep(false);
+    expect(screen.queryByText('Operated by')).toBeNull();
+    expect(api.request).not.toHaveBeenCalledWith('/vendor/profile');
   });
 });
 

@@ -1,3 +1,4 @@
+import { PaymentGatewayController } from './payment-gateway.controller';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { AuditModule } from '../audit/audit.module';
@@ -29,9 +30,9 @@ import { SchedulesModule } from '../schedules/schedules.module';
 @Module({
   imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, StorageModule, EligibilityModule, CommercialModule,
     InventoryModule, DistributionModule, VendorOutletsModule, SchedulesModule],
-  controllers: [BookingsController, AgentBookingsController, VendorBookingsController,
+  controllers: [PaymentGatewayController, BookingsController, AgentBookingsController, VendorBookingsController,
     AdminBookingRescheduleController, AgentBookingRescheduleController],
-  providers: [BookingsService, BookingExpiryService, BookingExpiryWorker, BookingSnapshotService,
+  providers: [ BookingsService, BookingExpiryService, BookingExpiryWorker, BookingSnapshotService,
     BookingProjectionService, BookingRescheduleService, CancellationPolicyService, CancellationService,
     FulfilmentLifecycleService, WeatherReschedulingService, RolesGuard],
   exports: [BookingsService, BookingExpiryService, CancellationService, FulfilmentLifecycleService, WeatherReschedulingService],

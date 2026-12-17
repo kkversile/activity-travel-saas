@@ -44,6 +44,67 @@ beforeEach(() => { window.history.replaceState(null, '', '/admin/approvals?view=
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.history.replaceState(null, '', originalUrl); });
 
 describe('Admin work queue', () => {
+  it('opens the linked wallet request with its payment evidence and prevents self-approval', async () => {
+    const row = {
+      id: 'wallet-1', publicCode: 'APR-001', type: 'AGENT_WALLET_CREDIT', status: 'PENDING',
+      title: 'Manual wallet credit · Coast Travel', ownerName: 'Coast Travel', requesterName: 'Anil Shah',
+      amount: 1250, currency: 'INR', paymentMethod: 'NEFT', reference: 'UTR-123',
+      requestReason: 'Payment received', canDecide: false, updatedAt: '2026-12-01T00:00:00Z',
+    };
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue') return [{ ...row, id: 'wallet-other', title: 'Manual wallet credit · Another agency' }, row] as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return [] as never;
+    });
+    window.history.replaceState(null, '', '/admin/approvals?type=AGENT_WALLET_CREDIT&workItemId=wallet-1');
+    render(<AdminApprovals currentUserId="maker" onNavigate={vi.fn()} />);
+    const review = await screen.findByRole('dialog', { name: row.title });
+    expect(review.tagName).toBe('DIALOG');
+    expect(review).toHaveTextContent('APR-001');
+    expect(review).toHaveTextContent('₹1,250.00');
+    expect(review).toHaveTextContent('From Anil Shah');
+    expect(review).toHaveTextContent('Payment received');
+    expect(within(review).getByText('NEFT')).toBeVisible();
+    expect(within(review).getByText('UTR-123')).toBeVisible();
+    expect(within(review).getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(within(review).getByRole('button', { name: 'Reject' })).toBeDisabled();
+  });
+
+  it('links credit review evidence to the exact approved statement in a separate tab', async () => {
+    const row = { id: 'credit-1', type: 'AGENT_COMMERCIAL', title: 'Credit limit for Coast Travel', updatedAt: '2026-12-01T00:00:00Z' };
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue') return [row] as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path.endsWith('/credit-1/review')) return {
+        changes: [{ field: 'creditLimit', current: '200000', proposed: '500000' }], gmv: [],
+        creditOutstanding: '38400', creditAging: {
+          overdue: '0', oldestDaysOverdue: null, undatedBalance: '38400', statementDate: '2026-12-01', paid: 1, paidOnTime: 1,
+        }, creditStatementEvidence: {
+          agencyId: 'agency-1', id: 'statement-1', reference: 'DEC-CREDIT-01', matchesOutstanding: false,
+        },
+      } as never;
+      return [] as never;
+    });
+    render(<AdminApprovals currentUserId="checker" onNavigate={vi.fn()} />);
+    const item = await screen.findByRole('row', { name: /Credit limit for Coast Travel/ });
+    fireEvent.click(within(item).getByRole('button', { name: /^Review/ }));
+    const evidence = await screen.findByRole('link', { name: 'Open credit statement DEC-CREDIT-01' });
+    expect(evidence).toHaveAttribute('href', '/admin/settlements?tab=wallets&creditAgency=agency-1&creditStatement=statement-1');
+    expect(evidence).toHaveAttribute('target', '_blank');
+    expect(screen.getByText('Current balance differs from the approved statement.')).toBeVisible();
+  });
+
+  it('opens the exact pending review from a staff alert link', async () => {
+    const request = mockRequests();
+    render(<AdminApprovals currentUserId="current" onNavigate={vi.fn()} />);
+    await screen.findByText(product.title);
+    window.history.pushState(null, '', '/admin/approvals?type=PRODUCT&workItemId=' + product.id);
+    fireEvent(window, new PopStateEvent('popstate'));
+    expect(await screen.findByRole('dialog', { name: product.title })).toBeVisible();
+    expect(request).toHaveBeenCalledWith(reviewPath);
+    expect(window.location.search).toBe('?type=PRODUCT');
+  });
+
   it('opens Mine from the sidebar and restores typed and overdue views from links', async () => {
     window.history.replaceState(null, '', '/admin/approvals');
     const queueRows = [
@@ -161,6 +222,29 @@ describe('Admin work queue', () => {
     });
   });
 
+  it('shows approval alone when the demo coupon creator can approve', async () => {
+    const before = window.location.href;
+    window.history.replaceState(null, '', '/admin/approvals?type=PLATFORM_COUPON&couponReview=demo-coupon');
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/platform-coupon/demo-coupon/review') return {
+        ...coupon, code: 'DEMOQA10', canDecide: true, demoSelfApproval: true, approvalBlocker: null,
+      } as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return [] as never;
+    });
+    try {
+      render(<AdminApprovals onNavigate={vi.fn()} />);
+      const review = within(await screen.findByRole('dialog', { name: 'Review coupon' }));
+      const approve = await review.findByRole('button', { name: 'Approve coupon' });
+      expect(review.queryByRole('button', { name: 'Reject' })).not.toBeInTheDocument();
+      fireEvent.click(approve);
+      expect(await screen.findByText('Coupon approved.')).toBeVisible();
+      expect(request).toHaveBeenCalledWith('/admin/work-queue/PLATFORM_COUPON/demo-coupon/decision', {
+        method: 'POST', body: JSON.stringify({ decision: 'approve' }),
+      });
+    } finally { window.history.replaceState(null, '', before); }
+  });
+
   it.each(['approve', 'reject'])('can %s a vendor commercial change from its review drawer', async decision => {
     const row = {
       id: 'vendor-change', title: 'Vendor commercial change', publicCode: 'APR-0139', type: 'VENDOR_COMMERCIAL',
@@ -198,6 +282,89 @@ describe('Admin work queue', () => {
     expect(await screen.findByText(`Vendor commercial change ${decision === 'approve' ? 'approved' : 'rejected'}.`)).toBeVisible();
     expect(request).toHaveBeenCalledWith(decisionPath, {
       method: 'POST', body: JSON.stringify({ decision, reason: decision === 'reject' ? 'Check the agreement dates.' : undefined }),
+    });
+  });
+
+  it('reviews a pricing rule in a drawer with its submitter and effective time', async () => {
+    const row = {
+      id: 'price-v2', title: 'Seasonal Voya margin', type: 'PRICING_RULE', status: 'PENDING',
+      publicCode: 'APR-0148', requesterName: 'Neha Kapoor', canDecide: true, updatedAt: '2026-12-14T00:00:00Z',
+      details: { Version: '2', Starts: '2 Jan 2027, 10:00 am IST', 'Proposal reason': 'Cover the seasonal operating cost.' },
+    };
+    const decisionPath = '/admin/work-queue/PRICING_RULE/price-v2/decision';
+    let pending = true;
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue') return (pending ? [row] : []) as never;
+      if (path === decisionPath) { pending = false; return { decided: true } as never; }
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return [] as never;
+    });
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    const open = await screen.findByRole('button', { name: 'Review Seasonal Voya margin' });
+    fireEvent.click(open);
+    const dialog = await screen.findByRole('dialog', { name: row.title });
+    expect(dialog.tagName).toBe('DIALOG');
+    const drawer = within(dialog);
+    expect(drawer.getByText(/APR-0148.*From Neha Kapoor/)).toBeVisible();
+    expect(drawer.getByText(row.details.Starts)).toBeVisible();
+    expect(drawer.getByText(row.details['Proposal reason'])).toBeVisible();
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    expect(screen.queryByRole('dialog', { name: row.title })).not.toBeInTheDocument();
+    fireEvent.click(open);
+    fireEvent.change(screen.getByLabelText('Review notes (required to reject)'), { target: { value: 'Checked the contract.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(await screen.findByText('Pricing rule approved.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith(decisionPath, {
+      method: 'POST', body: JSON.stringify({ decision: 'approve', reason: 'Checked the contract.' }),
+    });
+  });
+
+  it('opens the exact selection-weight proposal and requires a note to reject it', async () => {
+    const row = {
+      id: 'selection-proposal', title: 'Selection weights · Global default', type: 'SELECTION_RULE',
+      status: 'PENDING', requesterName: 'Neha Kapoor', canDecide: true, updatedAt: '2026-12-14T00:00:00Z',
+      details: { 'Approved scoring': 'Our net margin 40%', 'Proposed scoring': 'Lowest net cost to Voya 40%' },
+    };
+    const path = '/admin/work-queue/SELECTION_RULE/selection-proposal/decision';
+    const request = vi.spyOn(api, 'request').mockImplementation(async url => (
+      url === '/admin/work-queue' ? [row] : url === path ? { decided: true } : { items: [], unread: 0 }
+    ) as never);
+    window.history.replaceState(null, '', '/admin/approvals?type=SELECTION_RULE&workItemId=selection-proposal');
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    const drawer = within(await screen.findByRole('dialog', { name: row.title }));
+    expect(drawer.getByText(/From Neha Kapoor/)).toBeVisible();
+    expect(drawer.getByText('Our net margin 40%')).toBeVisible();
+    expect(drawer.getByText('Lowest net cost to Voya 40%')).toBeVisible();
+    const reject = drawer.getByRole('button', { name: 'Reject' });
+    expect(reject).toBeDisabled();
+    fireEvent.change(drawer.getByLabelText('Review notes (required to reject)'), { target: { value: 'Acceptance data is incomplete.' } });
+    fireEvent.click(reject);
+    expect(await screen.findByText('Selection weights rejected.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith(path, { method: 'POST', body: JSON.stringify({ decision: 'reject', reason: 'Acceptance data is incomplete.' }) });
+  });
+
+  it('reviews a suggested link to an existing master and sends the version being reviewed', async () => {
+    const row = {
+      id: 'matching-suggestion', title: 'Sunset Kayak Trip → Dona Paula Sunset Kayaking', type: 'PRODUCT_MATCH', status: 'PENDING',
+      updatedAt: '2026-12-14T00:00:00Z', canDecide: true,
+      details: { 'Possible master': 'Dona Paula Sunset Kayaking', Similarity: '98%' },
+      matchReview: { existingMasterName: 'Dona Paula Sunset Kayaking', version: 'a'.repeat(64) },
+    };
+    const path = '/admin/work-queue/PRODUCT_MATCH/matching-suggestion/decision';
+    const request = vi.spyOn(api, 'request').mockImplementation(async url => (
+      url === '/admin/work-queue' ? [row] : url === path ? { decided: true } : { items: [], unread: 0 }
+    ) as never);
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review ' + row.title }));
+    const dialog = await screen.findByRole('dialog', { name: row.title });
+    expect(dialog.tagName).toBe('DIALOG');
+    const drawer = within(dialog);
+    expect(drawer.getByText('Dona Paula Sunset Kayaking')).toBeVisible();
+    expect(drawer.queryByRole('button', { name: 'Create master' })).not.toBeInTheDocument();
+    fireEvent.click(drawer.getByRole('button', { name: 'Link to master' }));
+    expect(await screen.findByText('Linked to Dona Paula Sunset Kayaking.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith(path, {
+      method: 'POST', body: JSON.stringify({ decision: 'approve', matchVersion: row.matchReview.version }),
     });
   });
 
@@ -289,6 +456,7 @@ describe('Admin work queue', () => {
       if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
       if (path === '/admin/work-queue/staff') return [
         { id: currentId, fullName: 'Current reviewer' }, { id: reviewerId, fullName: 'Next reviewer' },
+        { id: 'submitter', fullName: 'Item submitter' }, { id: 'finance', fullName: 'Finance reviewer' },
       ] as never;
       if (path.endsWith('/claim')) { assigneeId = currentId; return {} as never; }
       if (path.endsWith('/assignment')) {
@@ -298,7 +466,8 @@ describe('Admin work queue', () => {
         return {} as never;
       }
       if (path === '/admin/work-queue') return [
-        { ...product, canAssign: true, canClaim: assigneeId === null, assigneeId, slaHours: 48, ageMinutes: 300 },
+        { ...product, canAssign: true, canClaim: assigneeId === null, assigneeId, slaHours: 48, ageMinutes: 35,
+          eligibleAssigneeIds: [currentId, reviewerId] },
         { ...other, canClaim: false, canAssign: false },
       ] as never;
       return [] as never;
@@ -306,12 +475,67 @@ describe('Admin work queue', () => {
     render(<AdminApprovals currentUserId={currentId} onNavigate={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Mine' }));
     expect(screen.queryByText(other.title)).not.toBeInTheDocument();
+    expect(await screen.findByText('35 min')).toBeVisible();
+    const picker = within(await screen.findByRole('combobox', { name: 'Assignee for ' + product.title }));
+    expect(picker.getByRole('option', { name: 'Next reviewer' })).toBeInTheDocument();
+    expect(picker.queryByRole('option', { name: 'Item submitter' })).not.toBeInTheDocument();
+    expect(picker.queryByRole('option', { name: 'Finance reviewer' })).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: `Assign to me · ${product.title}` }));
     await screen.findByText(`Assigned ${product.title} to you.`);
     expect(screen.queryByRole('button', { name: /^Assign to me/ })).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledWith('/admin/work-queue/PRODUCT/' + product.id + '/claim', { method: 'POST' });
     fireEvent.change(screen.getByRole('combobox', { name: 'Assignee for ' + product.title }), { target: { value: reviewerId } });
     await screen.findByText('No work items match this filter.');
+  });
+
+  it('lets an eligible reviewer reclaim an item from an unavailable assignee in Mine', async () => {
+    let assigned = false;
+    const currentId = 'current-reviewer';
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path === '/admin/work-queue/staff') return [{ id: currentId, fullName: 'Current reviewer' }] as never;
+      if (path.endsWith('/claim')) { assigned = true; return {} as never; }
+      if (path === '/admin/work-queue') return [{
+        ...product, assigneeId: assigned ? currentId : 'former-reviewer',
+        assigneeName: assigned ? 'Current reviewer' : 'Former reviewer',
+        canAssign: true, canClaim: !assigned, assignmentUnavailable: !assigned, inMyQueue: true, eligibleAssigneeIds: [currentId],
+      }] as never;
+      return [] as never;
+    });
+    render(<AdminApprovals currentUserId={currentId} onNavigate={vi.fn()} />);
+    const row = within(await screen.findByRole('row', { name: new RegExp(product.title) }));
+    expect(row.getByText('Reviewer unavailable')).toBeVisible();
+    expect(row.getByRole('combobox')).toHaveValue('former-reviewer');
+    fireEvent.click(row.getByRole('button', { name: `Assign to me · ${product.title}` }));
+    await screen.findByText(`Assigned ${product.title} to you.`);
+    const updated = within(screen.getByRole('row', { name: new RegExp(product.title) }));
+    expect(updated.getByRole('combobox')).toHaveValue(currentId);
+    expect(updated.queryByText('Reviewer unavailable')).not.toBeInTheDocument();
+    expect(updated.queryByRole('button', { name: /^Assign to me/ })).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/work-queue/PRODUCT/' + product.id + '/claim', { method: 'POST' });
+  });
+
+  it('refreshes the assignee choices when a reviewer becomes ineligible', async () => {
+    let eligible = true;
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path === '/admin/work-queue/staff') return [
+        { id: 'current', fullName: 'Current reviewer' }, { id: 'next', fullName: 'Other reviewer' },
+      ] as never;
+      if (path.endsWith('/assignment')) {
+        eligible = false;
+        throw new ApiError(400, 'Choose an active staff member who can review this work.');
+      }
+      if (path === '/admin/work-queue') return [
+        { ...product, canAssign: true, canClaim: true, eligibleAssigneeIds: eligible ? ['current', 'next'] : ['current'] },
+      ] as never;
+      return [] as never;
+    });
+    render(<AdminApprovals currentUserId="current" onNavigate={vi.fn()} />);
+    const name = 'Assignee for ' + product.title;
+    fireEvent.change(await screen.findByRole('combobox', { name }), { target: { value: 'next' } });
+    expect(await screen.findByText('Choose an active staff member who can review this work.')).toBeVisible();
+    expect(within(screen.getByRole('combobox', { name })).queryByRole('option', { name: 'Other reviewer' })).not.toBeInTheDocument();
   });
 
   it('refreshes a stale claim and shows the reviewer who claimed it first', async () => {
@@ -335,9 +559,35 @@ describe('Admin work queue', () => {
     expect(screen.queryByRole('button', { name: /^Assign to me/ })).not.toBeInTheDocument();
   });
 
+  it('shows newly eligible staff in the row after Refresh', async () => {
+    let updated = false;
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path === '/admin/work-queue/staff') return [
+        { id: 'current', fullName: 'Current reviewer' },
+        ...(updated ? [{ id: 'new', fullName: 'New reviewer' }] : []),
+      ] as never;
+      if (path === '/admin/work-queue') return [
+        { ...product, canAssign: true, canClaim: true, eligibleAssigneeIds: updated ? ['current', 'new'] : ['current'] },
+      ] as never;
+      return [] as never;
+    });
+    render(<AdminApprovals currentUserId="current" onNavigate={vi.fn()} />);
+    const name = 'Assignee for ' + product.title;
+    const before = await screen.findByRole('combobox', { name });
+    expect(within(before).queryByRole('option', { name: 'New reviewer' })).not.toBeInTheDocument();
+
+    updated = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    const after = await screen.findByRole('combobox', { name });
+    expect(await within(after).findByRole('option', { name: 'New reviewer' })).toBeInTheDocument();
+  });
+
   it.each([
     ['PAYOUT', 'RECONCILIATION_REQUIRED', 'settlements', { payoutId: 'work-record', tab: 'payouts' }],
     ['REFUND', 'FAILED', 'refunds', { bookingId: 'booking-id', refundId: 'work-record', tab: 'failed' }],
+    ['CANCELLATION_FINANCE', 'CANCELLED_PENDING_FINANCIAL', 'refunds', { bookingId: 'booking-id', cancellationId: 'work-record', tab: 'review' }],
+    ['CANCELLATION_FINANCE', 'VENDOR_SETTLEMENT_PENDING', 'settlements', { cancellationId: 'work-record', tab: 'reconciliation' }],
   ])('opens the exact %s record in its finance view', async (type, status, destination, selection) => {
     const onNavigate = vi.fn();
     vi.spyOn(api, 'request').mockImplementation(async path => {
@@ -349,6 +599,42 @@ describe('Admin work queue', () => {
     render(<AdminApprovals onNavigate={onNavigate} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Review Financial exception' }));
     expect(onNavigate).toHaveBeenCalledWith(destination, selection);
+  });
+
+  it('keeps a review link after a queue read fails and opens the item on Refresh', async () => {
+    const url = '/admin/approvals?type=PRODUCT&view=overdue&workItemId=' + product.id;
+    window.history.replaceState(null, '', url);
+    let queueReads = 0;
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue') {
+        if (++queueReads === 1) throw new Error('Work queue temporarily unavailable');
+        return [{ ...product, ageMinutes: 3000, slaHours: 48, sla: 'OVERDUE' }] as never;
+      }
+      if (path === reviewPath) return detail as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return [] as never;
+    });
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Work queue temporarily unavailable');
+    expect(screen.queryByText('This item is no longer in your work queue.')).toBeNull();
+    expect(screen.queryByText('No work items match this filter.')).toBeNull();
+    expect(window.location.pathname + window.location.search).toBe(url);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    const dialog = await screen.findByRole('dialog', { name: product.title });
+    expect(await within(dialog).findByText('Meet at the eastern gate')).toBeVisible();
+    expect(window.location.search).toBe('?type=PRODUCT&view=overdue');
+    expect(request.mock.calls.filter(([path]) => path === reviewPath)).toHaveLength(1);
+  });
+
+  it('clears a review link after the queue successfully confirms the item is absent', async () => {
+    window.history.replaceState(null, '', '/admin/approvals?type=PRODUCT&workItemId=' + product.id);
+    const request = vi.spyOn(api, 'request').mockImplementation(async path =>
+      (path === '/admin/work-queue/alerts' ? { items: [], unread: 0 } : []) as never);
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    expect(await screen.findByText('This item is no longer in your work queue.')).toBeVisible();
+    expect(window.location.search).toBe('?type=PRODUCT');
+    expect(request).not.toHaveBeenCalledWith(reviewPath);
   });
 
   it('opens the submitted revision and shows the diff in place', async () => {

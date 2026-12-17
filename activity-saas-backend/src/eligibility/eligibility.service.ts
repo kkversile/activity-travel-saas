@@ -12,7 +12,7 @@ import { CutoffService } from './cutoff.service';
 import { normalizeTravellers } from './traveller-normalization';
 import { EligibilityInput, EligibilityGate, EligibilityResult, messageFor } from './eligibility.types';
 import { validateFulfilmentPolicy } from '../fulfilment/fulfilment.types';
-import { DEFAULT_MIN_PLATFORM_MARGIN_PERCENT, DEFAULT_WEBSITE_GATEWAY_FEE_PERCENT, platformNetMarginAmount, platformNetMarginPercent } from '../commercial/commercial-margin';
+import { checkPlatformMargin, readPlatformMarginPolicy } from '../commercial/commercial-margin';
 import { getQaOnlyEligibilityOverride } from '../qa/qa-only-eligibility';
 
 export type EligibilityDbClient = PrismaService | Prisma.TransactionClient;
@@ -106,30 +106,21 @@ export class EligibilityService {
         if (!Number.isFinite(amount)) code = 'PRICE_NOT_CALCULABLE'; else if (!commercial.ready || (commercial.commercialEligibility !== 'ALLOWED' && !(input.skipAgentGovernance && commercial.commercialEligibility === 'NOT_APPLICABLE'))) code = commercial.reasonCodes?.find((item: string) => ['AGENT_COMMERCIAL_DENIED', 'AGENT_ELIGIBILITY_UNCONFIGURED', 'AGENT_COMMERCIAL_UNCONFIGURED', 'VOYA_REVENUE_RULE_MISSING', 'TAX_CONFIGURATION_MISSING'].includes(item)) ?? 'COMMERCIAL_NOT_READY';
         add('COMMERCIAL', code ? 'FAIL' : 'PASS', code, { reasonCodes: commercial.reasonCodes, commercialVersionId: commercial.ratePlanCommercialVersionId });
         if (!input.vendorWebsite && commercial.ready && Number.isFinite(amount)) {
-          const guardrail = await db.commercialGuardrailConfiguration?.findUnique?.({ where: { id: 'default' } });
-          const minimumMarginPercent = Number(guardrail?.minimumNetMarginPercent ?? DEFAULT_MIN_PLATFORM_MARGIN_PERCENT);
-          const websiteGatewayFeePercent = Number(guardrail?.websiteGatewayFeePercent ?? DEFAULT_WEBSITE_GATEWAY_FEE_PERCENT);
-          const netMarginPercent = platformNetMarginPercent({
+          const policy = await readPlatformMarginPolicy(db);
+          const { netAmount: netMarginAmount, netPercent: netMarginPercent, status } = checkPlatformMargin({
             finalAmount: commercial.finalAmount,
             voyaRevenue: commercial.voya?.revenue,
             agentCommission: commercial.agent?.commission,
             voyaPromotionFunding: commercial.promotionFundingBreakdown?.VOYA,
             channelCode: input.channelCode ?? 'VOYA_AGENT',
-          }, websiteGatewayFeePercent);
-          const netMarginAmount = platformNetMarginAmount({
-            finalAmount: commercial.finalAmount,
-            voyaRevenue: commercial.voya?.revenue,
-            agentCommission: commercial.agent?.commission,
-            voyaPromotionFunding: commercial.promotionFundingBreakdown?.VOYA,
-            channelCode: input.channelCode ?? 'VOYA_AGENT',
-          }, websiteGatewayFeePercent);
+          }, policy);
           if (netMarginAmount != null && netMarginPercent != null) {
             selectionMetrics = { netMarginAmount, netMarginPercent,
               ...(options.includeSelectionVendorCost && { vendorPayable: commercial.supplier?.vendorPayable }) };
           }
-          if (netMarginPercent == null) add('MARGIN_FLOOR', 'FAIL', 'PLATFORM_MARGIN_UNAVAILABLE', { minimumPercent: minimumMarginPercent });
-          else if (netMarginPercent < minimumMarginPercent) add('MARGIN_FLOOR', 'FAIL', 'NET_MARGIN_BELOW_FLOOR', { minimumPercent: minimumMarginPercent, channelCode: input.channelCode ?? 'VOYA_AGENT' });
-          else add('MARGIN_FLOOR', 'PASS', undefined, { minimumPercent: minimumMarginPercent });
+          if (status === 'UNVERIFIED') add('MARGIN_FLOOR', 'FAIL', 'PLATFORM_MARGIN_UNAVAILABLE', { minimumPercent: policy.minimumPercent });
+          else if (status === 'FAIL') add('MARGIN_FLOOR', 'FAIL', 'NET_MARGIN_BELOW_FLOOR', { minimumPercent: policy.minimumPercent, channelCode: input.channelCode ?? 'VOYA_AGENT' });
+          else add('MARGIN_FLOOR', 'PASS', undefined, { minimumPercent: policy.minimumPercent });
         } else notEvaluated('MARGIN_FLOOR');
       } catch (error: any) { add('COMMERCIAL', 'FAIL', error?.response?.code ?? 'COMMERCIAL_NOT_READY'); }
     } else notEvaluated('COMMERCIAL');

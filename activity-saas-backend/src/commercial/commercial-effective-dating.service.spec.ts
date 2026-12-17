@@ -4,7 +4,7 @@ import { CommercialCalculatorService } from './commercial-calculator.service';
 
 const user: any = { sub: 'admin-1', tenantId: 'vendor-1', role: 'VENDOR' };
 const ruleReviewer = { ...user, role: 'ADMIN', staffRole: 'FINANCE' };
-const commercialVersion = (overrides: any = {}) => ({ id: 'v2', ratePlanId: 'rp1', versionNumber: 2, status: 'DRAFT', effectiveFrom: new Date('2026-10-01'), effectiveTo: null, supplierModel: 'NET_RATE', pricingUnit: 'PER_BOOKING', supplierBaseAmount: '100', bookingMode: 'INSTANT', travellerPrices: [], ...overrides });
+const commercialVersion = (overrides: any = {}) => ({ id: 'v2', ratePlanId: 'rp1', versionNumber: 2, status: 'DRAFT', effectiveFrom: new Date('2026-10-01'), effectiveTo: null, supplierModel: 'NET_RATE', currency: 'INR', pricingUnit: 'PER_BOOKING', supplierBaseAmount: '100', bookingMode: 'INSTANT', travellerPrices: [], ...overrides });
 const ruleVersion = (overrides: any = {}) => ({ id: 'rv2', ruleId: 'rule1', versionNumber: 2, status: 'DRAFT', effectiveFrom: new Date('2026-10-01'), effectiveTo: null, priority: 0, stackingMode: 'EXCLUSIVE', config: { mode: 'NONE', rate: '0', taxableBase: 'AGENT_PRE_TAX', accountableParty: 'NONE', roundingPolicy: 'HALF_UP' }, rule: { id: 'rule1', kind: 'TAX', archivedAt: null }, ...overrides });
 
 function commercialHarness(candidate: any, old: any, audit = jest.fn()) {
@@ -31,9 +31,14 @@ function commercialHarness(candidate: any, old: any, audit = jest.fn()) {
 describe('CommercialService effective-dated cutover', () => {
   it('keeps the previous commercial version ACTIVE and preserves both quote dates', async () => {
     const old = commercialVersion({ id: 'v1', versionNumber: 1, status: 'ACTIVE', effectiveFrom: new Date('2026-09-01'), effectiveTo: null });
-    const candidate = commercialVersion();
-    const { service, tx } = commercialHarness(candidate, old);
+    const candidate = commercialVersion({ supplierBaseAmount: '125' });
+    const { service, tx, audit } = commercialHarness(candidate, old);
     await service.activateVersion(user, candidate.id);
+    expect(audit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      actor: user, action: 'COMMERCIAL_VERSION_ACTIVATED',
+      beforeState: expect.objectContaining({ supplierBaseAmount: 'INR 100', effectiveToExclusive: null }),
+      afterState: expect.objectContaining({ supplierBaseAmount: 'INR 125', effectiveFrom: '2026-10-01' }),
+    }));
     expect(tx.ratePlanCommercialVersion.update).toHaveBeenCalledWith({ where: { id: 'v1' }, data: { effectiveTo: new Date('2026-10-01') } });
     expect(tx.ratePlanCommercialVersion.update).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ data: expect.objectContaining({ status: 'RETIRED' }) }));
     const history = [{ ...old, effectiveTo: new Date('2026-10-01') }, candidate];
@@ -59,9 +64,12 @@ describe('CommercialService effective-dated cutover', () => {
     const audit = jest.fn();
     const prisma: any = { commercialRuleVersion: { findUnique: jest.fn().mockResolvedValue(candidate) }, $transaction: jest.fn((callback: any) => callback(tx)) };
     const service = new CommercialService(prisma, { write: audit } as any, { enqueue: jest.fn() } as any, {} as any);
-    await service.activateRuleVersion(ruleReviewer, candidate.id);
+    await service.activateRuleVersion(ruleReviewer, candidate.id, 'Confirmed the supplier agreement.');
     expect(tx.commercialRuleVersion.update).toHaveBeenCalledWith({ where: { id: 'rv1' }, data: { effectiveTo: new Date('2026-10-01') } });
-    expect(audit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ afterState: expect.objectContaining({ previousVersionId: 'rv1', previousEffectiveTo: null, newVersionId: 'rv2', cutoverAt: expect.any(String) }) }));
+    expect(audit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      actor: ruleReviewer, reason: 'Confirmed the supplier agreement.',
+      afterState: expect.objectContaining({ previousVersionId: 'rv1', previousEffectiveTo: null, newVersionId: 'rv2', cutoverAt: expect.any(String) }),
+    }));
     const history = [{ ...old, effectiveTo: new Date('2026-10-01') }, candidate];
     expect((selectEffectiveVersion(history as any, new Date('2026-09-15')) as any)?.id).toBe('rv1');
     expect((selectEffectiveVersion(history as any, new Date('2026-10-15')) as any)?.id).toBe('rv2');

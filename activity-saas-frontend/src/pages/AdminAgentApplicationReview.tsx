@@ -1,14 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../api';
 import { Badge, ErrorBox, Loading } from '../components/Ui';
-import { money } from './admin-agent-data';
-
-const checks = [
-  ['gstinVerified', 'GSTIN valid'],
-  ['panMatches', 'PAN matches company'],
-  ['membershipVerified', 'IATA / TAAI membership (optional)'],
-  ['directorKycVerified', 'Director KYC'],
-] as const;
+import { agentKycChecks, money } from './admin-agent-data';
 const emptyEvidence = { gstinVerified: false, panMatches: false, membershipVerified: false, directorKycVerified: false, reference: '' };
 type Evidence = typeof emptyEvidence;
 type Decision = 'APPROVE' | 'REQUEST_DOCUMENTS' | 'REJECT';
@@ -22,6 +15,7 @@ type Application = {
   applicationEvidence: Evidence | null;
   code: string | null;
   canReview: boolean;
+  awaitingOwner?: boolean;
   tiers: { name: string; commissionPercent: number; creditLimit: number; creditDays: number }[];
 };
 
@@ -102,12 +96,13 @@ export default function AgentApplicationReview({ tenantId, onClose, onDecided }:
     {error && <ErrorBox error={error} />}
     {!application && !error && <Loading text="Loading agent application…" />}
     {application && <>
-      <Badge value={application.verificationStatus} />
+      <Badge value={application.awaitingOwner ? 'Invited' : application.verificationStatus} />
+      {application.awaitingOwner && <p>The agency owner must accept the invitation before review.</p>}
       {application.reviewReason && <p><strong>Previous review</strong><br /><span>{application.reviewReason}</span></p>}
       {application.applicationResponse && <p><strong>Agency response</strong><br /><span>{application.applicationResponse}</span></p>}
-      <fieldset disabled={busy || !application.canReview}>
+      {!application.awaitingOwner && <fieldset disabled={busy || !application.canReview}>
         <legend>KYC checklist</legend>
-        {checks.map(([key, label]) => <label key={key} className="wizard-check">
+        {agentKycChecks.map(([key, label]) => <label key={key} className="wizard-check">
           <input type="checkbox" checked={evidence[key]} onChange={event => setEvidence({ ...evidence, [key]: event.target.checked })} />
           {label}
         </label>)}
@@ -115,7 +110,7 @@ export default function AgentApplicationReview({ tenantId, onClose, onDecided }:
           <input maxLength={160} aria-describedby={evidenceHint} value={evidence.reference} onChange={event => setEvidence({ ...evidence, reference: event.target.value })} />
         </label>
         <small id={evidenceHint} className="muted">Use the secure case reference for the documents you checked.</small>
-      </fieldset>
+      </fieldset>}
       {application.canReview && <fieldset disabled={busy}>
         <legend>Decision</legend>
         <div className="form-grid two">

@@ -1,11 +1,15 @@
 import { Prisma, PrismaClient, AgentVerificationStatus, BookingMode, BookingStatus, ChargeType, CommercialRuleKind, CommercialRuleVersionStatus, CommercialScopeType, CommercialStackingMode, CommercialVersionStatus, EvidenceMatchMode, FulfilmentEvidenceKind, FulfilmentMode, OrganizationRole, PricingUnit, PayoutStatus, ProductRevisionStatus, ProductStatus, ProductType, RatePlanStatus, SupplierCommercialModel, TenantKind, TravellerType, UserRole, VendorVerificationStatus, VariantStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
+import { PDFDocument } from 'pdf-lib';
+import { renewableDocumentTypes } from '../src/vendor/document-health';
 import { mkdir, writeFile } from 'fs/promises';
 import { join, resolve } from 'path';
 import { zonedTimeToUtc } from '../src/schedules/schedule-utils';
 import { allocateVendorVoucherShortCode } from '../src/common/public-identifiers';
+import { encryptSecret, maskAccountNumber } from '../src/common/secret-crypto';
+import { onboardingBankProof } from '../src/onboarding/onboarding-bank';
 
-const prisma = new PrismaClient();
+const db = new PrismaClient();
 const storageRoot = resolve(process.env.STORAGE_ROOT || join(process.cwd(), 'storage'));
 const days = (offset: number) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); d.setUTCDate(d.getUTCDate() + offset); return d; };
 const slug = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
@@ -18,30 +22,120 @@ const samples = [
 ] as const;
 
 async function main() {
-  if (process.env.NODE_ENV === 'production') throw new Error('Demo seed is disabled in production. Provision production identities explicitly.');
-  const tenant = await prisma.tenant.upsert({ where: { slug: 'blue-mountain-adventures' }, update: {}, create: { name: 'Blue Mountain Adventures', slug: 'blue-mountain-adventures', kind: TenantKind.VENDOR } });
-  const defaultOutlet = await prisma.vendorOutlet.upsert({ where: { tenantId_outletCode: { tenantId: tenant.id, outletCode: 'MAIN' } }, update: {}, create: { tenantId: tenant.id, outletCode: 'MAIN', name: 'Main outlet', isDefault: true } });
-  const agentTenant = await prisma.tenant.upsert({ where: { slug: 'demo-travel-agent' }, update: { kind: TenantKind.TRAVEL_AGENT }, create: { name: 'Demo Travel Agent', slug: 'demo-travel-agent', kind: TenantKind.TRAVEL_AGENT } });
+  if (!['development', 'demo'].includes(process.env.NODE_ENV || '')) {
+    throw new Error('Demo seed requires NODE_ENV=development or demo.');
+  }
   const demoPassword = process.env.DEMO_PASSWORD;
   if (!demoPassword) throw new Error('DEMO_PASSWORD must be configured before seeding demo users.');
-  const passwordHash = await hash(demoPassword, 10);
-  const vendorUser = await prisma.user.upsert({ where: { email: 'vendor@voya.demo' }, update: { passwordHash, tenantId: tenant.id, role: UserRole.VENDOR, organizationRole: OrganizationRole.OWNER, active: true }, create: { email: 'vendor@voya.demo', passwordHash, fullName: 'Binu Mathew', role: UserRole.VENDOR, organizationRole: OrganizationRole.OWNER, tenantId: tenant.id } });
-  const adminUser = await prisma.user.upsert({ where: { email: 'superadmin@voya.demo' }, update: { passwordHash, fullName: 'Voya Super Admin', role: UserRole.SUPER_ADMIN, active: true }, create: { email: 'superadmin@voya.demo', passwordHash, fullName: 'Voya Super Admin', role: UserRole.SUPER_ADMIN } });
-  await prisma.user.upsert({ where: { email: 'admin@voya.demo' }, update: { passwordHash, fullName: 'Voya Admin', tenantId: null, role: UserRole.ADMIN, organizationRole: null, active: true }, create: { email: 'admin@voya.demo', passwordHash, fullName: 'Voya Admin', role: UserRole.ADMIN } });
-  await prisma.user.upsert({ where: { email: 'agent@voya.demo' }, update: { passwordHash, tenantId: agentTenant.id, role: UserRole.TRAVEL_AGENT, organizationRole: OrganizationRole.OWNER, active: true }, create: { email: 'agent@voya.demo', passwordHash, fullName: 'Demo Travel Agent', role: UserRole.TRAVEL_AGENT, organizationRole: OrganizationRole.OWNER, tenantId: agentTenant.id } });
-  await prisma.agentProfile.upsert({ where: { tenantId: agentTenant.id }, update: { legalBusinessName: 'Demo Travel Agent', verificationStatus: AgentVerificationStatus.APPROVED, reviewReason: 'Controlled Phase 5 demo fixture' }, create: { tenantId: agentTenant.id, legalBusinessName: 'Demo Travel Agent', verificationStatus: AgentVerificationStatus.APPROVED, reviewReason: 'Controlled Phase 5 demo fixture' } });
-  const existingVendorProfile = await prisma.vendorProfile.findUnique({ where: { tenantId: tenant.id }, select: { id: true, voucherShortCode: true } });
-  const voucherShortCode = existingVendorProfile?.voucherShortCode || await allocateVendorVoucherShortCode(prisma);
-  await prisma.vendorProfile.upsert({ where: { tenantId: tenant.id }, update: {}, create: { tenantId: tenant.id, voucherShortCode: voucherShortCode!, legalBusinessName: 'Blue Mountain Adventures Pvt. Ltd.', operatingCity: 'Munnar', operatingRegion: 'Kerala', gstin: '32AACCB1234F1Z5', category: 'Trekking, Nature & Wildlife', verificationStatus: VendorVerificationStatus.VERIFIED, readinessScore: 81, payoutAccountMasked: 'HDFC •••• 4821', documentStatus: { gstin: { status: 'VERIFIED' }, pan: { status: 'VERIFIED' }, bankProof: { status: 'PENDING' }, tradeLicense: { status: 'PENDING' } } } });
+  const passwordHash = await hash(demoPassword, 12);
+  const created = await db.$transaction(async tx => {
+    // Never repair an existing workspace or reset credentials, even after a partial import.
+    if (await tx.tenant.findFirst({ select: { id: true } }) || await tx.user.findFirst({ select: { id: true } })) return false;
+    await seedEmptyDatabase(tx, passwordHash);
+    return true;
+  }, { timeout: 60000, isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  console.log(created ? 'Seeded demo vendor, super admin, admin and agent users from DEMO_PASSWORD.'
+    : 'Skipped demo seed: existing tenants or users were left unchanged.');
+}
+
+async function seedEmptyDatabase(prisma: Prisma.TransactionClient, passwordHash: string) {
+  const tenant = await prisma.tenant.create({ data: { name: 'Blue Mountain Adventures', slug: 'blue-mountain-adventures', kind: TenantKind.VENDOR } });
+  const agentTenant = await prisma.tenant.create({ data: { name: 'Demo Travel Agent', slug: 'demo-travel-agent', kind: TenantKind.TRAVEL_AGENT } });
+  const vendorUser = await prisma.user.create({ data: { email: 'vendor@voya.demo', passwordHash, fullName: 'Binu Mathew', role: UserRole.VENDOR, organizationRole: OrganizationRole.OWNER, tenantId: tenant.id } });
+  const adminUser = await prisma.user.create({ data: { email: 'superadmin@voya.demo', passwordHash, fullName: 'Voya Super Admin', role: UserRole.SUPER_ADMIN } });
+  await prisma.user.create({ data: { email: 'admin@voya.demo', passwordHash, fullName: 'Voya Admin', role: UserRole.ADMIN } });
+  await prisma.user.create({ data: { email: 'agent@voya.demo', passwordHash, fullName: 'Demo Travel Agent', role: UserRole.TRAVEL_AGENT, organizationRole: OrganizationRole.OWNER, tenantId: agentTenant.id } });
+  await prisma.agentProfile.create({ data: { tenantId: agentTenant.id, legalBusinessName: 'Demo Travel Agent', verificationStatus: AgentVerificationStatus.APPROVED, reviewReason: 'Controlled Phase 5 demo fixture' } });
+
+  const legalBusinessName = 'Blue Mountain Adventures Pvt. Ltd.';
+  const addressLine = '12 Sample Tea Garden Road';
+  const city = 'Munnar', state = 'Kerala', pinCode = '685612';
+  const owner = { role: 'Owner / authorised signatory', name: vendorUser.fullName, designation: 'Director', mobile: '0000000001', email: vendorUser.email, hours: '09:00–18:00 Mon–Sat' };
+  const operations = { role: 'Reservations & operations', name: 'Maya Demo', designation: 'Operations lead', mobile: '0000000002', email: 'operations@example.com', hours: '07:00–22:00 daily' };
+  const accounts = { role: 'Accounts & payouts', name: 'Ravi Demo', designation: 'Accounts lead', mobile: '0000000003', email: 'accounts@example.com', hours: '10:00–18:00 Mon–Sat' };
+  const emergency = { role: 'On-ground emergency', name: 'Tara Demo', designation: 'Duty manager', mobile: '0000000004', email: 'duty@example.com', hours: '24 hours daily' };
+  const sampleNumber = '000000004821';
+  const beneficiary = {
+    accountNumberMasked: maskAccountNumber(sampleNumber), accountHolder: legalBusinessName,
+    bankName: 'Demo Bank Only', ifsc: 'DEMO0000000', currency: 'INR',
+  };
+  const accountType = 'CURRENT';
+  const profile = await prisma.vendorProfile.create({ data: {
+    tenantId: tenant.id, voucherShortCode: await allocateVendorVoucherShortCode(prisma),
+    legalBusinessName, displayName: tenant.name, operatingCity: city, operatingRegion: state,
+    gstin: '32AACCB1234F1Z5', category: 'Trekking, Nature & Wildlife', supplierType: 'Direct operator',
+    registrationMobile: owner.mobile, verificationStatus: VendorVerificationStatus.VERIFIED, readinessScore: 100,
+    payoutAccountMasked: beneficiary.accountNumberMasked, payoutAccountHolder: legalBusinessName,
+    payoutBankName: beneficiary.bankName, payoutBranch: 'Munnar Demo', payoutIfsc: beneficiary.ifsc,
+    payoutSwift: 'DEMOIN00XXX', payoutAccountType: accountType, payoutCurrency: beneficiary.currency,
+    documentStatus: { gstin: { status: 'VERIFIED' }, pan: { status: 'VERIFIED' }, bankProof: { status: 'VERIFIED' }, tradeLicense: { status: 'VERIFIED' }, publicLiabilityInsurance: { status: 'VERIFIED' }, vehiclePermit: { status: 'VERIFIED' } },
+  } });
   await mkdir(join(storageRoot, 'private', 'vendor-documents'), { recursive: true });
-  const demoPdf = Buffer.from('%PDF-1.4\n% Voya demo document\n');
-  for (const [type, label] of [['GSTIN', 'gstin-certificate.pdf'], ['PAN', 'pan-card.pdf'], ['BANK_PROOF', 'bank-proof.pdf'], ['TRADE_LICENSE', 'trade-license.pdf']] as const) {
-    const storageKey = `private/vendor-documents/demo-${type.toLowerCase()}.pdf`;
-    await writeFile(join(storageRoot, storageKey), demoPdf);
+  const demoDocuments = [
+    ['GSTIN', 'gstin-certificate.pdf'], ['PAN', 'pan-card.pdf'], ['BANK_PROOF', 'bank-proof.pdf'],
+    ['TRADE_LICENSE', 'trade-license.pdf'], ['PUBLIC_LIABILITY_INSURANCE', 'liability-insurance.pdf'],
+    ['VEHICLE_PERMIT', 'vehicle-permit.pdf'],
+  ] as const;
+  for (const [type, label] of demoDocuments) {
+    const doc = await prisma.vendorDocument.upsert({
+      where: { tenantId_type: { tenantId: tenant.id, type } }, update: {},
+      create: { tenantId: tenant.id, type, currentStatus: 'VERIFIED' },
+    });
+    if (doc.currentStatus !== 'VERIFIED' || await prisma.vendorDocumentVersion.findFirst({ where: { vendorDocumentId: doc.id } })) continue;
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([595, 842]);
+    page.drawText('VOYA DEMO ONLY - NO LEGAL VALIDITY', { x: 48, y: 745, size: 18 });
+    page.drawText('Synthetic test data / ' + type, { x: 48, y: 705, size: 14 });
+    const demoPdf = await pdf.save();
+    const storageKey = `private/vendor-documents/demo-${tenant.id}-${type.toLowerCase()}.pdf`;
+    await writeFile(join(storageRoot, storageKey), demoPdf, { flag: 'wx' });
     const asset = await prisma.fileAsset.upsert({ where: { storageKey }, update: {}, create: { tenantId: tenant.id, storageKey, originalName: label, mimeType: 'application/pdf', sizeBytes: demoPdf.length, visibility: 'PRIVATE', purpose: 'VENDOR_DOCUMENT', entityType: 'VendorDocument', createdById: vendorUser.id } });
-    const doc = await prisma.vendorDocument.upsert({ where: { tenantId_type: { tenantId: tenant.id, type } }, update: { currentStatus: 'VERIFIED' }, create: { tenantId: tenant.id, type, currentStatus: 'VERIFIED' } });
-    if (!(await prisma.vendorDocumentVersion.findFirst({ where: { vendorDocumentId: doc.id } }))) await prisma.vendorDocumentVersion.create({ data: { vendorDocumentId: doc.id, versionNumber: 1, fileAssetId: asset.id, status: 'VERIFIED', createdById: vendorUser.id, reviewedById: adminUser.id, reviewedAt: new Date() } });
+    await prisma.vendorDocumentVersion.create({ data: {
+      vendorDocumentId: doc.id, versionNumber: 1, fileAssetId: asset.id, status: 'VERIFIED',
+      expiresAt: renewableDocumentTypes.has(type) ? days(365) : null,
+      createdById: vendorUser.id, reviewedById: adminUser.id, reviewedAt: new Date(),
+    } });
   }
+  const now = new Date();
+  const accountNumberCiphertext = encryptSecret(sampleNumber);
+  const application = await prisma.vendorOnboardingApplication.create({ data: {
+    tenantId: tenant.id, status: 'APPROVED', currentStep: 8,
+    firstName: 'Binu', lastName: 'Mathew', contactNumber: owner.mobile,
+    businessDisplayName: tenant.name, legalBusinessName, addressLine, city, state, pinCode,
+    latitude: '10.0889000', longitude: '77.0595000',
+    gstStatus: 'REGISTERED', gstin: profile.gstin, panNumber: 'AACCB1234F',
+    supplementalData: {
+      entityType: 'Private Limited', supplierType: profile.supplierType, yearEstablished: '2016',
+      registrationNumber: 'DEMO-KL-2016-001', website: 'https://example.com/blue-mountain',
+      operatingAddressSame: true, operatingCities: city, categories: profile.category,
+      contacts: [owner, operations, accounts, emergency], languages: 'Malayalam, English, Tamil',
+      customerHelpline: operations.mobile, settlementCycle: 'Weekly T+7 after activity date',
+      paymentPreference: 'Bank transfer (demo only)',
+    },
+    accountHolderName: legalBusinessName, bankName: beneficiary.bankName, accountType,
+    bankAccountCiphertext: accountNumberCiphertext, bankAccountMasked: beneficiary.accountNumberMasked,
+    ifscCode: beneficiary.ifsc, bankOwnershipConfirmed: true, bankVerificationStatus: 'VERIFIED',
+    startedAt: now, submittedAt: now, submittedById: vendorUser.id,
+    reviewedAt: now, reviewedById: adminUser.id, reviewReason: 'Synthetic demo approval',
+  } });
+  const proofDocumentId = await onboardingBankProof(prisma, tenant.id);
+  if (!proofDocumentId) throw new Error('Missing demo bank proof');
+  const bank = await prisma.vendorBankAccount.create({ data: {
+    tenantId: tenant.id, onboardingApplicationId: application.id, ...beneficiary,
+    accountNumberCiphertext, accountType, proofDocumentId, verificationStatus: 'VERIFIED',
+    verificationNote: 'Synthetic demo only. No real verification or payment destination.',
+    verifiedById: adminUser.id, verifiedAt: now,
+  } });
+  const defaultOutlet = await prisma.vendorOutlet.create({ data: {
+    tenantId: tenant.id, outletCode: 'MAIN', name: 'Main outlet', isDefault: true, bankAccountId: bank.id,
+    location: [addressLine, city, state, pinCode].join(', '),
+    contactName: operations.name, contactEmail: operations.email, contactPhone: operations.mobile,
+  } });
+  // A preference for display only. Never enable automated settlement in the fixture.
+  await prisma.vendorSettlementPolicy.create({ data: {
+    vendorTenantId: tenant.id, cycleMode: 'WEEKLY', weeklyDay: 1, settlementDelayDays: 7,
+    eligibilityTrigger: 'SERVICE_COMPLETED', active: false, reviewRequired: true,
+  } });
   const products: Record<string, { id: string }> = {};
   for (const [name, type, subType, status, rank, starRating, description] of samples) {
     let product = await prisma.product.findFirst({ where: { tenantId: tenant.id, revisions: { some: { productName: name } } } });
@@ -100,8 +194,30 @@ async function main() {
   await ensureAgentRule('SEED-DEMO-AGENT-ELIGIBILITY', 'Demo Agent allowed', CommercialRuleKind.ELIGIBILITY, { decision: 'ALLOW' });
   if (!(await prisma.promotion.findFirst({ where: { productId: trek.id, name: 'Low Occupancy Booster' } }))) await prisma.promotion.create({ data: { productId: trek.id, name: 'Low Occupancy Booster', discountPercent: 18, startsAt: new Date(), endsAt: new Date(Date.now() + 48 * 3600_000), maxDiscountedBookings: 10 } });
   const bookings = [['BK-77291', 'MakeMyTrip', 'Sunrise Trek to Top Station', 4, 5996, BookingStatus.CONFIRMED, 1], ['BK-77288', 'Klook', 'Sunrise Trek to Top Station', 2, 2998, BookingStatus.PENDING, 2], ['BK-77286', 'GetYourGuide', 'Photoshoot at Tata Tea Museum', 6, 18600, BookingStatus.PENDING, 3], ['BK-77280', 'Direct - Voya', 'Traditional Meal of Kerala', 3, 4500, BookingStatus.CONFIRMED, 4], ['BK-77275', 'Viator', 'Athirappilly Excursion from Kochi to Munnar', 3, 2697, BookingStatus.CANCELLED, 1]] as const;
-  for (const [bookingCode, channel, productName, pax, amount, status, day] of bookings) await prisma.booking.upsert({ where: { bookingCode }, update: {}, create: { vendorTenantId: tenant.id, outletId: defaultOutlet.id, productId: products[productName].id, ratePlanId: productName === 'Sunrise Trek to Top Station' ? plan.id : null, bookingCode, channel, serviceDate: days(day), pax, paxBreakdown: { adult: pax }, amount, status, customerName: `Demo Guest ${bookingCode.slice(-2)}`, customerEmail: `guest${bookingCode.slice(-2)}@example.com` } });
-  for (const p of [{ reference: 'PO-2026-001', amount: 184220, status: PayoutStatus.SCHEDULED, dueDate: days(4) }, { reference: 'PO-2026-000', amount: 42900, status: PayoutStatus.IN_TRANSIT, dueDate: days(2) }, { reference: 'PO-2026-099', amount: 126500, status: PayoutStatus.PAID, dueDate: days(-7) }]) if (!(await prisma.payout.findFirst({ where: { tenantId: tenant.id, reference: p.reference } }))) await prisma.payout.create({ data: { tenantId: tenant.id, ...p } });
-  console.log('Seeded demo vendor, super admin, admin and agent users from DEMO_PASSWORD.');
+  for (const [bookingCode, channel, productName, pax, amount, status, day] of bookings) {
+    const productId = products[productName].id;
+    const revision = await prisma.productRevision.findFirstOrThrow({
+      where: { productId, productName }, orderBy: { versionNumber: 'asc' }, select: { id: true },
+    });
+    await prisma.booking.upsert({
+      where: { bookingCode }, update: {},
+      create: {
+        vendorTenantId: tenant.id, outletId: defaultOutlet.id, productId, productRevisionId: revision.id,
+        ratePlanId: productName === 'Sunrise Trek to Top Station' ? plan.id : null,
+        bookingCode, channel, serviceDate: days(day), pax, paxBreakdown: { adult: pax }, amount, status,
+        ...(status === BookingStatus.CANCELLED ? { events: { create: {
+          eventType: 'ARCHIVE_RECORD_ADDED',
+          reason: 'Imported as cancelled. The original cancellation reason and refund outcome are unavailable.',
+        } } } : {}),
+        customerName: `Demo Guest ${bookingCode.slice(-2)}`, customerEmail: `guest${bookingCode.slice(-2)}@example.com`,
+      },
+    });
+  }
+  for (const p of [{ reference: 'PO-2026-001', amount: 184220, status: PayoutStatus.SCHEDULED, dueDate: days(4) }, { reference: 'PO-2026-000', amount: 42900, status: PayoutStatus.IN_TRANSIT, dueDate: days(2) }, { reference: 'PO-2026-099', amount: 126500, status: PayoutStatus.PAID, dueDate: days(-7) }]) {
+    await prisma.payout.create({ data: {
+      tenantId: tenant.id, ...p, outletId: defaultOutlet.id, mockTransfer: true,
+      beneficiarySnapshot: { ...beneficiary, provider: 'DEMO_ONLY' },
+    } });
+  }
 }
-main().catch((e) => { console.error(e); process.exit(1); }).finally(() => prisma.$disconnect());
+main().catch((e) => { console.error(e); process.exit(1); }).finally(() => db.$disconnect());

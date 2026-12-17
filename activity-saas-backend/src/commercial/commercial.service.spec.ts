@@ -1,6 +1,82 @@
 import { CommercialService } from './commercial.service';
+import { CommercialCalculatorService } from './commercial-calculator.service';
+
+describe('Vendor base price estimate', () => {
+  const scope = { productId: 'p1', tenantId: 'vendor1', revisionId: null };
+  const rule = (kind: string, config: object) => ({
+    id: kind, kind, scopeType: 'GLOBAL',
+    versions: [{ id: kind + '-v1', priority: 0, stackingMode: 'EXCLUSIVE', config }],
+  });
+  const service = (withTax = true) => new CommercialService({
+    distributionChannel: { findUnique: jest.fn().mockResolvedValue(null) },
+    commercialRule: { findMany: jest.fn().mockResolvedValue([
+      rule('VOYA_REVENUE', { model: 'MARKUP_PERCENT', percent: '20' }),
+      ...(withTax ? [rule('TAX', { mode: 'NONE' })] : []),
+    ]) },
+  } as any, {} as any, {} as any, new CommercialCalculatorService());
+
+  it.each(['PER_UNIT', 'GROUP'] as const)('caps guest prices at MRP on %s net rates and keeps the payout separate', async pricingUnit => {
+    const result = await service().vendorBasePricePreview(scope, { serviceDate: '2027-02-01', pricingUnit,
+      rows: [{ ticket: 'GROUP', band: 'indian', amount: '800', mrp: '900' }] },
+    { currency: 'INR', supplierModel: 'NET_RATE', supplierCommissionPercent: null });
+    expect(result).toEqual({ currency: 'INR', commissionPercent: null,
+      rows: [{ ticket: 'GROUP', band: 'indian', guestPays: '900.00', youReceive: '800.00' }] });
+  });
+
+  it('uses agreement rounding and quotes each visitor input independently', async () => {
+    const result = await service().vendorBasePricePreview(scope, { serviceDate: '2027-02-01', pricingUnit: 'PER_PERSON',
+      rows: [
+        { ticket: 'ADULT', band: 'indian', amount: '810' },
+        { ticket: 'ADULT', band: 'saarc', amount: '1100' },
+      ] }, { currency: 'INR', supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: 15 });
+    expect(result.rows).toEqual([
+      { ticket: 'ADULT', band: 'indian', guestPays: '810.00', youReceive: '688.00', commission: '122.00' },
+      { ticket: 'ADULT', band: 'saarc', guestPays: '1100.00', youReceive: '935.00', commission: '165.00' },
+    ]);
+  });
+
+  it('leaves guest price blank when the quote is incomplete', async () => {
+    const result = await service(false).vendorBasePricePreview(scope, { serviceDate: '2027-02-01', pricingUnit: 'PER_PERSON',
+      rows: [{ ticket: 'ADULT', band: 'indian', amount: '800', mrp: '1000' }] },
+    { currency: 'INR', supplierModel: 'NET_RATE', supplierCommissionPercent: null });
+    expect(result.rows[0]).toEqual({ ticket: 'ADULT', band: 'indian', guestPays: null, youReceive: '800.00' });
+  });
+});
 
 describe('CommercialService transaction client seam', () => {
+  it('uses date overrides and vendor promotions without reserving promotion inventory', async () => {
+    const db = {
+      ratePlanCalendarPrice: { findMany: async () => [{slotKey:'noon',prices:{ADULT:'800'}}] },
+      promotion: { findFirst: async () => ({id:'promo', discountPercent:10,maxDiscountedBookings:10}) },
+      $queryRaw: jest.fn().mockResolvedValue([{count:1}]),
+    };
+    const calculator = { calculate: jest.fn((input,version,rules) => ({
+      ready:true,finalAmount:String(Number(version.travellerPrices[0].amount)*(rules.length ? 0.9 : 1)*input.travellers[0].quantity),
+      calculationOutputs:{},promotionAmount:'160' })) };
+    const service = Object.assign(Object.create(CommercialService.prototype), { calculator, prisma:db, resolveRules: async () => [] });
+    const version = { pricingUnit:'PER_PERSON', supplierModel:'NET_RATE', currency:'INR', travellerPrices:[{ travellerType:'ADULT',amount:'600' }] };
+    const result = await service.guestListingPrices({ratePlanId:'plan',serviceDate:new Date('2027-01-01'),slotCode:'noon',scheduleTemplateId:'s'},
+      [version],0,{productId:'p',limits:{min:1,max:4,available:3,unit:'PERSON',adults:1,ages:[],rules:[]},extras:[],
+      basket:JSON.stringify({counts:{ADULT:2},addOns:[]})});
+    expect(result.estimate).toMatchObject({total:'1440',savings:'160'});
+    expect(result.prices[0]).not.toHaveProperty('net');
+    expect(JSON.stringify(db.$queryRaw.mock.calls)).not.toContain('FOR UPDATE');
+  });
+
+  it('returns only public prices and MRPs, with no net fallback for incomplete quotes', async () => {
+    const calculator = { calculate: jest.fn(({visitorCategory}) => ({
+      ready: visitorCategory === 'INDIAN', finalAmount: '880', supplier: { vendorPayable: '600' },
+    })) };
+    const service = Object.assign(Object.create(CommercialService.prototype), { calculator, resolveRules: async () => [] });
+    const version = { pricingUnit: 'PER_PERSON', currency: 'INR', travellerPrices: [{ travellerType: 'ADULT', amount: '600' }],
+      sourcePayload: { visitorPrices: [{ travellerType: 'ADULT', categoryMrp: { indian: '900', saarc: '990' } }] } };
+    const result = await service.guestListingPrices({ ratePlanId: 'plan', serviceDate: new Date('2027-04-01') }, [version]);
+    expect(result.prices).toEqual([
+      { ticket: 'ADULT', band: 'indian', amount: '880', currency: 'INR', mrp: '900' },
+      { ticket: 'ADULT', band: 'saarc', amount: null, currency: 'INR', mrp: '990' },
+    ]);
+    expect(JSON.stringify(result)).not.toContain('600');
+  });
   it('persists imported MRP proof metadata on the commercial version', async () => {
     const version = { id: 'cv-import', versionNumber: 1, status: 'DRAFT' };
     const tx: any = { $queryRaw: jest.fn(), ratePlanCommercialVersion: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue(version) } };
@@ -57,6 +133,25 @@ describe('CommercialService transaction client seam', () => {
     } finally { jest.useRealTimers(); }
     expect(rules).toHaveLength(1);
     expect(rules[0].config).toMatchObject({ discountType: 'PERCENT', value: '15', funder: 'SUPPLIER', vendorPromotionId: 'promo-1' });
+  });
+
+  it.each(['EARLY_BIRD', 'GROUP_DISCOUNT'])('skips a legacy %s promotion with no booking condition', async promotionType => {
+    const service = Object.create(CommercialService.prototype) as any;
+    const rules: any[] = [];
+    await service.appendVendorPromotion(rules, 'p1', { serviceDate: new Date(), travellers: [{ quantity: 4 }] }, {
+      promotion: { findFirst: jest.fn().mockResolvedValue({ id: 'legacy', promotionType, conditionValue: null, discountPercent: 10 }) },
+    });
+    expect(rules).toHaveLength(0);
+  });
+
+  it('preserves fixed discounts for eligible group offers', async () => {
+    const service = Object.create(CommercialService.prototype) as any;
+    const promotion = { id: 'group', promotionType: 'GROUP_DISCOUNT', discountPercent: '0', discountAmount: '200',
+      conditionValue: 3, validWeekdays: [], startsAt: new Date(), endsAt: new Date() };
+    const rules: any[] = [];
+    await service.appendVendorPromotion(rules, 'p1', { serviceDate: new Date(), travellers: [{ quantity: 3 }] },
+      { promotion: { findFirst: jest.fn().mockResolvedValue(promotion) } });
+    expect(rules[0].config).toMatchObject({ discountType: 'FIXED', value: '200' });
   });
 
   it('does not apply last-minute offers without an activity start timestamp', async () => {

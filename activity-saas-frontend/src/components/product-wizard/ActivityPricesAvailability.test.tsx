@@ -18,9 +18,9 @@ const saved = {
   })),
 };
 
-function EditorHarness({ onError, editorVariants = variants, section = 'pricing', locked = false, singleProduct = false, onSaveDraft = async () => true }: { onError: ReturnType<typeof vi.fn>; editorVariants?: typeof variants; section?: 'pricing' | 'availability' | 'policies' | 'operations'; locked?: boolean; singleProduct?: boolean; onSaveDraft?: () => Promise<boolean> }) {
+function EditorHarness({ editorV2=false, onError, editorVariants = variants, section = 'pricing', locked = false, singleProduct = false, onSaveDraft = async () => true }: { editorV2?: boolean; onError: ReturnType<typeof vi.fn>; editorVariants?: typeof variants; section?: 'pricing' | 'availability' | 'policies' | 'operations'; locked?: boolean; singleProduct?: boolean; onSaveDraft?: () => Promise<boolean> }) {
   const [revisionForm, setRevisionForm] = useState({ ...emptyRevisionForm });
-  return <ActivityPricesAvailability section={section} snapshot={{ product: { id: 'p1' } as any, revision: locked ? { status: 'PUBLISHED' } as any : null, variants: editorVariants, schedules: [] }} locked={locked} singleProduct={singleProduct} revisionForm={revisionForm} fulfilment={{ ...emptyFulfilmentForm }} onSaveDraft={onSaveDraft} onRevisionChange={(key, value) => setRevisionForm((current) => ({ ...current, [key]: value }))} onFulfilmentChange={vi.fn()} onRefresh={async () => undefined} onError={onError as unknown as (message: string) => void} />;
+  return <ActivityPricesAvailability editorV2={editorV2} section={section} snapshot={{ product: { id: 'p1' } as any, revision: locked ? { status: 'PUBLISHED' } as any : null, variants: editorVariants, schedules: [] }} locked={locked} singleProduct={singleProduct} revisionForm={revisionForm} fulfilment={{ ...emptyFulfilmentForm }} onSaveDraft={onSaveDraft} onRevisionChange={(key, value) => setRevisionForm((current) => ({ ...current, [key]: value }))} onFulfilmentChange={vi.fn()} onRefresh={async () => undefined} onError={onError as unknown as (message: string) => void} />;
 }
 
 function renderEditor(onError = vi.fn(), response: { options: unknown[] } = saved, editorVariants = variants, onSaveDraft?: () => Promise<boolean>) {
@@ -36,6 +36,34 @@ function renderEditor(onError = vi.fn(), response: { options: unknown[] } = save
 afterEach(() => vi.restoreAllMocks());
 
 describe('ActivityPricesAvailability basis, MRP and selected paste regressions', () => {
+  it('sends the custom amendment policy only for the chosen plan and its own dates', async () => {
+    const response = structuredClone(saved);
+    response.options[1].ratePlans[0].versions[0].effectiveTo = '2027-01-01';
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.endsWith('/prices-availability')) return response as never;
+      if (path.endsWith('/preview')) return { valid: true, errors: [] } as never;
+      return {} as never;
+    });
+    const onError = vi.fn();
+    render(<EditorHarness onError={onError} editorVariants={variants.slice(0,2)} section="operations" singleProduct editorV2 />);
+    await screen.findByRole('option', { name: /ENTRY-ADVENTURE/ });
+    const set = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    set('Apply policy edits to', 'v2');
+    set('Amendments', 'CUSTOM');
+    set('Free changes until (hours before departure)', '48');
+    set('Maximum changes per booking', '2');
+    set('Late fee per change (₹)', '250');
+    set('Additional vendor terms (optional)', 'Subject to availability.');
+    expect(screen.getByText(/Later changes cost ₹250/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Save all prices' }));
+    await waitFor(() => expect(request.mock.calls.some(([uri]) => uri.endsWith('/apply'))).toBe(true));
+    const payload = JSON.parse(String(request.mock.calls.find(([uri]) => uri.endsWith('/apply'))![1]?.body));
+    expect(payload.options).toHaveLength(1);
+    expect(payload.options[0]).toMatchObject({ variantId: 'v2', effectiveTo: '2027-01-01', amendmentTerms: {
+      mode: 'CUSTOM', freeHours: 48, maxChanges: 2, lateFee: 250, notes: 'Subject to availability.',
+    } });
+  });
+
   it('focuses the unfinished refund field before saving and clears feedback as each rule is corrected', async () => {
     const onError = vi.fn();
     const saveDraft = vi.fn(async () => true);

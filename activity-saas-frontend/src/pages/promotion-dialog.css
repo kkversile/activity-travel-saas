@@ -1,0 +1,91 @@
+.promo-results {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.promo-results article, .promo-dialog .promo-price {
+  padding: 16px;
+  border: 1px solid var(--voya-border);
+  border-radius: 14px;
+  background: var(--voya-surface);
+  color: var(--voya-text);
+  overflow-wrap: anywhere;
+}
+.promo-results :is(span,small), .promo-dialog small {
+  display: block;
+  color: var(--voya-muted);
+  font: 400 13px/1.5 var(--partner-font);
+}
+.promo-results strong {
+  display: block;
+  margin: 4px 0;
+  font: 700 28px/1.15 var(--partner-font);
+  letter-spacing: -.01em;
+}
+.promo-results article:last-child strong { font-size: 20px; }
+body:has(.promo-dialog[open]) { overflow: hidden; }
+.partner-app-shell .promo-dialog {
+  width: min(520px, calc(100% - 32px));
+  max-width: none;
+  max-height: 90dvh;
+  margin: auto;
+  padding: 0;
+  border: none;
+  border-radius: 16px;
+  background: var(--voya-surface);
+  color: var(--voya-text);
+  font: 400 15px/1.5 var(--partner-font);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.promo-dialog::backdrop { background: color-mix(in srgb, black 42%, transparent); }
+.promo-dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 20px; }
+.promo-dialog header { display: flex; justify-content: space-between; align-items: center; }
+.promo-dialog h3 { margin: 0; font: 700 19px/1.5 var(--partner-font); }
+.promo-dialog header button { border: none; background: transparent; color: var(--voya-muted); font-size: 22px; line-height: 1; padding: 3px 6px; cursor: pointer; }
+.promo-dialog :is(.promo-label, label, summary) { display: block; color: var(--voya-text); font: 600 14px/1.5 var(--partner-font); }
+.promo-dialog .promo-label { margin-bottom: 5px; }
+.promo-dialog .promo-pair { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; }
+.promo-dialog .promo-value { display: grid; grid-template-columns: 1fr 76px; gap: 6px; margin-top: 5px; }
+.promo-dialog label > input:not([type=checkbox]) { margin-top: 5px; }
+.partner-app-shell .promo-dialog :is(input[type=number], input[type=search], input:not([type]), .promo-value select) {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--voya-control);
+  background: var(--voya-surface);
+  color: var(--voya-text);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font: 400 16px/1.5 var(--partner-font);
+}
+.promo-dialog .promo-options, .promo-dialog footer { display: flex; flex-wrap: wrap; gap: 6px; }
+.promo-dialog .promo-products { margin-top: 6px; max-height: 154px; overflow: auto; padding: 3px; margin-inline: -3px; }
+.partner-app-shell .promo-dialog .promo-options button {
+  padding: 6px 12px;
+  min-height: 34px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--voya-control);
+  background: var(--voya-surface);
+  color: var(--voya-text);
+  border-radius: 999px;
+  cursor: pointer;
+  font: 400 14px/1.5 var(--partner-font);
+}
+.partner-app-shell .promo-dialog .promo-options button[aria-pressed=true] {
+  background: var(--voya-primary);
+  border-color: var(--voya-primary);
+  color: var(--voya-primary-text);
+}
+.promo-dialog summary { display: list-item; cursor: pointer; }
+.promo-dialog details > label { margin-top: 8px; }
+.promo-dialog .promo-check { display: flex; align-items: center; gap: 5px; padding-block: 5px; }
+.promo-dialog .promo-check input { margin: 0; width: auto; accent-color: var(--voya-primary); }
+.promo-dialog .promo-price { background: var(--voya-page); color: var(--voya-page-text); font-size: 14px; }
+.promo-dialog .promo-price small { color: var(--voya-page-muted); }
+.promo-dialog .promo-price div { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; }
+.promo-dialog .promo-net { border-top: 1px solid var(--voya-border); font-size: 16px; }
+.promo-dialog [role=alert] { margin: 0; color: var(--voya-error); }
+.promo-dialog footer { gap: 8px; }
+@media (max-width: 760px) { .promo-results { grid-template-columns: 1fr; } }
+@media (max-width: 550px) { .promo-dialog .promo-pair { grid-template-columns: minmax(0,1fr); gap: 12px; } }

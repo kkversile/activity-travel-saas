@@ -1,4 +1,7 @@
+import { SessionButton } from '../components/SessionDialogs';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { api } from '../api';
+import { VendorHelpContext, type HelpInfo } from '../vendorHelp';
 import type { VendorOutlet } from '../api';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
@@ -39,6 +42,16 @@ export default function VendorShell({
   activeKey, navItems, vendorName, vendorLocation, statusLabel, onboardingStatus,
   onNavigate, onSignOut, onChangePassword, outlets = [], outletAccess, activeOutletId = null, onOutletChange, children,
 }: Props) {
+  const showHelp = navItems.some(item => item.key === 'help');
+  const [help, setHelp] = useState<HelpInfo>();
+  useEffect(() => {
+    if (!showHelp) return;
+    let active = true;
+    api.request<HelpInfo>('/vendor/support/tickets/help').then(value => {
+      if (active) setHelp(value);
+    }).catch(() => { if (active) setHelp(undefined); });
+    return () => { active = false; };
+  }, [showHelp, activeKey === 'help']);
   const [menuOpen, setMenuOpen] = useState(false);
   const [search, setSearch] = useState('');
   const drawer = useRef<HTMLDialogElement>(null);
@@ -48,6 +61,14 @@ export default function VendorShell({
   const canSwitch = Boolean(onOutletChange && (outlets.length > 1 || (outletAccess === 'ALL' && outlets.length)));
   const activeOutlet = outlets.find((outlet) => outlet.id === activeOutletId);
   const outletLabel = activeOutlet?.name || (outletAccess === 'ASSIGNED' ? outlets[0]?.name || 'No outlet assigned' : 'All outlets');
+  const alertActions: Record<string, string> = {
+    bookings: 'Review requests before they expire.',
+    onboarding: 'Check your details and documents.',
+    reviews: 'Read guest feedback and reply.',
+    products: 'Check product updates and feedback.',
+    fulfilment: 'Check evidence and voucher readiness.',
+    help: 'View updates on your support requests.',
+  };
   const alerts = navItems.filter(item => (item.count ?? 0) > 0);
   const alertCount = alerts.reduce((sum, item) => sum + (item.count ?? 0), 0);
 
@@ -108,14 +129,21 @@ export default function VendorShell({
           </div>;
         })}
       </nav>
-      {navItems.some(item => item.key === 'help') && <button type="button" className="partner-sidebar-help" onClick={() => go('help')}>
-        <b>Need help?</b>Help &amp; support
+      {showHelp && <button type="button" className="partner-sidebar-help" style={{ overflowWrap: 'anywhere' }} onClick={() => go('help')}>
+        <b>Need help?</b>{help?.manager ? help.manager + ', your supply manager' : 'Voya Supply team'}
+        <span style={{ display: 'block', overflowWrap: 'anywhere' }}>{help?.teamContact && help.manager && help.contact?.phone && 'Team · '}
+          {help?.contact?.phone || help?.contact?.whatsapp || help?.contact?.email || 'Help & support'}</span>
       </button>}
     </>;
   }
 
   return <div className={[
     'partner-app-shell', 'vendor-reference-shell',
+      ['dashboard', 'bookings', 'fulfilment'].includes(activeKey) && 'partner-midnight-operations',
+    (['promotions', 'reviews'].includes(activeKey) ||
+      (activeKey === 'onboarding' && onboardingStatus === 'APPROVED')) && 'partner-configured-shell',
+    activeKey === 'promotions' && 'partner-promotions-shell',
+    activeKey === 'reviews' && 'partner-reviews-shell',
     activeKey === 'onboarding' && 'partner-onboarding-shell',
     ['add-product', 'edit-product'].includes(activeKey) && 'partner-product-builder-shell',
   ].filter(Boolean).join(' ')}>
@@ -154,7 +182,9 @@ export default function VendorShell({
         </button>
         <div className="partner-topbar-popover" id="partner-alerts" popover="auto">
           <b>Notifications</b>
-          {alerts.length ? alerts.map(item => <button key={item.key} type="button" popoverTarget="partner-alerts" popoverTargetAction="hide" onClick={() => go(item.key)}>{item.label} · {item.count} to review</button>)
+          {alerts.length ? alerts.map(item => <button key={item.key} type="button" popoverTarget="partner-alerts" popoverTargetAction="hide" onClick={() => go(item.key)}>{item.label} · {item.count} to review
+            <small>{alertActions[item.key] || 'Open ' + item.label.toLowerCase() + ' for details.'}</small>
+          </button>)
             : <p>No items need your attention.</p>}
         </div>
         <button type="button" className="partner-topbar-profile" popoverTarget="partner-account-menu" aria-label="Account menu">
@@ -163,13 +193,17 @@ export default function VendorShell({
         </button>
         <div className="partner-topbar-popover" id="partner-account-menu" popover="auto">
           <b>{vendorName}</b><p>{[vendorLocation, statusLabel].filter(Boolean).join(' · ')}</p>
+          {navItems.some(item => item.key === 'onboarding') && <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('onboarding')}>Business profile &amp; KYC</button>}
+          {navItems.some(item => item.key === 'agreement') && <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('agreement')}>Agreement</button>}
           <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('settings')}>Team &amp; settings</button>
+          {showHelp && <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('help')}>Help &amp; support</button>}
+          <SessionButton/>
           <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={onChangePassword}>Change password</button>
           <button type="button" onClick={onSignOut}>Sign out</button>
         </div>
       </header>
       {awaitingApproval && onboardingStatus && <div className="partner-status-banner" role="status">{statusLabel}</div>}
-      <div className="partner-content" id="partner-page-content" tabIndex={-1}>{children}</div>
+      <div className="partner-content" id="partner-page-content" tabIndex={-1}><VendorHelpContext.Provider value={help}>{children}</VendorHelpContext.Provider></div>
     </main>
   </div>;
 }

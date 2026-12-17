@@ -1,0 +1,45 @@
+.vendor-reference-shell .rp { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); container-type:inline-size; }
+.vendor-reference-shell .rp .partner-page-header { margin:0 0 2px; }
+.rp-filters,.rp-line,.rp-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.rp-line { justify-content:space-between; }
+.vendor-reference-shell .rp .rp-filters { align-items:end; }
+.vendor-reference-shell .rp .rp-filters>select { width:auto; max-width:100%; margin:0; height:39px; min-height:0; padding-block:6px; font-size:14px; }
+.vendor-reference-shell .rp .rp-filters>.rp-date { display:grid; width:175px; gap:4px; font-size:13px; margin:0; }
+.rp-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }
+.vendor-reference-shell .rp :is(.rp-box,.rp-dialog) { padding:16px; min-width:0; background:var(--voya-surface); color:var(--voya-surface-text); border:1px solid var(--voya-border); border-radius:14px; overflow-wrap:anywhere; }
+.vendor-reference-shell .rp .rp-card { display:flex; flex-direction:column; gap:6px; scroll-margin-top:88px; }
+.vendor-reference-shell .rp .rp-card:focus { outline:2px solid var(--voya-primary); outline-offset:2px; }
+.vendor-reference-shell .rp .rp-card .rp-actions { margin-top:auto; padding-top:6px; gap:6px; }
+.vendor-reference-shell .rp :is(.rp-box,.rp-dialog) :is(h2,h3,summary) { margin:0; font-size:17px; line-height:1.3; font-weight:700; color:inherit; }
+.vendor-reference-shell .rp .rp-box :is(h3,summary) { font-size:15px; }
+.rp summary { cursor:pointer; }
+.rp details[open] summary { margin-bottom:14px; }
+.vendor-reference-shell .rp :is(.rp-box,.rp-dialog) :is(p,small) { color:var(--voya-surface-muted); margin:0; font-size:13px; line-height:1.5; }
+.vendor-reference-shell .rp :is(.rp-box,.rp-dialog) .btn { height:auto; min-width:0; min-height:34px; border-radius:9px; font-size:13px; line-height:1.3; padding:7px 10px; }
+.vendor-reference-shell .rp .rp-scheduled { display:grid; gap:12px; }
+.rp-table { overflow:auto; max-width:100%; }
+.vendor-reference-shell .rp .rp-table table { width:100%; margin:0; min-width:640px; border-collapse:collapse; table-layout:auto; }
+.vendor-reference-shell .rp .rp-table :is(th,td) { padding:12px 8px; white-space:normal; overflow-wrap:anywhere; text-align:left; color:inherit; background:transparent; border-bottom:1px solid var(--voya-border); font-size:13px; }
+.vendor-reference-shell .rp .rp-table th { color:var(--voya-surface-muted); font-size:12px; }
+.vendor-reference-shell .rp .rp-table td small { display:block; font-size:12px; margin-top:3px; }
+.rp-table .rp-actions { gap:5px; min-width:90px; }
+.vendor-reference-shell .rp .rp-notice,.vendor-reference-shell .rp .rp-warn { border-radius:9px; background:var(--voya-raised); color:var(--voya-raised-text); padding:10px 12px; font-size:14px; line-height:1.4; }
+.vendor-reference-shell .rp .rp-warn { background:var(--voya-warning-soft); color:var(--voya-warning); font-size:13px; }
+.vendor-reference-shell .rp .rp-dialog { width:min(510px,94vw); margin:auto; max-height:90dvh; padding:22px; }
+.rp-dialog::backdrop { background:rgba(8,19,28,.64); }
+.rp-dialog fieldset,.rp-fields,.rp-date,.rp-dialog label,.rp-dialog[open] { display:grid; gap:14px; }
+.rp-dialog fieldset { margin:0; padding:0; border:0; min-width:0; }
+.rp-fields { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; }
+.vendor-reference-shell .rp .rp-date,.vendor-reference-shell .rp .rp-dialog label { min-width:0; font-size:14px; gap:5px; margin:0; }
+.vendor-reference-shell .rp .rp-dialog label.rp-check { display:flex; align-items:center; gap:8px; }
+.vendor-reference-shell .rp .rp-check input { height:17px; width:17px; margin:0; accent-color:var(--voya-primary); }
+@container (max-width:900px) { .rp-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@container (max-width:460px) {
+  .rp-grid,.rp-fields { grid-template-columns:minmax(0,1fr); }
+  .vendor-reference-shell .rp .rp-filters>.rp-date { width:100%; }
+  .vendor-reference-shell .rp .rp-table table { display:block; min-width:0; }
+  .rp .rp-table thead { display:none; }
+  .rp .rp-table :is(tbody,tr) { display:grid; gap:5px; }
+  .vendor-reference-shell .rp .rp-table td { padding:3px; border:0; }
+  .rp .rp-table tr { padding:10px 0; border-top:1px solid var(--voya-border); }
+}

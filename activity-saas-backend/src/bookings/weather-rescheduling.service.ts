@@ -1,5 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Booking, BookingStatus, Prisma } from '@prisma/client';
+import { weatherEnabled, capturedInFull } from './automatic-refund';
+import { gatewayId, simulationAvailable } from './payment-flow';
+import { Booking, BookingStatus, CancellationReasonCategory, Prisma } from '@prisma/client';
 import { IsOptional, IsUUID, Matches } from 'class-validator';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
@@ -37,7 +39,7 @@ export class WeatherReschedulingService {
     private readonly outbox: OutboxService, private readonly operational: ScheduleOperationalStateService) {}
 
   async offerInTransaction(tx: Prisma.TransactionClient, booking: Booking & { operationalSnapshot?: WeatherBooking['operationalSnapshot'] },
-    user: AuthUser, reason: string, refundAllowed: boolean) {
+    user: AuthUser, reason: string, refundAllowed: boolean, sourceCategory: CancellationReasonCategory) {
     if (!booking.sessionId || !booking.operationalSnapshot || (!booking.agentTenantId && booking.channel !== 'VENDOR_WEBSITE'))
       throw new ConflictException('This booking has no reschedulable service or agent.');
     await tx.$queryRaw`SELECT "id" FROM "ServiceSession" WHERE "id" = ${booking.sessionId} FOR UPDATE`;
@@ -52,7 +54,7 @@ export class WeatherReschedulingService {
     });
     const offer = await tx.bookingWeatherReschedule.create({ data: {
       bookingId: booking.id, originalSessionId: booking.sessionId, originalSession: booking.operationalSnapshot.sessionSnapshot as Prisma.InputJsonValue,
-      reason, refundAllowed, openedById: user.sub,
+      reason, refundAllowed, sourceCategory, openedById: user.sub,
     } });
     const updated = await tx.booking.update({ where: { id: booking.id }, data: {
       status: BookingStatus.WEATHER_RESCHEDULING, version: { increment: 1 },
@@ -74,8 +76,11 @@ export class WeatherReschedulingService {
       where: { ...where, ...(dateFilter ? { serviceDate: dateFilter } : {}) }, include: sessionInclude,
       orderBy: [{ serviceDate: 'asc' }, { localStartTime: 'asc' }, { id: 'asc' }], take: dateFilter ? 120 : 250,
     });
+    const automatic = !!user && offer.refundAllowed && offer.sourceCategory === 'WEATHER' && booking.mockPayment
+      && simulationAvailable() && weatherEnabled(booking, await this.prisma.paymentGatewayConfig.findUnique({where:{id:gatewayId}}))
+      && capturedInFull(booking, await this.prisma.paymentOrder.findUnique({where:{bookingId}}));
     return {
-      id: offer.id, reason: offer.reason, refundAllowed: offer.refundAllowed,
+      automatic, id: offer.id, reason: offer.reason, refundAllowed: offer.refundAllowed,
       sessions: rows.filter(session => this.available(session, booking, now)).slice(0, 60)
         .map(session => ({ id: session.id, serviceDate: session.serviceDate, localStartTime: session.localStartTime, timezone: session.scheduleTemplate.timezone })),
     };

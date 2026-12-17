@@ -2,8 +2,45 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminSettlements from './AdminSettlements';
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  window.history.replaceState({}, '', '/');
+  vi.restoreAllMocks();
+});
 describe('Finance refund evidence', () => {
+  it('links to the exact manual failure with the recorded recovery in view', async () => {
+    window.history.replaceState({}, '', '/admin/settlements?tab=refunds');
+    vi.spyOn(api, 'request').mockImplementation(async path => (path === '/admin/refunds' ? [{
+      id: 'refund-1', publicCode: 'RF-001', amount: '4800', currency: 'INR', status: 'FAILED',
+      booking: { id: 'booking-1', bookingCode: 'VY-001', customerName: 'Guest' },
+      cancellation: { reason: 'Vendor no-show', vendorSettlementResolution: { vendorAdjustmentAmount: '-4080' } },
+    }] : []) as never);
+    render(<AdminSettlements financeStaff />);
+    const row = within(await screen.findByRole('row', { name: /RF-001/ }));
+    expect(row.getByText(/4,080/)).toBeVisible();
+    expect(row.getByRole('link', { name: 'Open failed refund' })).toHaveAttribute(
+      'href', '/admin/refunds?refundId=refund-1&tab=failed&bookingId=booking-1',
+    );
+    expect(row.queryByRole('button', { name: 'Record completion' })).not.toBeInTheDocument();
+  });
+  it('opens the linked cancellation for Finance with its vendor amounts and read-only access', async () => {
+    window.history.replaceState({}, '', '/admin/settlements?tab=reconciliation&cancellationId=selected');
+    const data = { vendor: { name: 'Coastal Adventures' }, currency: 'INR', vendorPayable: '4080',
+      refundEntitlement: '4800', vendorSettlementResolved: false };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => path === '/admin/cancellations' ? [
+      { ...data, cancellationId: 'different-case', bookingCode: 'VY-OTHER' },
+      { ...data, cancellationId: 'selected', bookingCode: 'VY-SELECTED' },
+    ] as never : [] as never);
+    render(<AdminSettlements financeStaff />);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review vendor settlement' }));
+    expect(dialog.getByText('VY-SELECTED')).toBeVisible();
+    expect(dialog.getByText(/₹4,080.00/)).toBeVisible();
+    expect(dialog.queryByRole('button', { name: 'Resolve Vendor liability' })).not.toBeInTheDocument();
+    expect(screen.queryByText('VY-OTHER')).not.toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
+    expect(screen.getByRole('button', { name: 'Review vendor settlement for VY-SELECTED' })).toBeVisible();
+    expect(request.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+  });
+
   it('shows a server rejection inside the liability dialog, preserves input and allows a corrected retry', async () => {
     let resolved = false;
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, options?: any) => {
@@ -25,7 +62,7 @@ describe('Finance refund evidence', () => {
     const alert = await dialog.findByRole('alert');
     expect(alert).toHaveTextContent('Final Vendor payable cannot exceed the original amount.');
     expect(alert).toHaveTextContent('3,600.00');
-    expect(alert).toHaveFocus();
+    await waitFor(() => expect(alert).toHaveFocus());
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(dialog.getByLabelText('Final Vendor payable')).toHaveAttribute('aria-describedby', alert.id);
     expect(dialog.getByLabelText('Reason')).toHaveValue('Service not delivered');

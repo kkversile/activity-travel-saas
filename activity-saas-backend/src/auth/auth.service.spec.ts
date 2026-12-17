@@ -16,6 +16,7 @@ describe('email-first vendor access', () => {
       userOutletAccess: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
       vendorOutlet: { findMany: jest.fn().mockResolvedValue([{ id: 'outlet-a' }, { id: 'outlet-c' }]) },
       user: { create: jest.fn().mockResolvedValue(invitedUser) },
+      agentProfile: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       publicIdentifierSequence: { upsert: jest.fn().mockResolvedValue({ lastValue: 2 }) },
     };
     const prisma: any = { user: { findUnique: jest.fn().mockResolvedValue(null) }, $transaction: jest.fn((callback: (client: any) => unknown) => callback(tx)) };
@@ -28,6 +29,12 @@ describe('email-first vendor access', () => {
     expect(tx.vendorTeamInvitation.update).toHaveBeenCalledWith({ where: { id: 'invite-1' }, data: { status: 'ACCEPTED', acceptedAt: expect.any(Date), tokenHash: null } });
     if (role === UserRole.VENDOR) expect(tx.userOutletAccess.createMany).toHaveBeenCalledWith({ data: [{ tenantId: 'tenant-existing', userId: 'member-1', outletId: 'outlet-a', active: true }, { tenantId: 'tenant-existing', userId: 'member-1', outletId: 'outlet-c', active: true }], skipDuplicates: true });
     else expect(tx.userOutletAccess.createMany).not.toHaveBeenCalled();
+    if (role === UserRole.TRAVEL_AGENT) {
+      const acceptedAt = tx.vendorTeamInvitation.update.mock.calls[0][0].data.acceptedAt;
+      expect(tx.agentProfile.updateMany).toHaveBeenCalledWith({ where: { tenantId: 'tenant-existing', verificationStatus: 'PENDING' }, data: { updatedAt: acceptedAt } });
+    } else {
+      expect(tx.agentProfile.updateMany).not.toHaveBeenCalled();
+    }
     expect(tx.tenant).toBeUndefined();
     expect(result).toMatchObject({ accessToken: 'member-token', user: { tenantId: 'tenant-existing', organizationRole: orgRole } });
   });

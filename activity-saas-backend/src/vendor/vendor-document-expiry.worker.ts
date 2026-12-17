@@ -1,14 +1,34 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { ProductStatus, VendorVerificationStatus } from '@prisma/client';
+import { Prisma, ProductRevisionStatus, ProductStatus, VendorVerificationStatus } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { requiredVendorDocumentsForProduct } from './vendor-document-requirements';
 
+import { documentVersions, effectiveVersion, validCoverage } from './document-health';
+
 const AUTO_PAUSED = 'PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY';
 const AUTO_RESUMED = 'PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL';
-const EXPIRY_REMINDERS = [30, 15, 3] as const;
+const EXPIRY_REMINDERS = [30, 15, 7, 3] as const;
+const statusTransitionActions = [AUTO_PAUSED, AUTO_RESUMED, 'PRODUCT_DEACTIVATED', 'PRODUCT_REACTIVATED', 'PRODUCT_ARCHIVED'];
+const revisionSelect = { status: true, type: true, subType: true, category: true, subCategory: true } satisfies Prisma.ProductRevisionSelect;
+const vendorCoverageSelect = {
+  vendorDocuments: { select: { type: true, versions: documentVersions } },
+  vendorOnboarding: { select: { supplementalData: true } },
+} as const satisfies Prisma.TenantSelect;
+type CoverageVendor = Prisma.TenantGetPayload<{ select: typeof vendorCoverageSelect }>;
+type CoverageRevision = Prisma.ProductRevisionGetPayload<{ select: typeof revisionSelect }>;
+
+function coverage(vendor: CoverageVendor, now: Date) {
+  const supplemental = vendor.vendorOnboarding?.supplementalData;
+  const categories = supplemental && typeof supplemental === 'object' && !Array.isArray(supplemental) ? supplemental.categories : undefined;
+  const validTypes = new Set<string>(vendor.vendorDocuments.filter(document => validCoverage(document, now)).map(document => document.type));
+  return (revision: CoverageRevision | null) => {
+    const required = requiredVendorDocumentsForProduct(categories, revision);
+    return { required, invalid: required.filter(type => !validTypes.has(type)) };
+  };
+}
 
 @Injectable()
 export class VendorDocumentExpiryWorker {
@@ -59,11 +79,11 @@ export class VendorDocumentExpiryWorker {
       const startsAt = new Date(today); startsAt.setUTCDate(startsAt.getUTCDate() + days);
       const endsAt = new Date(startsAt); endsAt.setUTCDate(endsAt.getUTCDate() + 1);
       const documents = await this.prisma.vendorDocument.findMany({
-        where: { currentStatus: 'VERIFIED', versions: { some: { status: 'VERIFIED', expiresAt: { gte: startsAt, lt: endsAt } } } },
-        select: { id: true, tenantId: true, type: true, versions: { orderBy: { versionNumber: 'desc' }, take: 1, select: { id: true, status: true, expiresAt: true } } },
+        where: { versions: { some: { status: 'VERIFIED', expiresAt: { gte: startsAt, lt: endsAt } } } },
+        select: { id: true, tenantId: true, type: true, versions: documentVersions },
       });
       for (const document of documents) {
-        const version = document.versions[0];
+        const version = effectiveVersion(document);
         const expiresAt = version?.expiresAt;
         if (!version || version.status !== 'VERIFIED' || !expiresAt || expiresAt < startsAt || expiresAt >= endsAt) continue;
         const eventType = `VENDOR_DOCUMENT_EXPIRY_REMINDER_${days}`;
@@ -91,12 +111,10 @@ export class VendorDocumentExpiryWorker {
       },
       select: {
         id: true,
-        vendorDocuments: {
-          select: { type: true, currentStatus: true, versions: { orderBy: { versionNumber: 'desc' }, take: 1, select: { status: true, expiresAt: true } } },
-        },
+        ...vendorCoverageSelect,
         products: {
           where: { status: { in: [ProductStatus.LIVE, ProductStatus.SUSPENDED] }, deletedAt: null },
-          select: { id: true, status: true, currentRevision: { select: { type: true, subType: true, category: true, subCategory: true } } },
+          select: { id: true, status: true, currentRevision: { select: revisionSelect } },
         },
       },
     });
@@ -104,51 +122,66 @@ export class VendorDocumentExpiryWorker {
     let paused = 0;
     let resumed = 0;
     for (const vendor of vendors) {
-      const application = await this.prisma.vendorOnboardingApplication.findUnique({ where: { tenantId: vendor.id }, select: { supplementalData: true } });
-      const supplemental = application?.supplementalData && typeof application.supplementalData === 'object' && !Array.isArray(application.supplementalData) ? application.supplementalData as Record<string, unknown> : {};
-      const documents = new Map<string, { valid: boolean; expiresAt: Date | null }>(vendor.vendorDocuments.map((document) => {
-        const latest = document.versions[0];
-        const valid = document.currentStatus === 'VERIFIED' && latest?.status === 'VERIFIED' && (!latest.expiresAt || latest.expiresAt > now);
-        return [document.type, { valid, expiresAt: latest?.expiresAt ?? null }] as const;
-      }));
-      const invalidFor = (product: typeof vendor.products[number]) => requiredVendorDocumentsForProduct(supplemental.categories, product.currentRevision).filter((type) => !documents.get(type)?.valid);
-
+      const licencesFor = coverage(vendor, now);
       const suspendedIds = vendor.products.filter((row) => row.status === ProductStatus.SUSPENDED).map((row) => row.id);
       const transitions = suspendedIds.length ? await this.prisma.auditLog.findMany({
-        where: { tenantId: vendor.id, entityType: 'Product', entityId: { in: suspendedIds }, action: { in: [AUTO_PAUSED, AUTO_RESUMED] } },
-        orderBy: { createdAt: 'desc' }, select: { entityId: true, action: true },
+        where: { tenantId: vendor.id, entityType: 'Product', entityId: { in: suspendedIds }, action: { in: statusTransitionActions } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { entityId: true, action: true },
       }) : [];
       const latestTransition = new Map<string, string>();
       for (const transition of transitions) if (transition.entityId && !latestTransition.has(transition.entityId)) latestTransition.set(transition.entityId, transition.action);
 
-      for (const product of vendor.products.filter((row) => row.status === ProductStatus.LIVE)) {
-        const documentTypes = invalidFor(product);
-        if (!documentTypes.length) continue;
-        const reason = `Required vendor documents are missing, expired, or awaiting verification: ${documentTypes.join(', ')}.`;
-        const changed = await this.prisma.$transaction(async (tx) => {
-          const result = await tx.product.updateMany({ where: { id: product.id, tenantId: vendor.id, status: ProductStatus.LIVE, deletedAt: null }, data: { status: ProductStatus.SUSPENDED } });
-          if (result.count !== 1) return false;
-          await this.audit.write(tx, { tenantId: vendor.id, action: AUTO_PAUSED, entityType: 'Product', entityId: product.id, reason, beforeState: { status: ProductStatus.LIVE }, afterState: { status: ProductStatus.SUSPENDED }, metadata: { documentTypes } });
-          await this.outbox.enqueue(tx, { tenantId: vendor.id, eventType: AUTO_PAUSED, aggregateType: 'Product', aggregateId: product.id, payload: { reason, documentTypes } });
-          return true;
-        });
-        if (changed) paused += 1;
-      }
-
-      for (const product of vendor.products.filter((row) => row.status === ProductStatus.SUSPENDED && latestTransition.get(row.id) === AUTO_PAUSED && invalidFor(row).length === 0)) {
-        const changed = await this.prisma.$transaction(async (tx) => {
-          const result = await tx.product.updateMany({ where: { id: product.id, tenantId: vendor.id, status: ProductStatus.SUSPENDED, deletedAt: null }, data: { status: ProductStatus.LIVE } });
-          if (result.count !== 1) return false;
-          await this.audit.write(tx, { tenantId: vendor.id, action: AUTO_RESUMED, entityType: 'Product', entityId: product.id, reason: 'Required vendor documents are verified and valid again.', beforeState: { status: ProductStatus.SUSPENDED }, afterState: { status: ProductStatus.LIVE }, metadata: { documentTypes: requiredVendorDocumentsForProduct(supplemental.categories, product.currentRevision) } });
-          await this.outbox.enqueue(tx, { tenantId: vendor.id, eventType: AUTO_RESUMED, aggregateType: 'Product', aggregateId: product.id, payload: { documentTypes: requiredVendorDocumentsForProduct(supplemental.categories, product.currentRevision) } });
-          return true;
-        });
-        if (changed) resumed += 1;
+      for (const product of vendor.products) {
+        const { invalid } = licencesFor(product.currentRevision);
+        if (product.status === ProductStatus.LIVE && invalid.length) {
+          if (await this.reconcileProduct(vendor.id, product.id, ProductStatus.LIVE, now)) paused += 1;
+        } else if (product.status === ProductStatus.SUSPENDED && !invalid.length && latestTransition.get(product.id) === AUTO_PAUSED) {
+          if (await this.reconcileProduct(vendor.id, product.id, ProductStatus.SUSPENDED, now)) resumed += 1;
+        }
       }
     }
 
     if (paused || resumed) this.logger.log(`Document expiry sync: paused ${paused}, resumed ${resumed} vendor products.`);
     return { paused, resumed };
+  }
+
+  private async reconcileProduct(tenantId: string, productId: string, before: ProductStatus, now: Date) {
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR NO KEY UPDATE`;
+      const where: Prisma.ProductWhereInput = {
+        id: productId, tenantId, status: before, deletedAt: null,
+        tenant: { kind: 'VENDOR', vendorProfile: { verificationStatus: VendorVerificationStatus.VERIFIED } },
+      };
+      const product = await tx.product.findFirst({
+        where, select: { currentRevision: { select: revisionSelect }, tenant: { select: vendorCoverageSelect } },
+      });
+      if (!product) return false;
+
+      const { required, invalid } = coverage(product.tenant, now)(product.currentRevision);
+      const resuming = before === ProductStatus.SUSPENDED;
+      if (resuming) {
+        if (invalid.length || product.currentRevision?.status !== ProductRevisionStatus.PUBLISHED) return false;
+        const latest = await tx.auditLog.findFirst({
+          where: { tenantId, entityType: 'Product', entityId: productId, action: { in: statusTransitionActions } },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { action: true },
+        });
+        if (latest?.action !== AUTO_PAUSED) return false;
+        where.currentRevision = { status: ProductRevisionStatus.PUBLISHED };
+      } else if (!invalid.length) return false;
+
+      const status = resuming ? ProductStatus.LIVE : ProductStatus.SUSPENDED;
+      const action = resuming ? AUTO_RESUMED : AUTO_PAUSED;
+      const documentTypes = resuming ? required : invalid;
+      const reason = resuming ? 'Required vendor documents are verified and valid again.'
+        : `Required vendor documents are missing, expired, or awaiting verification: ${documentTypes.join(', ')}.`;
+      const result = await tx.product.updateMany({ where, data: { status } });
+      if (result.count !== 1) return false;
+      await this.audit.write(tx, { tenantId, action, entityType: 'Product', entityId: productId, reason,
+        beforeState: { status: before }, afterState: { status }, metadata: { documentTypes } });
+      await this.outbox.enqueue(tx, { tenantId, eventType: action, aggregateType: 'Product', aggregateId: productId,
+        payload: resuming ? { documentTypes } : { reason, documentTypes } });
+      return true;
+    });
   }
 }
 

@@ -1,37 +1,287 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { Badge, ErrorBox, Field, Loading, Panel } from '../components/Ui';
+import { ErrorBox, Loading } from '../components/Ui';
+import RedeemVoucher from '../components/RedeemVoucher';
 import { SharedDatePicker } from '../components/SharedDatePicker';
-import DayGuestList, { type GuestManifest } from './DayGuestList';
+import DayGuestList, { GuestActions, type GuestManifest } from './DayGuestList';
+import {
+  FulfilmentDrawer,
+  type FulfilmentRow,
+  bookingLabel,
+  dateLabel,
+  label,
+  Status,
+  stateOf,
+} from './FulfilmentDrawer';
 
-type FulfilmentRow = any;
-const serviceDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const serviceDay = () =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+const filters = {
+  ALL: 'All',
+  EVIDENCE: 'Needs evidence',
+  PROCESSING: 'Voucher processing',
+  FAILED: 'Voucher failed',
+  READY: 'Voucher ready',
+  TODAY: 'Today',
+  REVIEW: 'Needs review',
+};
+type Queue = keyof typeof filters;
+type Page = { items: FulfilmentRow[]; counts: Record<Queue, number>; take: number };
 
-export default function FulfilmentCentre() {
-  const [rows, setRows] = useState<FulfilmentRow[]>([]); const [manifest, setManifest] = useState<GuestManifest | null>(null); const [date, setDate] = useState(serviceDay); const [queue, setQueue] = useState('ALL'); const [selected, setSelected] = useState<any>(null); const [reference, setReference] = useState(''); const [file, setFile] = useState<File | null>(null); const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false); const [exporting, setExporting] = useState(false);
-  const loadVersion = useRef(0);
-  async function load() {
-    const version = ++loadVersion.current;
+export default function FulfilmentCentre({ canManage = true }: { canManage?: boolean }) {
+  const params = new URLSearchParams(window.location.search);
+  const initial = params.get('serviceDate') || '';
+  const [date, setDate] = useState(() =>
+    /^\d{4}-\d{2}-\d{2}$/.test(initial) && Number.isFinite(Date.parse(initial)) ? initial : serviceDay(),
+  );
+  const [session, setSession] = useState(params.get('sessionId'));
+  const guestQuery = 'serviceDate=' + date + (session ? '&sessionId=' + encodeURIComponent(session) : '');
+  const [manifest, setManifest] = useState<GuestManifest>();
+  const [queue, setQueue] = useState<Queue>('ALL');
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const requestKey = new URLSearchParams({ page: String(page), queue, q: query }).toString();
+  const [result, setResult] = useState<Page & { requestKey: string }>();
+  const [selected, setSelected] = useState<FulfilmentRow>();
+  const [error, setError] = useState('');
+  const [guestError, setGuestError] = useState('');
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const refresh = () => setRevision((n) => n + 1);
+
+  useEffect(() => {
+    if (search.trim() === query) return;
+    const timer = window.setTimeout(() => {
+      setQuery(search.trim());
+      setPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search, query]);
+  useEffect(() => {
+    if (!canManage) return;
+    let active = true;
+    setManifest(undefined);
+    setGuestError('');
+    api
+      .request<GuestManifest>('/vendor/manifest?' + guestQuery)
+      .then((data) => {
+        if (active) setManifest(data);
+      })
+      .catch((e) => {
+        if (active) setGuestError(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [guestQuery, revision, canManage]);
+  useEffect(() => {
+    let active = true;
     setLoading(true);
     setError('');
-    const [fulfilment, guestList] = await Promise.allSettled([
-      api.request<FulfilmentRow[]>('/vendor/fulfilment'),
-      api.request<GuestManifest>(`/vendor/manifest?serviceDate=${date}`),
-    ]);
-    if (version !== loadVersion.current) return;
-    if (fulfilment.status === 'fulfilled') setRows(fulfilment.value);
-    setManifest(guestList.status === 'fulfilled' ? guestList.value : null);
-    const failure = fulfilment.status === 'rejected' ? fulfilment : guestList.status === 'rejected' ? guestList : null;
-    if (failure) setError(failure.reason instanceof Error ? failure.reason.message : String(failure.reason));
-    setLoading(false);
+    api
+      .request<Page>('/vendor/fulfilment?' + requestKey)
+      .then((data) => {
+        if (!active) return;
+        const last = Math.max(1, Math.ceil(data.counts[queue] / data.take));
+        if (page > last) setPage(last);
+        else setResult({ ...data, requestKey });
+      })
+      .catch((e) => {
+        if (active) {
+          setError(e.message);
+          setResult(undefined);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [requestKey, queue, page, revision]);
+  useEffect(() => {
+    const timer = window.setInterval(
+      () => {
+        if (!document.hidden) refresh();
+      },
+      result?.counts.PROCESSING ? 8000 : 60000,
+    );
+    return () => window.clearInterval(timer);
+  }, [result?.counts.PROCESSING]);
+
+  const guests = manifest?.sessions.flatMap((session) => session.pickupGroups.flatMap((group) => group.bookings));
+  const totalGuests = guests?.reduce((n, row) => n + row.pax, 0);
+  const counts = result?.counts;
+  const pages = Math.max(1, Math.ceil((counts?.[queue] || 0) / (result?.take || 20)));
+  function filter(key: Queue) {
+    setQueue(key);
+    setPage(1);
   }
-  useEffect(() => { void load(); }, [date]);
-  const visible = useMemo(() => rows.filter((row) => queue === 'ALL' || (queue === 'NEEDS_EVIDENCE' && row.status === 'WAITING_EVIDENCE') || (queue === 'PROCESSING' && row.generationStatus === 'PROCESSING') || (queue === 'FAILED' && row.generationStatus === 'FAILED') || (queue === 'READY' && row.status === 'VOUCHER_READY') || (queue === 'TODAY' && row.booking?.serviceDate?.slice(0, 10) === date)), [rows, queue, date]);
-  async function saveReference(kind: 'pnr' | 'qr-token') { if (!selected || !reference.trim()) return; setBusy(true); try { await api.request(`/vendor/fulfilment/${selected.bookingId}/evidence/${kind}`, { method: 'POST', body: JSON.stringify({ referenceValue: reference.trim(), travellerVisible: kind === 'pnr' }) }); setReference(''); setSelected(await api.request(`/vendor/fulfilment/${selected.bookingId}`)); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }
-  async function upload(kind: 'ticket' | 'attachment') { if (!selected || !file) return; setBusy(true); try { const body = new FormData(); body.append('file', file); body.append('travellerVisible', kind === 'ticket' ? 'true' : 'false'); await api.request(`/vendor/fulfilment/${selected.bookingId}/evidence/${kind}`, { method: 'POST', body }); setFile(null); setSelected(await api.request(`/vendor/fulfilment/${selected.bookingId}`)); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }
-  async function retry() { if (!selected) return; setBusy(true); try { await api.request(`/vendor/fulfilment/${selected.bookingId}/voucher/retry`, { method: 'POST' }); setSelected(await api.request(`/vendor/fulfilment/${selected.bookingId}`)); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }
-  async function exportManifest() { setExporting(true); setError(''); try { const blob = await api.blob(`/vendor/manifest/export.csv?serviceDate=${encodeURIComponent(date)}`); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `manifest-${date}.csv`; anchor.click(); window.setTimeout(() => URL.revokeObjectURL(url), 0); } catch (e) { setError((e as Error).message); } finally { setExporting(false); } }
-  if (loading) return <Loading />;
-  return <>{error && <ErrorBox error={error} />}<div className="stats-grid"><Panel title="Fulfilment pending"><b>{rows.filter((r) => r.status === 'WAITING_EVIDENCE').length}</b></Panel><Panel title="Voucher ready"><b>{rows.filter((r) => r.status === 'VOUCHER_READY').length}</b></Panel><Panel title="Bookings on guest list"><b>{manifest?.sessions.reduce((total, session) => total + session.pickupGroups.reduce((count, group) => count + group.bookings.length, 0), 0) ?? 0}</b></Panel></div><Panel title="Guest list" action={<div className="actions"><Field label="Service date"><SharedDatePicker value={date} onChange={setDate} ariaLabel="Service date" placeholder="Service date" /></Field><button className="btn small" disabled={exporting} onClick={() => void exportManifest()}>Export CSV</button></div>}><DayGuestList manifest={manifest} /></Panel>
-    <Panel title="Fulfilment Centre"><p className="muted">Service-day operations, supplier references, tickets and vouchers</p><div className="chips">{[['ALL','All'],['NEEDS_EVIDENCE','Needs evidence'],['PROCESSING','Voucher processing'],['FAILED','Voucher failed'],['READY','Voucher ready'],['TODAY','Today']].map(([key, label]) => <button key={key} className={`chip ${queue === key ? 'active' : ''}`} onClick={() => setQueue(key)}>{label}</button>)}</div><div className="table-wrap"><table><thead><tr><th>Booking</th><th>Mode</th><th>Service</th><th>Readiness</th><th>Voucher</th><th /></tr></thead><tbody>{visible.map((row) => <tr key={row.id}><td className="mono">{row.bookingCode}</td><td>{row.mode}</td><td>{row.booking?.serviceDate?.slice(0, 10)}</td><td><Badge value={row.readiness?.ready ? 'READY' : row.readiness?.reasonCodes?.[0] || row.status} /></td><td><Badge value={row.generationStatus} /></td><td><button className="btn small" onClick={() => { setSelected(row); setReference(''); }}>Open</button></td></tr>)}</tbody></table></div>{!visible.length && <div className="empty">No fulfilment records in this queue.</div>}</Panel>{selected && <div className="modal-backdrop" onClick={() => setSelected(null)}><div className="voucher-modal booking-detail" onClick={(e) => e.stopPropagation()}><div className="modal-head"><h3>{selected.bookingCode}</h3><button className="btn small" onClick={() => setSelected(null)}>Close</button></div><p><Badge value={selected.status} /> · {selected.mode} · <Badge value={selected.generationStatus} /></p><p><b>Service:</b> {selected.booking?.serviceDate?.slice(0, 10)} · {selected.booking?.pax} pax</p><p><b>Readiness:</b> {selected.readiness?.reasonCodes?.join(', ') || 'Ready'}</p><h4>Evidence checklist</h4>{selected.evidence?.map((item: any) => <div key={item.id}>{item.kind} v{item.versionNumber} · {item.status} · {item.referenceValue || (item.fileAssetId ? 'file attached' : 'missing')}</div>)}{selected.mode === 'PNR_ONLY' && <><Field label="PNR / reference"><input value={reference} onChange={(e) => setReference(e.target.value)} /></Field><button className="btn primary" disabled={busy || !reference.trim()} onClick={() => void saveReference('pnr')}>Add / Replace PNR</button></>}{selected.mode === 'TICKET_QR' && <><Field label="QR token"><input value={reference} onChange={(e) => setReference(e.target.value)} /></Field><button className="btn" disabled={busy || !reference.trim()} onClick={() => void saveReference('qr-token')}>Add / Replace QR</button></>}<Field label="Ticket or attachment (PDF/JPEG/PNG, max 10 MB)"><input type="file" accept="application/pdf,image/jpeg,image/png" onChange={(e) => setFile(e.target.files?.[0] || null)} /></Field><div className="actions"><button className="btn" disabled={busy || !file} onClick={() => void upload('ticket')}>Upload traveller ticket</button><button className="btn" disabled={busy || !file} onClick={() => void upload('attachment')}>Upload supplier attachment</button>{selected.generationStatus === 'FAILED' && <button className="btn accent" disabled={busy} onClick={() => void retry()}>Retry voucher</button>}</div><h4>Voucher history</h4>{selected.vouchers?.map((v: any) => <div key={v.id}>Version {v.version} · {v.voucherCode} · {v.status}</div>)}</div></div>}</>;
+  return (
+    <div className="fc-page">
+      <header className="fc-head">
+        <div>
+          <h1>Fulfilment Centre</h1>
+          <p>Manage guest lists, supplier tickets and vouchers.</p>
+        </div>
+        {canManage && <RedeemVoucher primary onRedeemed={refresh} />}
+      </header>
+      <div className="fc-metrics">
+        <button onClick={() => filter('EVIDENCE')}>
+          Needs evidence<strong>{counts?.EVIDENCE ?? '—'}</strong>
+          <small>{query ? 'Matching bookings' : 'All service dates'}</small>
+        </button>
+        <button onClick={() => filter('READY')}>
+          Voucher ready<strong>{counts?.READY ?? '—'}</strong>
+          <small>{query ? 'Matching bookings' : 'All service dates'}</small>
+        </button>
+        {canManage && (
+          <div>
+            Bookings on guest list<strong>{guests?.length ?? '—'}</strong>
+            <small>
+              {dateLabel(date)} · {totalGuests ?? '—'} {totalGuests === 1 ? 'guest' : 'guests'}
+            </small>
+          </div>
+        )}
+      </div>
+      {canManage && (
+        <section className="fc-panel" aria-label="Daily guest list">
+          <div className="fc-tools">
+            <h2>Guest list</h2>
+            {session && (
+              <button className="btn small" onClick={() => setSession(null)}>
+                All departures
+              </button>
+            )}
+            <SharedDatePicker
+              value={date}
+              onChange={(value) => {
+                setSession(null);
+                setDate(value || serviceDay());
+              }}
+              ariaLabel="Service date"
+              placeholder="Service date"
+              clearable={false}
+            />
+            <GuestActions key={guestQuery} query={guestQuery} csv />
+          </div>
+          {guestError ? (
+            <ErrorBox error={guestError} />
+          ) : manifest ? (
+            <DayGuestList manifest={manifest} />
+          ) : (
+            <Loading text="Loading guest list…" />
+          )}
+        </section>
+      )}
+      <section className="fc-panel" aria-label="Booking fulfilment">
+        <div className="fc-tools">
+          <h2>Bookings</h2>
+          <input
+            type="search"
+            maxLength={150}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search fulfilment bookings"
+            placeholder="Search ID, reference, guest or product"
+          />
+        </div>
+        <div className="fc-tabs" role="group" aria-label="Filter bookings">
+          {(Object.keys(filters) as Queue[]).map((key) =>
+            key === 'REVIEW' && !counts?.REVIEW && queue !== key ? null : (
+              <button key={key} aria-pressed={queue === key} onClick={() => filter(key)}>
+                {filters[key]} <b>{counts?.[key] ?? '—'}</b>
+              </button>
+            ),
+          )}
+        </div>
+        {error && <ErrorBox error={error} />}
+        {!error && result?.requestKey !== requestKey && <Loading />}
+        {result?.requestKey === requestKey && (
+          <>
+            <div className="table-wrap" aria-busy={loading}>
+              <table className="fc-table fc-queue">
+                <thead>
+                  <tr>
+                    {['Booking', 'Product · lead guest', 'Service', 'Mode', 'Status', 'Voucher'].map((title) => (
+                      <th scope="col" key={title}>
+                        {title}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.items.map((row) => (
+                    <tr
+                      key={row.bookingId}
+                      onClick={(event) => {
+                        // Let the native dialog restore focus before the next Tab, even for a cell click.
+                        event.currentTarget.querySelector('button')?.focus({ preventScroll: true });
+                        setSelected(row);
+                      }}
+                    >
+                      <td data-label="Booking">
+                        <button className="fc-code" aria-haspopup="dialog">
+                          {bookingLabel(row)}
+                        </button>
+                        {row.publicCode && <small>Ref. {row.bookingCode}</small>}
+                      </td>
+                      <td data-label="Product · lead guest">
+                        {row.booking.snapshot?.productSnapshot?.productName || 'Experience'}
+                        <small>
+                          {row.booking.leadName} · {row.booking.pax} {row.booking.pax === 1 ? 'guest' : 'guests'}
+                        </small>
+                      </td>
+                      <td data-label="Service">
+                        {dateLabel(row.booking.openValidFrom || row.booking.serviceDate)}
+                        <small>
+                          {row.booking.openValidFrom
+                            ? 'to ' + dateLabel(row.booking.openValidTo)
+                            : row.booking.snapshot?.sessionSnapshot?.localStartTime}
+                        </small>
+                      </td>
+                      <td data-label="Mode">{label(row.mode)}</td>
+                      <td data-label="Status">
+                        <Status value={row.booking.status} />
+                      </td>
+                      <td data-label="Voucher">
+                        <Status value={stateOf(row)} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {!result.items.length && <p className="empty">No matching bookings.</p>}
+            </div>
+            <footer className="fc-tools">
+              <small aria-live="polite">
+                Page {page} of {pages} · {counts?.[queue]} {counts?.[queue] === 1 ? 'result' : 'results'}
+              </small>
+              <button className="btn small" disabled={loading || page <= 1} onClick={() => setPage(page - 1)}>
+                Previous
+              </button>
+              <button className="btn small" disabled={loading || page >= pages} onClick={() => setPage(page + 1)}>
+                Next
+              </button>
+            </footer>
+          </>
+        )}
+      </section>
+      {selected && (
+        <FulfilmentDrawer
+          key={selected.bookingId}
+          initial={selected}
+          canManage={canManage}
+          refresh={refresh}
+          close={() => setSelected(undefined)}
+        />
+      )}
+    </div>
+  );
 }

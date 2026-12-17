@@ -1,0 +1,68 @@
+.guest-preview {margin:auto;padding:0;width:min(990px,94vw);max-height:92dvh;border:0;border-radius:14px;color:#133c36;background:white;font-size:15px;line-height:1.5;box-shadow:0 14px 68px #072e2933}
+.guest-preview::backdrop {background:rgb(8 36 34 / .57)}
+.guest-preview>header {display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 24px;border-bottom:1px solid #d9e7e3}
+.gp-body {max-height:calc(92dvh - 76px);overflow:auto;scrollbar-width:thin;scrollbar-color:#609f94 transparent;padding:22px 24px;overscroll-behavior:contain;overflow-wrap:anywhere}
+.gp-columns {display:grid;grid-template-columns:1.1fr 1fr;gap:30px}
+.gp-columns>* {min-width:0}
+.guest-preview figure {margin:0}
+.guest-preview figure img {width:100%;max-height:275px;object-fit:cover;border-radius:9px;display:block}
+.guest-preview figcaption {padding:5px 0;font-weight:600}
+.guest-preview h2 {font-size:24px;line-height:1.2;margin:16px 0 4px}
+.guest-preview h3 {font-size:17px;margin:0 0 4px}
+.guest-preview small {font-size:13px;color:#45645f}
+.gp-choices {display:flex;flex-wrap:wrap;gap:7px;margin:10px 0 20px}
+.gp-choices button {background:#fff;color:#123e37;border:1px solid #a3bdb6;border-radius:8px;padding:8px 12px;text-align:left;font:inherit;font-size:14px;overflow-wrap:anywhere;max-width:100%}
+.gp-choices button[aria-pressed=true] {background:#e3f6f0;border-color:#116b60;box-shadow:inset 0 0 0 1px #116b60;font-weight:600}
+.gp-choices button:hover {border-color:#116b60;cursor:pointer}
+.gp-ticket {display:flex;justify-content:space-between;padding:10px 0;margin-bottom:6px;border-block:1px solid #d9e7e3;font-variant-numeric:tabular-nums}
+.gp-ticket div {text-align:right;display:grid}
+.guest-preview details {border-top:1px solid #d9e7e3;padding:12px 0}
+.guest-preview summary {cursor:pointer;font-weight:600}
+.guest-preview p {white-space:pre-line;margin:8px 0 18px}
+@media(max-width:720px){.gp-columns {grid-template-columns:1fr;gap:12px}.gp-body,.guest-preview>header {padding:12px 16px}}
+.vendor-verification,.vendor-confirm {grid-column:1/-1;background:var(--surface-alt,#eff9f6);color:inherit;border-inline-start:3px solid #238271;padding:14px 18px;display:grid;gap:10px}
+.vendor-verification p,.vendor-confirm label {margin:0}
+.verification-fields,.review-correction,.vendor-review-progress {display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.verification-fields button {text-decoration:underline;text-underline-offset:3px}
+.verification-origin {font-weight:650}
+.vendor-review-progress {margin:16px 0;font-variant-numeric:tabular-nums}
+.vendor-review-progress progress {flex:1;min-width:70px;height:10px;accent-color:#157563}
+.review-facts {display:block;line-height:1.55;margin-top:4px;overflow-wrap:anywhere;color:inherit}
+.review-correction {justify-content:space-between;padding:9px 0;gap:6px;background:transparent}
+.review-correction span {max-width:100%;overflow-wrap:anywhere}
+.vendor-confirm {margin-block:12px}
+.vendor-confirm:has(:disabled) {border-color:currentColor;background:transparent}
+@media(prefers-color-scheme:dark){.vendor-verification,.vendor-confirm {background:color-mix(in srgb,#238271 10%,transparent)}}
+
+.gp-line {display:flex;justify-content:space-between;align-items:center;gap:8px;overflow-wrap:anywhere}
+.gp-calendar {padding:12px;border-radius:14px;border:1px solid #c9dfd8;margin-bottom:18px}
+.gp-days {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));text-align:center;gap:4px;margin:10px 0}
+.gp-count {display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums}
+.gp-count b {min-width:16px;text-align:center}
+.gp-calendar button,.gp-count button {appearance:none;background:#eff8f5;color:#116653;border:1px solid transparent;border-radius:8px;cursor:pointer;font:inherit;padding:0;min-height:35px}
+.gp-line button:not(.link-button) {width:35px;font-size:20px}
+.gp-calendar button:disabled,.gp-count button:disabled {color:#85918e;background:#f6f8f7;cursor:default}
+.gp-calendar button[data-day="Sold out"] {color:#9c3e2a;background:#ffede6}
+.gp-calendar button[data-day="Blackout"] {color:#564e69;background:#ece8f3;text-decoration:line-through}
+.gp-calendar button:enabled:hover,.gp-count button:enabled:hover {border-color:#116653}
+.gp-days button[aria-pressed=true]:enabled {color:white;background:#126b59;font-weight:bold}
+.gp-key {display:flex;justify-content:center;gap:10px;flex-wrap:wrap}
+.gp-key small:before {content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:#15836a;margin-right:4px}
+.gp-key small:nth-child(2):before {background:#d77354}
+.gp-key small:nth-child(3):before {background:#927dac}
+.gp-key small:last-child:before {background:#b7c4c0}
+.gp-choices button:disabled {opacity:.65;background:#f5f5f5;cursor:default}
+.gp-item {padding:10px 0;margin-bottom:9px;border-bottom:1px solid #dce9e4;font-size:14px}
+.gp-summary {display:grid;gap:8px;padding:14px;background:#ebf7f3;color:#133c36;border-radius:12px;font-variant-numeric:tabular-nums}
+.gp-summary p {margin:0}
+.gp-total {border-top:1px solid #bdd9d0;padding-top:9px;font-size:17px}
+.gp-compare {border:1px solid #a2c9bf;border-radius:12px;padding:14px;margin:12px 0;min-width:0}
+.gp-compare summary {cursor:pointer;font-weight:650}
+.gp-plan-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:12px}
+.gp-plan-list article {border-radius:10px;padding:14px;min-width:0;overflow-wrap:anywhere;background:color-mix(in srgb,#238271 7%,transparent)}
+.gp-plan-list p,.gp-compare>p {font-size:14px;line-height:1.5;margin:10px 0}
+.gp-plan-list table {width:100%;table-layout:fixed;font-size:13px;margin-block:8px;border-collapse:collapse}
+.gp-plan-list table :is(td,th) {font-size:inherit;padding:8px 2px;text-align:right;white-space:normal;overflow-wrap:anywhere;border-bottom:1px solid #89aba55e}
+.gp-plan-list table :is(td,th):first-child {text-align:left;text-transform:capitalize}
+.gp-plan-list .link-button {flex-shrink:0}
+@media(max-width:480px){.gp-calendar{padding:8px}.gp-days{gap:2px}.gp-compare{padding:8px}.gp-plan-list article{padding:8px}.gp-plan-list table{font-size:12px}}

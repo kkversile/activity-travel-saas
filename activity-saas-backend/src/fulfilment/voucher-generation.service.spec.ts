@@ -1,5 +1,6 @@
 import { VoucherGenerationService } from './voucher-generation.service';
 import { PDFDocument, PDFPage } from 'pdf-lib';
+import { toBuffer } from 'qrcode';
 
 describe('VoucherGenerationService', () => {
   afterEach(() => jest.restoreAllMocks());
@@ -9,6 +10,8 @@ describe('VoucherGenerationService', () => {
     [null, 'BOOKING-1'],
   ])('prints the booking reference for public identifier %j', async (identifier, expected) => {
     const draw = jest.spyOn(PDFPage.prototype, 'drawText');
+    const embed = jest.spyOn(PDFDocument.prototype, 'embedPng');
+    const drawImage = jest.spyOn(PDFPage.prototype, 'drawImage');
     const findUnique = jest.fn().mockResolvedValue(identifier);
     const storage = { save: jest.fn().mockResolvedValue({ storageKey: 'voucher.pdf', sizeBytes: 512 }) };
     const service = new VoucherGenerationService({ publicIdentifier: { findUnique } } as any, storage as any, {} as any, {} as any, {} as any);
@@ -21,6 +24,11 @@ describe('VoucherGenerationService', () => {
     await expect(service.processNext()).resolves.toMatchObject({ status: 'VOUCHER_READY' });
     expect(findUnique).toHaveBeenCalledWith({ where: { entityType_entityId: { entityType: 'BOOKING', entityId: 'booking-1' } } });
     expect(draw).toHaveBeenCalledWith(`Booking ${expected}`, expect.anything());
+    // Both legacy and public booking references must encode the printed admission code.
+    const code = voucher().voucherCode;
+    expect(draw).toHaveBeenCalledWith('Voucher ' + code, expect.anything());
+    expect(embed).toHaveBeenCalledWith(await toBuffer(code, { margin: 2, width: 256 }));
+    expect(drawImage).toHaveBeenCalledWith(await embed.mock.results[0].value, expect.anything());
     if (identifier) expect(draw).not.toHaveBeenCalledWith('Booking BOOKING-1', expect.anything());
   });
   it('prints complete redemption instructions within the page and keeps an unambiguous service date', async () => {

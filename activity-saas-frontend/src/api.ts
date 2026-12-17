@@ -1,3 +1,4 @@
+import { BrowserSession } from './browserSession';
 export type StaffChallenge = { id: string; step: 'verify' | 'enroll' };
 export type User = {
   staffRole?: string | null;
@@ -7,7 +8,7 @@ export type User = {
   fullName?: string;
   role: string;
   tenantId: string | null;
-  organizationRole?: 'OWNER' | 'CATALOGUE' | 'OPERATIONS' | 'FINANCE' | 'VIEWER' | null;
+  organizationRole?: 'OWNER' | 'CATALOGUE' | 'OPERATIONS' | 'FINANCE' | 'CHECK_IN' | 'VIEWER' | null;
   active?: boolean;
   mustChangePassword?: boolean;
   isImpersonating?: boolean;
@@ -24,7 +25,7 @@ export type VendorOutletList = { access: 'ALL' | 'ASSIGNED'; outlets: VendorOutl
 
 export type PlatformStaff = {
   id: string; email: string; fullName: string; role: 'SUPER_ADMIN' | 'ADMIN'; staffRole: string | null;
-  active: boolean; lastLoginAt: string | null; twoStepEnabled: boolean; setupExpiresAt: string | null;
+  active: boolean; lastLoginAt: string | null; lastActiveAt?: string | null; twoStepEnabled: boolean; setupExpiresAt: string | null;
 };
 export type ImpersonationTarget = { id: string; publicCode?: string | null; email: string; fullName: string; role: 'ADMIN' | 'VENDOR' | 'TRAVEL_AGENT'; tenantId: string | null; organizationRole?: User['organizationRole']; active: boolean; createdAt: string };
 
@@ -65,6 +66,7 @@ export type ProductRevision = {
   itineraryStops?: RevisionItineraryStop[];
   id: string;
   versionNumber: number;
+  updatedAt?: string;
   status: 'DRAFT' | 'UNDER_REVIEW' | 'PUBLISHED' | 'REJECTED' | 'SUPERSEDED';
   rejectionReason?: string | null;
   productName: string;
@@ -114,7 +116,22 @@ export type ProductRevision = {
 };
 
 export type ProductVariant = { id: string; productId: string; variantCode: string; name: string; description?: string; status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'; version: number; durationMinutes?: number; minPax?: number | null; maxPax?: number | null; cutOffMinutes?: number | null; privateShared?: string; vehicleType?: string; pickupIncluded: boolean; pickupType?: string; pickupInput?: string; pickupTimings?: string; dropoffIncluded: boolean; dropoffTimings?: string; mealIncluded: boolean; mealType?: string; menu?: string[]; mealVariety?: string; pointsOfInterest?: string[]; inclusions: string[]; exclusions: string[]; suitableFor: string[]; sourcePayload?: Record<string, unknown> | null; ticketTypes?: Array<{ id: string; name: string; ageFrom?: number | null; ageTo?: number | null; needsAdult: boolean; countsCapacity: boolean; rank: number }>; unitRows?: Array<{ id: string; name: string; minPax: number; maxPax: number; paxIncluded: number; extraPerPerson?: number | string | null; unitsPerSlot: number; rank: number }>; ratePlans?: RatePlan[]; schedules?: Array<{ id: string; effectiveFrom: string; effectiveTo?: string | null; timezone?: string; operatingDays?: string[]; capacityUnit?: string; defaultCapacity?: number | null; sessions?: Array<{ serviceDate: string; status: string; localStartTime?: string | null; localEndTime?: string | null; inventoryState?: { totalCapacity: number; blockedCapacity: number; heldCapacity: number; confirmedCapacity: number } | null }> }> };
-export type Product = { id: string; tenantId: string; productCode: string; publicCode?: string | null; currency?: string; status: 'DRAFT' | 'LIVE' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId?: string | null; currentRevision?: ProductRevision | null; revisions?: ProductRevision[]; variants?: ProductVariant[]; _count?: { variants: number; bookings: number } };
+export type CloneAvailabilityStatus = 'PENDING' | 'NEEDS_REVIEW' | 'COMPLETE';
+export type CloneReviewSection = 'LOCATION' | 'ITINERARY' | 'MEDIA' | 'RATES' | 'AVAILABILITY' | 'FULFILMENT';
+export type CloneSource = {
+  revisionId: string; versionNumber: number; updatedAt: string; status: ProductRevision['status'];
+  productName: string; countryName: string; stateName: string; cityName: string; hasUnpublishedEdits: boolean;
+};
+export type CloneProductInput = Pick<CloneSource, 'productName' | 'countryName' | 'stateName' | 'cityName'> &
+  { sourceRevisionId: string; sourceUpdatedAt: string };
+export type CloneProductResult = {
+  id: string; revisionId: string; productCode: string; publicCode: string; status: 'DRAFT';
+  availabilityStatus: CloneAvailabilityStatus; reviewRequired: CloneReviewSection[]; warnings?: string[];
+};
+export type CloneSetup = Pick<CloneProductResult, 'availabilityStatus' | 'reviewRequired' | 'warnings'> & {
+  issues: { optionId: string; scheduleId?: string; code: string }[];
+};
+export type Product = { id: string; tenantId: string; productCode: string; publicCode?: string | null; currency?: string; status: 'DRAFT' | 'LIVE' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId?: string | null; currentRevision?: ProductRevision | null; revisions?: ProductRevision[]; variants?: ProductVariant[]; cloneSetup?: CloneSetup; _count?: { variants: number; bookings: number } };
 export type ProductDistribution = { channelCode: 'VOYA_AGENT' | string; ready: boolean; status: 'READY' | 'PENDING'; reasonCodes: string[]; details?: Record<string, unknown> };
 export const distributionReasonLabel: Record<string, string> = {
   CHANNEL_PRODUCT_NOT_MAPPED: 'Not connected to Agent Marketplace',
@@ -125,8 +142,12 @@ export const distributionReasonLabel: Record<string, string> = {
   CHANNEL_RATE_PLAN_MAPPING_DISABLED: 'Rate-plan connection to Agent Marketplace disabled',
   CHANNEL_INVENTORY_NOT_EXPOSED: 'Inventory not available to Agent Marketplace',
 };
-export type ProductLifecycleAction = 'OPEN' | 'FIX' | 'EDIT' | 'SUBMIT' | 'DELETE' | 'WITHDRAW' | 'DEACTIVATE' | 'REACTIVATE' | 'ARCHIVE';
-export type ProductListingItem = { id: string; productCode: string; publicCode?: string | null; experienceName: string; type: string | null; subType: string | null; destination: string | null; optionCount: number; bookings30d: number; minDurationMinutes?: number | null; maxDurationMinutes?: number | null; startingPrice?: number | null; startingPriceCurrency?: string | null; startingPrices?: { amount: number; currency: string }[]; productStatus: Product['status']; displayStatus: 'PUBLISHED' | 'UNDER_REVIEW' | 'DRAFT' | 'NEEDS_CHANGES' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId: string | null; workingRevisionId: string | null; workingRevisionStatus: ProductRevision['status'] | null; updatedAt: string; bookability: { status: 'BOOKABLE' | 'NOT_BOOKABLE' | 'LOW_INVENTORY' | 'NOT_EVALUATED'; reasonCodes: string[] }; distribution?: ProductDistribution; quality: { score: number | null; status: 'SCORED' | 'NOT_SCORED' }; action: 'OPEN' | 'FIX'; actions?: ProductLifecycleAction[] };
+export function productFeedIssueLabel(code: string) {
+  const words = code.replaceAll('_', ' ').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+export type ProductLifecycleAction = 'OPEN' | 'FIX' | 'EDIT' | 'SUBMIT' | 'DELETE' | 'WITHDRAW' | 'DEACTIVATE' | 'REACTIVATE' | 'ARCHIVE' | 'CLONE';
+export type ProductListingItem = { id: string; productCode: string; publicCode?: string | null; experienceName: string; type: string | null; subType: string | null; destination: string | null; optionCount: number; bookings30d: number; minDurationMinutes?: number | null; maxDurationMinutes?: number | null; startingPrice?: number | null; startingPriceCurrency?: string | null; startingPrices?: { amount: number; currency: string }[]; productStatus: Product['status']; displayStatus: 'PUBLISHED' | 'UNDER_REVIEW' | 'DRAFT' | 'NEEDS_CHANGES' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId: string | null; workingRevisionId: string | null; workingRevisionStatus: ProductRevision['status'] | null; updatedAt: string; bookability: { status: 'BOOKABLE' | 'NOT_BOOKABLE' | 'LOW_INVENTORY' | 'NOT_EVALUATED'; reasonCodes: string[] }; distribution?: ProductDistribution; quality: { score: number | null; status: 'SCORED' | 'NOT_SCORED' }; action: 'OPEN' | 'FIX'; actions?: ProductLifecycleAction[]; cloneSource?: CloneSource };
 export type ProductListingResponse = { items: ProductListingItem[]; summary: { live: number; review: number; draft: number }; pagination: { page: number; limit: number; total: number; totalPages: number } };
 export type ProductReadinessSection = { ready: boolean; reasonCodes: string[]; details?: Record<string, unknown> };
 export type ProductReadiness = { productId: string; revisionId: string | null; ready: boolean; sections: { basicInfo: ProductReadinessSection; experience: ProductReadinessSection; policies: ProductReadinessSection; voucher: ProductReadinessSection; options: ProductReadinessSection; rates: ProductReadinessSection; availability: ProductReadinessSection; mediaFulfilment: ProductReadinessSection; distribution: ProductReadinessSection }; distributionReady: boolean; distributionReasonCodes: string[]; reasonCodes: string[]; evaluatedAt: string };
@@ -195,9 +216,9 @@ export type Booking = {
 
 export type BookingTimelineEvent = { eventType: string; fromStatus?: string | null; toStatus?: string | null; createdAt: string; reason?: string | null; metadata?: Record<string, unknown> | null; actorRole?: string | null };
 export type BookingSnapshot = { addOns?: import('./components/BookingAddOnLines').BookingAddOnLine[]; productSnapshot: Record<string, any>; variantSnapshot: Record<string, any>; ratePlanSnapshot: Record<string, any>; sessionSnapshot: Record<string, any>; travellerSummary: Record<string, any>; cancellationPolicySnapshot: Array<Record<string, any>>; pickupSnapshot?: Record<string, any> | null; questionsSnapshot: Array<Record<string, any>>; agentSnapshot: { tenantId: string; tenantName: string; userId: string; userName?: string; email?: string }; channelSnapshot?: { id?: string; code?: string; name?: string; type?: string; publicCode?: string | null } | null };
-export type BookingCancellation = { id: string; initiator: string; reasonCategory: string; reason: string; financialState: string; cancellationCharge: string | number; refundEntitlement: string | number; refund?: { id: string; amount: string | number; currency: string; status: string; externalReference?: string | null } | null };
-export type WeatherReschedule = { id: string; status: 'PENDING' | 'RESCHEDULED' | 'REFUNDED'; reason: string; refundAllowed: boolean; createdAt: string; resolvedAt?: string | null };
-export type CanonicalBooking = { id: string; bookingCode: string; publicCode?: string | null; recordType: 'CANONICAL' | 'LEGACY'; status: string; bookingMode?: string | null; channel?: string | null; serviceDate: string; openValidFrom?: string; openValidTo?: string; serviceTimezone?: string | null; confirmationDueAt?: string | null; confirmedAt?: string | null; rejectedAt?: string | null; expiredAt?: string | null; customerName: string; customerEmail?: string | null; customerPhone?: string | null; voucherCode?: string | null; amount?: number; currency?: string; snapshot?: BookingSnapshot | null; travellers: Array<Record<string, any>>; timeline: BookingTimelineEvent[]; weatherReschedule?: WeatherReschedule | null; cancellation?: BookingCancellation | null };
+export type BookingCancellation = { noShow?: boolean; id: string; initiator: string; reasonCategory: string; reason: string; financialState: string; cancellationCharge: string | number; refundEntitlement: string | number; refund?: { autoReason?:string; id: string; amount: string | number; currency: string; status: string; externalReference?: string | null } | null };
+export type WeatherReschedule = { id: string; status: 'PENDING' | 'RESCHEDULED' | 'REFUND_REQUESTED' | 'REFUND_FAILED' | 'REFUNDED'; reason: string; refundAllowed: boolean; createdAt: string; resolvedAt?: string | null };
+export type CanonicalBooking = { mockPayment?:boolean; paymentMethod?:string; paymentStatus?:string; id: string; bookingCode: string; publicCode?: string | null; recordType: 'CANONICAL' | 'LEGACY'; status: string; bookingMode?: string | null; channel?: string | null; serviceDate: string; openValidFrom?: string; openValidTo?: string; serviceTimezone?: string | null; confirmationDueAt?: string | null; confirmedAt?: string | null; rejectedAt?: string | null; expiredAt?: string | null; customerName: string; customerEmail?: string | null; customerPhone?: string | null; voucherCode?: string | null; amount?: number; currency?: string; snapshot?: BookingSnapshot | null; travellers: Array<Record<string, any>>; timeline: BookingTimelineEvent[]; weatherReschedule?: WeatherReschedule | null; cancellation?: BookingCancellation | null };
 export type RescheduleSession = { sessionId: string; serviceDate: string; localStartTime: string | null; timezone: string };
 export type BookingRescheduleRequest = {
   id: string;
@@ -208,9 +229,13 @@ export type BookingRescheduleRequest = {
   decisionNote: string | null;
 };
 export type AgentBooking = CanonicalBooking & { economics?: Record<string, any> | null; rescheduleRequest?: BookingRescheduleRequest | null };
-export type VendorBooking = CanonicalBooking & { vendor: { id?: string; name?: string }; agent?: { id: string; name: string } | null; economics?: Record<string, any> | null };
+type BookingArchiveSettlement = { code: string; status: string; amount: string };
+export type VendorBooking = CanonicalBooking & {
+  archiveSettlement?: BookingArchiveSettlement;
+  qaNoCharge?: boolean; completedOn?: string; productName?: string; bookingStatus?: string; outcomeNote?: string; finalVendorPayable?:string|number; autoWeather?: boolean; autoDirectWeather?: boolean; autoReject?: boolean; paidAmount?: number; createdAt?: string; pax?: number; vendor: { id?: string; name?: string }; agent?: { id: string; name: string } | null; economics?: Record<string, any> | null };
 export type AdminBookingNote = { id: string; createdAt: string; reason: string | null };
-export type AdminBooking = CanonicalBooking & { rescheduleRequest?: BookingRescheduleRequest | null; notes?: AdminBookingNote[]; attentionReasons?: string[]; vendorTenant?: Record<string, any>; agentTenant?: Record<string, any>; agentUser?: Record<string, any>; product?: Record<string, any>; ratePlan?: Record<string, any>; economicsSnapshot?: Record<string, any> | null; inventoryHolds?: Array<Record<string, any>>; inventoryAllocations?: Array<Record<string, any>> };
+export type VoucherGenerationStatus = 'NOT_REQUESTED' | 'PENDING' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED';
+export type AdminBooking = CanonicalBooking & { refundWorkflow?: import('./pages/admin-refund-navigation').RefundWorkflow | null; sourceChannel?: BookingSnapshot['channelSnapshot']; archiveSettlement?: BookingArchiveSettlement; hasOpenDispute?: boolean; openDispute?: { id: string; code: string } | null; hasPartnerVoucherChannel?: boolean; voucherGenerationStatus?: VoucherGenerationStatus | null; rescheduleRequest?: BookingRescheduleRequest | null; notes?: AdminBookingNote[]; attentionReasons?: string[]; vendorTenant?: Record<string, any>; agentTenant?: Record<string, any>; agentUser?: Record<string, any>; product?: Record<string, any>; ratePlan?: Record<string, any>; economicsSnapshot?: Record<string, any> | null; inventoryHolds?: Array<Record<string, any>>; inventoryAllocations?: Array<Record<string, any>> };
 export type BookingView = 'ATTENTION' | 'TODAY' | 'UPCOMING' | 'PAST' | 'ALL';
 export type BookingFilterOptions = { channels: string[]; vendors: { id: string; name: string }[] };
 export type AdminBookingPage = { counts?: Record<BookingView, number>; filterOptions?: BookingFilterOptions; items: AdminBooking[]; pagination: { page: number; limit: number; total: number; totalPages: number } };
@@ -233,8 +258,8 @@ export class ApiError extends Error {
   constructor(status: number, message: string, code?: string, details?: unknown) { super(message); this.name = 'ApiError'; this.status = status; this.code = code; this.details = details; }
 }
 
-class ApiClient {
-  token = sessionStorage.getItem('voya-new_partner_session_token') || localStorage.getItem('voya-new_token');
+class ApiClient extends BrowserSession {
+  constructor() { super(API_BASE); }
   activeOutletId: string | null = null;
 
   setActiveOutletId(id: string | null) { this.activeOutletId = id; }
@@ -249,39 +274,24 @@ class ApiClient {
     return `${base}?${params.toString()}${hash ? `#${hash}` : ''}`;
   }
 
-  setToken(token: string | null) {
-    sessionStorage.removeItem('voya-new_partner_session_token');
-    this.token = token;
-    this.activeOutletId = null;
-    if (token) localStorage.setItem('voya-new_token', token);
-    else localStorage.removeItem('voya-new_token');
-  }
-
-  startPartnerSession(token: string) {
-    sessionStorage.setItem('voya-new_partner_session_token', token);
-    this.token = token;
+  override setToken(token: string | null) {
+    super.setToken(token);
     this.activeOutletId = null;
   }
 
-  restoreAdminSession() {
-    const legacyOriginal = sessionStorage.getItem('voya-new_impersonation_original_token');
-    const partnerSession = sessionStorage.getItem('voya-new_partner_session_token');
-    if (!legacyOriginal && !partnerSession) return false;
-    sessionStorage.removeItem('voya-new_impersonation_original_token');
-    this.setToken(legacyOriginal || localStorage.getItem('voya-new_token'));
-    return Boolean(this.token);
+  override startPartnerSession(token: string) {
+    super.startPartnerSession(token);
+    this.activeOutletId = null;
   }
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const bodyIsFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
-    const res = await fetch(`${API_BASE}${this.scopedPath(path)}`, {
+    const signIn = ['/auth/login', '/auth/staff/verify', '/auth/vendor/login/verify',
+      '/auth/vendor/login/verify-link', '/auth/vendor/password', '/auth/register'].includes(path);
+    const res = await this.send(this.scopedPath(path), {
       ...init,
-      headers: {
-        ...(bodyIsFormData ? {} : { 'Content-Type': 'application/json' }),
-        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
-        ...(init.headers || {}),
-      },
-    });
+      headers: { ...(bodyIsFormData ? {} : { 'Content-Type': 'application/json' }), ...init.headers },
+    }, signIn);
     if (!res.ok) {
       let message = `${res.status} ${res.statusText}`;
       try {
@@ -299,7 +309,7 @@ class ApiClient {
   }
 
   async blob(path: string) {
-    const res = await fetch(`${API_BASE}${this.scopedPath(path)}`, { headers: this.token ? { Authorization: `Bearer ${this.token}` } : {} });
+    const res = await this.send(this.scopedPath(path), {}, false);
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.blob();
   }

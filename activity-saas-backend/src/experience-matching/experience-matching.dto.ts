@@ -1,6 +1,6 @@
 import { ExperienceDisplayMode, OfferSelectionPolicy } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsDateString, IsEnum, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsDateString, IsEnum, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, Min, MinLength } from 'class-validator';
 import { selectionFactorBases, selectionObjectives, type SelectionFactorBasis, type SelectionObjective } from './selection-scoring';
 
 export class ExperienceProductSearchDto {
@@ -15,6 +15,15 @@ export class CreateExperienceMasterDto {
   @IsString() productId!: string;
   @IsOptional() @IsEnum(ExperienceDisplayMode) displayMode?: ExperienceDisplayMode;
   @IsOptional() @IsEnum(OfferSelectionPolicy) selectionPolicy?: OfferSelectionPolicy;
+}
+
+export class ExperienceProductPairDto {
+  @IsString() @MinLength(1) productId!: string;
+  @IsString() @MinLength(1) candidateProductId!: string;
+}
+
+export class CreateExperienceMasterPairDto extends ExperienceProductPairDto {
+  @Matches(/^[a-f0-9]{64}$/) matchVersion!: string;
 }
 
 export class LinkExperienceProductDto {
@@ -38,6 +47,7 @@ export class MapMasterOptionDto {
 
 export class DecideExperienceSuggestionDto {
   @IsIn(['ACCEPT', 'REJECT']) decision!: 'ACCEPT' | 'REJECT';
+  @IsOptional() @Matches(/^[a-f0-9]{64}$/) matchVersion?: string;
   @IsOptional() @IsString() canonicalName?: string;
   @IsOptional() @IsString() reason?: string;
 }

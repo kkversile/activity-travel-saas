@@ -1,6 +1,7 @@
-import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Put, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
-import { ApiBody, ApiConsumes, ApiHeader, ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Put, Query, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { ApiBody, ApiConsumes, ApiHeader, ApiOkResponse, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuthUser } from '../common/auth.types';
@@ -9,10 +10,11 @@ import { Permissions } from '../common/permissions.decorator';
 import { PermissionsGuard } from '../common/permissions.guard';
 import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
+import { AvailabilityChange, VendorAvailabilityService } from './vendor-availability.service';
 import { RatePlanCalendarService, SaveRatePlanCalendarDto, SaveSellingPeriodDto } from './rate-plan-calendar.service';
 import { CatalogueService } from './catalogue.service';
 import { PRODUCT_PHOTO_UPLOAD_MAX_BYTES } from '../common/product-photo';
-import { ActivityPricesAvailabilityDto, ArchiveVariantDto, BookingQuestionDto, CreateProductDto, CreateProductDraftDto, CreateProductRevisionDto, ImportProductBatchDto, ImportProductJsonDto, ProductListingQueryDto, ProductMediaDto, ProductMediaUploadDto, ProductQcPublishDto, ProductQueryDto, RejectProductRevisionDto, UpdateBookingQuestionDto, UpdateProductCurrencyDto, UpdateProductMediaRankDto, UpdateProductRevisionDto, UpdateVariantDto, VariantDto, VendorBulkRateUpdateDto } from './catalogue.dto';
+import { ActivityPricesAvailabilityDto, ArchiveVariantDto, BookingQuestionDto, CloneProductDto, ConfirmCloneReviewDto, CreateProductDto, CreateProductDraftDto, CreateProductRevisionDto, ImportProductBatchDto, ImportProductJsonDto, ProductListingQueryDto, ProductMediaDto, ProductMediaUploadDto, ProductQcPublishDto, ProductQueryDto, RejectProductRevisionDto, UpdateBookingQuestionDto, UpdateProductCurrencyDto, UpdateProductMediaRankDto, UpdateProductRevisionDto, UpdateVariantDto, VariantDto, VendorBulkRateUpdateDto, VendorRatePricePreviewDto } from './catalogue.dto';
 import { swaggerExamples } from '../common/swagger-examples';
 
 @Controller()
@@ -20,7 +22,24 @@ import { swaggerExamples } from '../common/swagger-examples';
 @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
 @Roles(UserRole.VENDOR, UserRole.ADMIN, UserRole.SUPER_ADMIN)
 export class CatalogueController {
-  constructor(private readonly service: CatalogueService, private readonly calendar: RatePlanCalendarService) {}
+  constructor(private readonly service: CatalogueService, private readonly calendar: RatePlanCalendarService,
+    private readonly availability: VendorAvailabilityService) {}
+
+  @Get('vendor/availability') @Roles(UserRole.VENDOR) @Permissions('product.view')
+  availabilityProducts(@CurrentUser() user: AuthUser, @Query('outletId') outlet?: string) {
+    return this.availability.list(user, outlet);
+  }
+
+  @Post('vendor/availability/preview') @Roles(UserRole.VENDOR) @Permissions('schedule.edit', 'rateplan.edit', 'booking.view.vendor')
+  previewAvailability(@CurrentUser() user: AuthUser, @Body() input: AvailabilityChange, @Query('outletId') outlet?: string) {
+    return this.availability.change(user, outlet, input, false);
+  }
+
+  @Post('vendor/availability/apply') @Roles(UserRole.VENDOR) @Permissions('schedule.edit', 'rateplan.edit', 'booking.view.vendor')
+  applyAvailability(@CurrentUser() user: AuthUser, @Body() input: AvailabilityChange, @Query('outletId') outlet?: string) {
+    return this.availability.change(user, outlet, input, true);
+  }
+
   @Get('products/:id/rate-plans/:planId/calendar/:scheduleId') @Permissions('product.view')
   getCalendar(@CurrentUser() user: AuthUser, @Param('id') product: string, @Param('planId') plan: string, @Param('scheduleId') schedule: string, @Query('from') from: string, @Query('to') to: string) { return this.calendar.get(user, product, plan, schedule, from, to); }
   @Patch('products/:id/rate-plans/:planId/calendar/:scheduleId') @Permissions('schedule.edit', 'rateplan.edit')
@@ -37,6 +56,50 @@ export class CatalogueController {
   @Post('products/:id/reactivate') @Permissions('product.edit') reactivate(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.reactivate(user, id); }
   @Post('products') @ApiBody({ description: 'Creates a product and its first draft revision.', schema: { type: 'object', example: swaggerExamples.catalogue.createProduct } }) @Permissions('product.edit') create(@CurrentUser() user: AuthUser, @Body() dto: CreateProductDto, @Query('outletId') outletId?: string) { return this.service.create(user, dto, outletId); }
   @Post('products/drafts') @Permissions('product.edit') createDraft(@CurrentUser() user: AuthUser, @Body() dto: CreateProductDraftDto, @Query('outletId') outletId?: string) { return this.service.createDraft(user, dto, undefined, outletId); }
+  @Post('products/:productId/clone')
+  @Roles(UserRole.VENDOR)
+  @Permissions('product.edit')
+  @ApiHeader({ name: 'Idempotency-Key', required: true, description: 'Keep the same key when retrying the same clone.' })
+  @ApiBody({ type: CloneProductDto })
+  @ApiResponse({ status: 201, description: 'New draft created.' })
+  @ApiResponse({ status: 200, description: 'Existing draft returned for a matching replay.' })
+  @ApiResponse({ status: 202, description: 'Draft created with availability setup pending.' })
+  @ApiResponse({ status: 409, description: 'Source changed, is ineligible, or the idempotency key was used with different input.' })
+  async cloneProduct(
+    @CurrentUser() user: AuthUser,
+    @Param('productId') productId: string,
+    @Headers('idempotency-key') key: string | undefined,
+    @Body() dto: CloneProductDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.service.cloneProduct(user, productId, dto, key);
+    response.status(result.draft.availabilityStatus === 'PENDING' ? 202 : result.replayed ? 200 : 201);
+    return result.draft;
+  }
+
+  @Get('products/:productId/clone/source')
+  @Roles(UserRole.VENDOR)
+  @Permissions('product.edit')
+  cloneSource(@CurrentUser() user: AuthUser, @Param('productId') id: string) {
+    return this.service.cloneSource(user, id);
+  }
+
+  @Patch('products/:productId/clone/review')
+  @Roles(UserRole.VENDOR)
+  @Permissions('product.edit')
+  confirmCloneReview(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: ConfirmCloneReviewDto) {
+    return this.service.confirmCloneReview(user, id, dto);
+  }
+
+  @Post('products/:productId/clone/retry')
+  @Roles(UserRole.VENDOR)
+  @Permissions('product.edit')
+  async retryProductClone(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Res({ passthrough: true }) response: Response) {
+    const result = await this.service.retryProductClone(user, id);
+    response.status(result.availabilityStatus === 'PENDING' ? 202 : 200);
+    return result;
+  }
+
   @Post('products/import/json')
   @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Optional stable key for safe retries. Reusing it with a different payload returns a conflict.' })
   @ApiBody({
@@ -76,6 +139,21 @@ export class CatalogueController {
   @Permissions('product.edit')
   importRateBatch(@CurrentUser() user: AuthUser, @Body() dto: VendorBulkRateUpdateDto) { return this.service.importRateBatch(user, dto); }
   @Post('products/:productId/prices-availability/preview') @ApiBody({ description: 'Validates the simplified prices and availability editor without writing catalogue records.', schema: { type: 'object', example: { options: [{ variantId: 'OPTION_ID', pricingUnit: 'PER_PERSON', effectiveFrom: '2026-10-26', effectiveTo: '2027-10-26', travellerPrices: [{ travellerType: 'ADULT', amount: '1200' }], availability: { operatingModel: 'MULTIPLE_SLOTS', timezone: 'Asia/Kolkata', operatingDays: ['MON', 'TUE', 'WED', 'THU', 'FRI'], capacityUnit: 'PERSON', defaultCapacity: 12, slots: [{ slotCode: '10:00', startTime: '10:00', endTime: '12:00' }] } }] } } }) @Permissions('product.view') previewActivityPricesAvailability(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: ActivityPricesAvailabilityDto) { return this.service.previewActivityPricesAvailability(user, id, dto); }
+  @Post('products/:productId/vendor-rate-preview') @Roles(UserRole.VENDOR) @Permissions('product.edit', 'rateplan.edit')
+  vendorRatePricePreview(@CurrentUser() user: AuthUser, @Param('productId') productId: string, @Body() dto: VendorRatePricePreviewDto) {
+    return this.service.vendorRatePricePreview(user, productId, dto);
+  }
+  @Get('products/:productId/revisions/:revisionId/guest-preview') @Permissions('product.view')
+  guestPreview(@CurrentUser() user: AuthUser, @Param('productId') productId: string, @Param('revisionId') revisionId: string,
+    @Query('choice') choice?: string, @Query('month') month?: string, @Query('basket') basket?: string) {
+    return this.service.guestPreview(user, productId, revisionId, choice, month, basket);
+  }
+
+  @Get('products/:productId/revisions/:revisionId/plan-comparison') @Permissions('product.view')
+  comparePlans(@CurrentUser() user: AuthUser, @Param('productId') productId: string, @Param('revisionId') revisionId: string) {
+    return this.service.guestPreview(user, productId, revisionId, undefined, undefined, undefined, true);
+  }
+
   @Get('products/:productId/revisions/:revisionId/listing-prices') @Permissions('product.view')
   listingPrices(@CurrentUser() user: AuthUser, @Param('productId') productId: string, @Param('revisionId') revisionId: string) {
     return this.service.listingPreviewPrice(user, productId, revisionId);
@@ -85,7 +163,7 @@ export class CatalogueController {
   @Get('products/:productId/readiness') @Permissions('product.view') readiness(@CurrentUser() user: AuthUser, @Param('productId') id: string) { return this.service.readiness(user, id); }
   @Post('products/:productId/revisions') @ApiBody({ description: 'Clone a published, rejected, or superseded revision. Replace the source ID with a revision ID from GET /api/products/:id.', schema: { type: 'object', example: swaggerExamples.catalogue.createRevision } }) @Permissions('product.edit') revision(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: CreateProductRevisionDto) { return this.service.createRevision(user, id, dto); }
   @Patch('product-revisions/:id') @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.updateRevision } }) @Permissions('product.edit') updateRevision(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: UpdateProductRevisionDto) { return this.service.updateRevision(user, id, dto); }
-  @Post('product-revisions/:id/submit') @Permissions('product.edit') submit(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.submitRevision(user, id); }
+  @Post('product-revisions/:id/submit') @Permissions('product.edit') submit(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body('confirmed') confirmed?: unknown) { return this.service.submitRevision(user, id, confirmed === true); }
   @Post('product-revisions/:id/withdraw') @Permissions('product.edit') withdraw(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.withdrawRevision(user, id); }
   @Get('product-revisions/:revisionId/booking-questions') @Permissions('product.view') bookingQuestions(@CurrentUser() user: AuthUser, @Param('revisionId') id: string) { return this.service.listBookingQuestions(user, id); }
   @Post('product-revisions/:revisionId/booking-questions/defaults') @Permissions('product.edit') seedBookingQuestionDefaults(@CurrentUser() user: AuthUser, @Param('revisionId') id: string) { return this.service.seedBookingQuestionDefaults(user, id); }
@@ -100,7 +178,14 @@ export class CatalogueController {
   @Get('products/:productId/variants') @Permissions('product.view') variants(@CurrentUser() user: AuthUser, @Param('productId') id: string) { return this.service.variants(user, id); }
   @Get('variants/:id/blueprint') @Permissions('product.view') variantBlueprint(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.getVariantBlueprint(user, id); }
   @Put('variants/:id/blueprint') @Permissions('product.edit') replaceVariantBlueprint(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: Record<string, unknown>) { return this.service.replaceVariantBlueprint(user, id, body); }
-  @Post('products/:productId/variants') @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.variant } }) @Permissions('product.edit') createVariant(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: VariantDto) { return this.service.createVariant(user, id, dto); }
+  @Post('products/:productId/variants')
+  @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.variant } })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'A UUID for retrying a copied option in the specified draft revision.' })
+  @Permissions('product.edit')
+  createVariant(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: VariantDto,
+    @Query('draftRevisionId') draftRevisionId?: string, @Headers('idempotency-key') copyKey?: string) {
+    return this.service.createVariant(user, id, dto, draftRevisionId, copyKey);
+  }
   @Patch('variants/:id') @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.updateVariant } }) @Permissions('product.edit') updateVariant(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: UpdateVariantDto) { return this.service.updateVariant(user, id, dto); }
   @Post('variants/:id/archive') @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.archiveVariant } }) @Permissions('product.edit') archiveVariant(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: ArchiveVariantDto) { return this.service.archiveVariant(user, id, dto); }
   @Get('admin/product-revisions/review') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('product.view') reviewQueue() { return this.service.listReview(); }

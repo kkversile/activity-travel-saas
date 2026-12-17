@@ -17,7 +17,7 @@ function targetFromEnvironment(env, args) {
   const name = decodeURIComponent(target.pathname.slice(1));
   assert(/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name), 'Invalid database name');
   assert(args.includes('--expect-database=' + name), 'Supply --expect-database=<exact database name>');
-  assert(!target.searchParams.has('schema') || target.searchParams.get('schema') === 'public', 'The baseline is for the public schema');
+  assert(target.searchParams.getAll('schema').every(schema => schema === 'public'), 'Fresh installs require the public schema');
   const local = target.hostname === '127.0.0.1' && (
     (target.port === '55439' && target.username === 'voya_local') ||
     (target.port === '55445' && target.username === 'voya_staging')
@@ -25,6 +25,60 @@ function targetFromEnvironment(env, args) {
   assert(local || args.includes('--allow-remote-empty-database'), 'Non-rehearsal targets require explicit --allow-remote-empty-database and a separately approved deployment');
   return { url: target.toString(), name };
 }
+
+// Prisma orders directories by name. Phase 11.1 predates the creation of its
+// enum and table, so deploy through Phase 11 without it, then let the normal
+// deploy pick up the deferred file and everything newer. Never rename or edit
+// a migration, synthesize a history row, or stage files in the source tree.
+const core = '20260924100000_phase11_demand_intelligence_core';
+const integrity = '20260914110000_phase11_1_demand_integrity';
+function stagePrerequisites(work) {
+  const source = path.join(root, 'prisma');
+  const migrations = path.join(source, 'migrations');
+  const staged = path.join(work, 'migrations');
+  const names = fs.readdirSync(migrations, { withFileTypes: true })
+    .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+  assert(names.includes(core) && names.includes(integrity), 'Missing Phase 11 migration');
+  fs.mkdirSync(staged);
+  fs.copyFileSync(path.join(source, 'schema.prisma'), path.join(work, 'schema.prisma'));
+  fs.copyFileSync(path.join(migrations, 'migration_lock.toml'), path.join(staged, 'migration_lock.toml'));
+  for (const name of names) {
+    if (name > core || name === integrity) continue;
+    fs.mkdirSync(path.join(staged, name));
+    fs.copyFileSync(path.join(migrations, name, 'migration.sql'), path.join(staged, name, 'migration.sql'));
+  }
+  return names.length;
+}
+
+async function replayFresh(prisma, target, args, cli) {
+  assert(!args.includes('--resume-baseline'), 'A fresh replay cannot resume a baseline');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'voya-migrate-'));
+  try {
+    const migrations = stagePrerequisites(work);
+    const [state] = await prisma.$queryRawUnsafe(`
+      SELECT current_database() AS database, EXISTS (
+        SELECT 1 FROM pg_namespace n
+        WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+          AND (EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = n.oid)
+            OR EXISTS (SELECT 1 FROM pg_type WHERE typnamespace = n.oid)
+            OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = n.oid))
+      ) AS occupied`);
+    assert.equal(state.database, target.name, 'Unexpected database');
+    assert(!state.occupied, 'Refusing non-empty database. Use migrate deploy for existing installations.');
+    if (!args.includes('--apply')) {
+      console.log(JSON.stringify({ mode: 'replay-preflight', database: target.name, migrations, writes: false }));
+      return;
+    }
+    console.log(cli('migrate', 'deploy', '--schema', path.join(work, 'schema.prisma')));
+    console.log(cli('migrate', 'deploy'));
+    cli('db', 'execute', '--file', path.join(directory, 'reference-data.sql'), '--schema', 'prisma/schema.prisma');
+    console.log(cli('migrate', 'status'));
+    console.log(JSON.stringify({ database: target.name, migrations, completed: true }));
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2), target = targetFromEnvironment(process.env, args);
   const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'));
@@ -37,6 +91,8 @@ async function main() {
   const prisma = new PrismaClient({ datasources: { db: { url: target.url } } });
   const marker = 'VOYA empty database baseline 20261119 ' + manifest.baselineSha256LF;
   try {
+    const cli = (...cliArgs) => execFileSync(process.execPath, [path.join(root, 'node_modules/prisma/build/index.js'), ...cliArgs], { cwd: root, env: { ...process.env, DATABASE_URL: target.url }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    if (args.includes('--replay')) return await replayFresh(prisma, target, args, cli);
     const objects = await prisma.$queryRawUnsafe(`SELECT count(*)::int AS count FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','v','m','S')`);
     const [{ description }] = await prisma.$queryRawUnsafe(`SELECT obj_description('public'::regnamespace, 'pg_namespace') AS description`);
     const resume = args.includes('--resume-baseline');
@@ -45,7 +101,6 @@ async function main() {
     if (!args.includes('--apply')) {
       console.log(JSON.stringify({ mode: 'preflight', database: target.name, empty: objects[0].count === 0, migrations: manifest.migrations.length, writes: false })); return;
     }
-    const cli = (...cliArgs) => execFileSync(process.execPath, [path.join(root, 'node_modules/prisma/build/index.js'), ...cliArgs], { cwd: root, env: { ...process.env, DATABASE_URL: target.url }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     if (!resume) {
       const work = fs.mkdtempSync(path.join(os.tmpdir(), 'voya-empty-baseline-'));
       const file = path.join(work, 'bootstrap.sql');
@@ -68,4 +123,4 @@ async function main() {
   } finally { await prisma.$disconnect(); }
 }
 if (require.main === module) main().catch((error) => { console.error(error.message); process.exitCode = 1; });
-module.exports = { targetFromEnvironment };
+module.exports = { targetFromEnvironment, stagePrerequisites };

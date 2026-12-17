@@ -77,6 +77,27 @@ describe('Activity photo upload', () => {
     expect(onUploadBusyChange.mock.calls).toEqual([[true], [false], [true], [false]]);
   });
 
+  it('shows the minimum upfront and uploads a valid cover alongside a rejected photo', async () => {
+    const small = new File(['photo'], 'small.jpg', { type: 'image/jpeg' });
+    const cover = new File(['photo'], 'cover.jpg', { type: 'image/jpeg' });
+    vi.spyOn(photoTools, 'prepareProductPhoto')
+      .mockRejectedValueOnce(new Error('This photo is 600 × 400 px. Choose a larger original.'))
+      .mockResolvedValueOnce({ file: cover, naturalWidth: 1800, naturalHeight: 1200, width: 1800, height: 1200, enlarged: false });
+    const request = vi.spyOn(api, 'request').mockResolvedValue({} as never);
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={refresh} onError={vi.fn()} />);
+
+    const picker = screen.getByRole('button', { name: 'Choose photos' });
+    expect(picker).toHaveAccessibleDescription(/1500 × 1000 px.*continue without a cover photo/);
+    fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [small, cover] } });
+    expect(await screen.findByText(/600 × 400 px/)).toBeVisible();
+    expect(screen.getByLabelText('Replace')).toBeInTheDocument();
+    await waitFor(() => expect(picker).toBeEnabled());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledOnce();
+    expect((request.mock.calls[0][1]?.body as FormData).get('file')).toBe(cover);
+  });
+
   it('rejects unsupported and undersized files before contacting the API', async () => {
     const request = vi.spyOn(api, 'request');
     const { input } = renderMedia();

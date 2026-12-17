@@ -54,7 +54,7 @@ export class DistributionEventProjectorService {
     return [];
   }
   async project(limit = 100, retrySourceEventId?: string) {
-    type FailedEvent = { id: string; createdAt: Date; resourceType: string; resourceId: string; channelId: string | null };
+    type FailedEvent = { id: string; createdAt: Date; resourceType: string; resourceId: string; channelId: string | null; affectedChannelIds?: string[] };
     let current: FailedEvent | undefined;
     try {
       return await this.prisma.$transaction(async tx => {
@@ -77,7 +77,9 @@ export class DistributionEventProjectorService {
           const type = this.classify(event);
           if (!type) continue;
           current = { id: event.id, createdAt: event.createdAt, resourceType: event.aggregateType, resourceId: event.aggregateId || event.id, channelId: null };
-          for (const target of await this.routes(tx, event, type)) {
+          const targets = await this.routes(tx, event, type);
+          current.affectedChannelIds = [...new Set(targets.map(target => target.channelId))];
+          for (const target of targets) {
             current.channelId = target.channelId;
             const channel = await tx.distributionChannel.findUnique({ where: { id: target.channelId }, select: { id: true } });
             if (!channel) continue;
@@ -110,7 +112,8 @@ export class DistributionEventProjectorService {
           if (cursor?.lastCreatedAt && (cursor.lastCreatedAt > failed.createdAt ||
             (+cursor.lastCreatedAt === +failed.createdAt && (cursor.lastEventId ?? '') >= failed.id))) return;
           if (retrySourceEventId && !await tx.distributionProjectionFailure.findUnique({ where: { sourceEventId: failed.id } })) return;
-          const data = { channelId: failed.channelId, resourceType: failed.resourceType, resourceId: failed.resourceId, errorCode: code };
+          const data = { channelId: failed.channelId, affectedChannelIds: failed.affectedChannelIds,
+            resourceType: failed.resourceType, resourceId: failed.resourceId, errorCode: code };
           await tx.distributionProjectionFailure.upsert({ where: { sourceEventId: failed.id }, create: { sourceEventId: failed.id, ...data },
             update: { ...data, lastFailedAt: new Date(), attempts: { increment: 1 } } });
         });

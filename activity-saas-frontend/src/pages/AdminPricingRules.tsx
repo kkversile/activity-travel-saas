@@ -12,6 +12,7 @@ type Version = {
   effectiveTo?: string | null;
   priority: number;
   config: Record<string, unknown>;
+  proposalReason?: string | null;
   createdById?: string;
   createdBy?: RuleActor | null;
   activatedBy?: RuleActor | null;
@@ -23,6 +24,7 @@ export type PricingRule = {
   name: string;
   kind: string;
   scopeType: string;
+  scopeLabel?: string;
   versions: Version[];
   vendorTenant?: NamedScope | null;
   product?: { productCode: string; currentRevision?: { productName: string } | null } | null;
@@ -35,6 +37,7 @@ export type PricingRule = {
 
 export const ruleKindLabels = {
   VOYA_REVENUE: 'Voya revenue',
+  CHANNEL_MARKUP: 'Channel markup',
   AGENT_COMMERCIAL: 'Agent pricing and commission',
   TAX: 'Tax',
   PROMOTION: 'Promotion',
@@ -42,11 +45,13 @@ export const ruleKindLabels = {
   ELIGIBILITY: 'Agent eligibility',
 };
 export const ruleScopeLabels = {
-  GLOBAL: 'All applicable bookings',
+  GLOBAL: 'All products',
   VENDOR: 'Vendor',
+  CATEGORY_CITY: 'Category in a city',
   PRODUCT: 'Product',
   VARIANT: 'Option',
   RATE_PLAN: 'Rate plan',
+  AGENT_TIER: 'Agent tier',
   AGENT_GROUP: 'Agent group',
   AGENT: 'Travel agent',
 };
@@ -68,13 +73,15 @@ function amount(value: unknown) {
 }
 const funders: Record<string, string> = { SUPPLIER: 'the supplier', VOYA: 'Voya', AGENT: 'the agent', SHARED: 'the participating parties' };
 
-function describeRule(kind: string, config: Record<string, unknown>) {
+export function describeRule(kind: string, config: Record<string, unknown>) {
   switch (kind) {
     case 'VOYA_REVENUE':
       if (config.model === 'MARKUP_FIXED') return `Add a fixed markup of ${amount(config.fixedAmount)} in the rate plan currency.`;
       if (config.model === 'MARKUP_PERCENT') return `Add ${amount(config.percent)}% to the vendor payable as Voya revenue.`;
       if (config.model === 'COMMISSION_PERCENT') return `Calculate Voya revenue at ${amount(config.percent)}% of the vendor payable.`;
       break;
+    case 'CHANNEL_MARKUP':
+      return `Add ${amount(config.percent)}% to the selected channel price before tax for Voya.`;
     case 'AGENT_COMMERCIAL':
       if (config.model === 'NET_PLUS_MARKUP') return `Add ${amount(config.markupAmount)} in the rate plan currency to the agent price.`;
       if (config.model === 'SELLING_PRICE_COMMISSION') return `Pay the agent ${amount(config.commissionPercent)}% of the selling price as commission.`;
@@ -83,7 +90,7 @@ function describeRule(kind: string, config: Record<string, unknown>) {
     case 'TAX': {
       if (config.mode === 'NONE') return 'Apply no tax.';
       const bases: Record<string, string> = {
-        AGENT_PRE_TAX: 'the agent price before tax', SUPPLIER_BASIS: 'the supplier price', VENDOR_PAYABLE: 'the vendor payable',
+        AGENT_PRE_TAX: 'the selling price before tax', SUPPLIER_BASIS: 'the supplier price', VENDOR_PAYABLE: 'the vendor payable',
         EXPLICIT_BASE: `a fixed base of ${amount(config.explicitBase)} in the rate plan currency`,
       };
       const base = bases[String(config.taxableBase)];
@@ -120,6 +127,12 @@ function scopeName(rule: PricingRule) {
     rule.distributionChannel?.name].filter(Boolean).join(' · ');
 }
 
+export function pricingRuleScope(rule: PricingRule) {
+  const scope = ruleScopeLabels[rule.scopeType as keyof typeof ruleScopeLabels] || 'Selected scope';
+  const subject = rule.scopeType === 'GLOBAL' && !rule.distributionChannel ? '' : rule.scopeLabel || scopeName(rule);
+  return [scope, subject].filter(Boolean).join(' · ');
+}
+
 function versionStatus(version: Version, now: number) {
   if (version.status === 'DRAFT') return 'Waiting for approval';
   if (version.status !== 'ACTIVE') return 'Retired';
@@ -128,8 +141,9 @@ function versionStatus(version: Version, now: number) {
   return 'Active';
 }
 
-export default function AdminPricingRules({ rules, canApprove = false, currentUserId, onActivate, onArchive }: {
+export default function AdminPricingRules({ rules, minimumMarginPercent, canApprove = false, currentUserId, onActivate, onArchive }: {
   rules: PricingRule[];
+  minimumMarginPercent?: number;
   canApprove?: boolean;
   currentUserId?: string;
   onActivate?: (id: string) => void;
@@ -151,21 +165,25 @@ export default function AdminPricingRules({ rules, canApprove = false, currentUs
       if (!selected.length && index !== 0) return null;
       return <div key={title}>
         <h3>{title}</h3>
-        {!selected.length && <p className="empty">No active pricing rules.</p>}
+        {index === 0 && minimumMarginPercent != null && <article className="pricing-rule-card">
+          <div className="pricing-rule-card-heading"><b>Floor guardrail</b><Badge value="Guardrail" /></div>
+          <p>Voya bookings require at least {minimumMarginPercent}% net margin.</p>
+          <p className="muted">System · Always</p>
+        </article>}
+        {!selected.length && minimumMarginPercent == null && <p className="empty">No active pricing rules.</p>}
         {selected.map(({ rule, version, status }) => {
           const draft = version.status === 'DRAFT';
           const maker = version.createdById === currentUserId;
-          const scope = ruleScopeLabels[rule.scopeType as keyof typeof ruleScopeLabels] || 'Selected scope';
-          const subject = scopeName(rule);
-          return <article key={version.id} className={draft ? 'pricing-rule-card pending' : 'pricing-rule-card'}>
+          return <article key={version.id} id={'pricing-rule-' + version.id} className={draft ? 'pricing-rule-card pending' : 'pricing-rule-card'}>
             <div className="pricing-rule-card-heading"><b>{rule.name}</b><Badge value={status.replaceAll(' ', '_')} /></div>
-            <p>{[scope, subject].filter(Boolean).join(' · ')} · {describeRule(rule.kind, version.config)}</p>
+            <p>{pricingRuleScope(rule)} · {describeRule(rule.kind, version.config)}</p>
             <p className="muted">
               {[version.createdBy?.fullName && `${draft ? 'Proposed by' : 'Created by'} ${version.createdBy.fullName}`,
                 version.activatedBy?.fullName && `Approved by ${version.activatedBy.fullName}`,
                 `From ${dateTime.format(new Date(version.effectiveFrom))}`,
                 version.effectiveTo ? `Ends ${dateTime.format(new Date(version.effectiveTo))} IST` : 'IST · no end date'].filter(Boolean).join(' · ')}
             </p>
+            {version.proposalReason && <p className="pricing-rule-reason"><b>Reason</b> {version.proposalReason}</p>}
             {draft && <p className="muted">{maker
               ? 'A different reviewer must approve your proposal.'
               : 'A Finance reviewer or Super Admin must approve this proposal.'}</p>}

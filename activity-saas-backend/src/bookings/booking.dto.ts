@@ -1,4 +1,5 @@
-import { adminBookingViews, type AdminBookingView } from './admin-booking-views';
+import { vendorQueues, type VendorQueue } from './vendor-booking-queues';
+import { adminBookingSources, adminBookingViews, type AdminBookingSource, type AdminBookingView } from './admin-booking-views';
 import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType, TravellerType } from '@prisma/client';
 import { AddOnSelectionsDto } from '../common/add-on-selections.dto';
 import { pickupOptions, type PickupOption } from '../common/pickup-options';
@@ -6,6 +7,7 @@ import { Type } from 'class-transformer';
 import { IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, Min, IsNumber, MaxLength, ValidateNested } from 'class-validator';
 
 export class BookingTravellerDetailDto {
+  @IsOptional() @IsBoolean() reviewWhatsApp?: boolean;
   @IsEnum(TravellerType) travellerType!: TravellerType;
   @Type(() => Number) @IsInt() @Min(1) quantity = 1;
   @IsOptional() @IsString() fullName?: string;
@@ -49,6 +51,8 @@ export class BookingCreateDto extends BookingPreviewDto {
 }
 
 export class BookingListQueryDto {
+  @IsOptional() @IsIn([...vendorQueues]) queue?: VendorQueue;
+  @IsOptional() @IsUUID() productId?: string;
   @IsOptional() @IsIn([...adminBookingViews]) view?: AdminBookingView;
   @IsOptional() @IsIn(['1']) counts?: string;
   @IsOptional() @IsIn(['1']) filterOptions?: string;
@@ -66,6 +70,11 @@ export class BookingListQueryDto {
   @IsOptional() @IsEnum(DistributionChannelType) channelType?: DistributionChannelType;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
+}
+
+export class AdminBookingListQueryDto extends BookingListQueryDto {
+  @IsOptional() @IsIn(['1']) confirmationDueSoon?: string;
+  @IsOptional() @IsIn(adminBookingSources) bookingSource?: AdminBookingSource;
 }
 
 export class BookingNoteDto {

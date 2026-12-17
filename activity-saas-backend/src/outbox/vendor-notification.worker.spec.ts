@@ -40,7 +40,7 @@ describe('VendorNotificationWorker', () => {
     (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
     prisma.booking.findUnique.mockResolvedValue({ vendorTenantId: 'vendor-1', bookingCode: 'BK-42', status: 'CONFIRMED', serviceDate: new Date('2026-11-07T00:00:00Z') });
     prisma.product.findFirst.mockResolvedValue({ productCode: 'TA-GA-0001', currentRevision: { productName: 'Sunrise Trek' } });
-    prisma.vendorDocumentVersion.findFirst.mockResolvedValue({ expiresAt: new Date('2026-12-04T00:00:00Z'), vendorDocument: { type: 'PUBLIC_LIABILITY_INSURANCE' } });
+    prisma.vendorDocumentVersion.findFirst.mockResolvedValue({ expiresAt: new Date('2026-12-04T00:00:00Z'), vendorDocument: { type: 'PUBLIC_LIABILITY_INSURANCE', versions: [{ id: 'version-1', status: 'VERIFIED', expiresAt: new Date('2026-12-04T00:00:00Z') }] } });
     prisma.globalSetting.findFirst.mockResolvedValue({ value: { bookingEmail: true } });
     prisma.globalSetting.findMany.mockResolvedValue([]);
     prisma.user.findMany.mockResolvedValue([{ email: 'owner@example.test', fullName: 'Vendor Owner', organizationRole: 'OWNER' }]);
@@ -213,15 +213,15 @@ describe('VendorNotificationWorker', () => {
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-2');
   });
 
-  it('sends the configured 30/15/3-day document expiry reminder through the email preference', async () => {
-    outbox.claimPending.mockResolvedValue([{ id: 'event-3', tenantId: 'vendor-1', eventType: 'VENDOR_DOCUMENT_EXPIRY_REMINDER_30', aggregateType: 'VendorDocumentVersion', aggregateId: 'version-1', payload: { daysRemaining: 30 }, attemptCount: 1 }]);
+  it.each([30, 15, 7, 3])('sends the configured %i-day document expiry reminder through the email preference', async days => {
+    outbox.claimPending.mockResolvedValue([{ id: 'event-3', tenantId: 'vendor-1', eventType: 'VENDOR_DOCUMENT_EXPIRY_REMINDER_' + days, aggregateType: 'VendorDocumentVersion', aggregateId: 'version-1', payload: { daysRemaining: days }, attemptCount: 1 }]);
     prisma.globalSetting.findFirst.mockResolvedValue({ value: { documentExpiryEmail: true } });
 
     await worker.dispatch();
 
-    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['VENDOR_DOCUMENT_EXPIRY_REMINDER_30', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_15', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_3']), leasedEvents);
+    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['VENDOR_DOCUMENT_EXPIRY_REMINDER_30', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_15', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_7', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_3']), leasedEvents);
     expect(prisma.vendorDocumentVersion.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'version-1', vendorDocument: { tenantId: 'vendor-1' } } }));
-    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'owner@example.test', subject: 'Document expires in 30 days · PUBLIC LIABILITY INSURANCE' }));
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'owner@example.test', subject: 'Document expires in ' + days + ' days · PUBLIC LIABILITY INSURANCE' }));
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-3');
   });
 

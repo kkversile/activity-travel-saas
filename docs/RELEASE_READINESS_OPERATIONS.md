@@ -8,7 +8,25 @@ The subsequent approved release is recorded in [the live deployment report](RELE
 
 The later [approved schema-alignment deployment](SCHEMA_ALIGNMENT_LIVE_DEPLOYMENT_20261119.md) adds migration 99. Use the latest complete migration source for subsequent deployments; the frozen baseline still covers only its original 98 files. Production migration commands require the database owner or a controlled migration role. The application's restricted role must not be granted broader privileges merely to run DDL. This deployment used an owner-private CLI workspace and local Unix-socket peer authentication, with no privileged password or application-role escalation. Preserve historical rolled-back attempts; use Prisma's supported rollback resolution only after proving a failed transactional attempt made no schema changes.
 
-**New empty installations:** the inherited chain alters a demand enum before creating it. Editing historical migrations would break applied checksums. `scripts/bootstrap-fresh-database.cjs` creates the current schema atomically, retains 27 CHECK/exclusion constraints and 15 partial unique indexes, records the covered history using Prisma's supported `migrate resolve --applied`, applies subsequent migrations, and inserts minimal system defaults. Payment collection remains `UNCONFIGURED`; no users, balances or approvals are inserted.
+### Fresh migration replay
+
+For a new database, use a dedicated empty database with exclusive access during setup. Replay targets the public schema and rejects existing relations, types or routines in any user schema. From `activity-saas-backend`, export an explicit `DATABASE_URL` for that database and generate Prisma Client. For example, with the isolated loopback PostgreSQL 16 target below, run
+
+```powershell
+$env:DATABASE_URL='postgresql://voya_local@127.0.0.1:55439/voya_readiness_replay?schema=public'
+npm run prisma:generate
+npm run db:migrate:fresh -- --expect-database=voya_readiness_replay
+npm run db:migrate:fresh -- --expect-database=voya_readiness_replay --apply
+npx prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code
+```
+
+The first call checks the target without writing to it. Both calls use the target restrictions below. A bare `prisma migrate deploy` on empty PostgreSQL hits P3018 because `20260914110000_phase11_1_demand_integrity` needs the enum and table created on September 24. The first deploy uses temporary copies through `20260924100000_phase11_demand_intelligence_core`, deferring only the September 14 demand change. The second uses the full original directory. Prisma runs each SQL file under its original name and records its checksum. The command applies the minimal reference defaults and checks migration status. No demo seed is run.
+
+The two deploys commit separately. If interrupted, preserve the database and inspect migration status and logs. Use a separate empty database to retry a disposable rehearsal. Never reset a populated database, mark a failed migration as applied, or use `--resume-baseline` to recover a replay. After successful setup use ordinary `prisma migrate deploy` for upgrades. The fresh migration workflow tests this path on a disposable database and verifies the enum, foreign key, checksums, constraints and repeat deployment.
+
+### Frozen baseline alternative
+
+The original `npm run db:bootstrap:fresh` remains available for baseline rehearsals. `scripts/bootstrap-fresh-database.cjs` creates the current schema atomically, retains 27 CHECK/exclusion constraints and 15 partial unique indexes, records the covered history using Prisma's supported `migrate resolve --applied`, applies subsequent migrations, and inserts minimal system defaults. Payment collection remains `UNCONFIGURED`; no users, balances or approvals are inserted.
 
 SQL and the manifest under `prisma/baseline/20261119` are frozen release artifacts. Do not regenerate them for future schema changes; add forward migrations. `build-fresh-baseline.cjs` is the historical reconstruction utility, not an application startup command.
 
@@ -25,10 +43,11 @@ Run PowerShell from `activity-saas-backend`. Dedicated Docker PostgreSQL 16 list
 ```powershell
 $env:DATABASE_URL='postgresql://voya_local@127.0.0.1:55439/voya_readiness_clean_20261119?schema=public'
 npm run db:bootstrap:fresh -- --expect-database=voya_readiness_clean_20261119 --apply
-$env:NODE_ENV='test'
+$env:NODE_ENV='development'
 $env:DEMO_PASSWORD='ReadinessLocal@20261119'
 $env:STORAGE_ROOT=Join-Path $env:TEMP 'voya-readiness-storage-20261119'
 npm run prisma:seed
+$env:NODE_ENV='test'
 npm run build
 node scripts/prepare-readiness-fixture.cjs
 npm run verify:release:matrix

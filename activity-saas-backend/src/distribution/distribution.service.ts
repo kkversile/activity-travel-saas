@@ -13,26 +13,22 @@ import { ChannelContractService } from './channel-contract.service';
 import { ChannelEligibilityService } from './channel-eligibility.service';
 import { ChannelMappingService } from './channel-mapping.service';
 import { CreateChannelDto, CreateCredentialDto, UpdateChannelDto } from './distribution.dto';
-import { feedVendorContext, requestFeedVendorFix } from './feed-vendor-follow-up';
+import { feedVendorContext, readFeedVendorRequest, requestFeedVendorFix } from './feed-vendor-follow-up';
 import { isMakeMyTripChannel, listMissingMmtMappings, liveFeedProduct } from './mmt-category-mappings';
 import { readProductFeedStatuses } from './product-feed-status';
+import { projectionFailureChannels } from './projection-failure-channels';
 
-// Older bookings stored the retail source name, and the first agent channel used the
-// database default PARTNER_API. Resolve known Voya sources for reporting only.
-function reportingSource(code: string) {
-  switch (code.trim().toUpperCase()) {
-    case 'VOYA_WEB': case 'DIRECT - VOYA': return { key: 'VOYA_WEB', type: 'DIRECT', name: 'Website & app' };
-    case 'VOYA_AGENT': return { key: 'VOYA_AGENT', type: 'INTERNAL_MARKETPLACE', name: 'Agent portal' };
-    case 'MMT': case 'MAKEMYTRIP': return { key: 'MMT', type: 'OTA', name: 'MakeMyTrip' };
-    default: return undefined;
-  }
-}
+import { reportingSource } from './reporting-source';
 
 @Injectable()
 export class DistributionService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly contracts: ChannelContractService, private readonly mappings: ChannelMappingService, private readonly eligibility: ChannelEligibilityService) {}
   askVendorAboutFeed(actor: AuthUser, sourceEventId: string, message: string) {
     return requestFeedVendorFix(this.prisma, this.audit, actor, sourceEventId, message);
+  }
+
+  feedVendorRequest(sourceEventId: string) {
+    return readFeedVendorRequest(this.prisma, sourceEventId);
   }
 
   async productFeed(productId: string, channelId: string) {
@@ -172,7 +168,7 @@ export class DistributionService {
       canSeeSales ? this.prisma.booking.groupBy({ by: ['distributionChannelId', 'channel', 'currency'],
         where: { ...productionBookingWhere, createdAt: { gte: new Date(+now - 30 * 86400000), lte: now } }, _sum: { amount: true } }) : Promise.resolve([]),
     ]);
-    const mmtCategoryIssues = canSeeEvents && channels.some(channel => channel.active && isMakeMyTripChannel(channel.code))
+    const mmtCategoryIssues = channels.some(channel => channel.active && isMakeMyTripChannel(channel.code))
       ? await listMissingMmtMappings(this.prisma, now) : [];
     const mmtIssuesByChannel = new Map<string, number>();
     for (const issue of mmtCategoryIssues) mmtIssuesByChannel.set(issue.channelId, (mmtIssuesByChannel.get(issue.channelId) ?? 0) + 1);
@@ -188,7 +184,7 @@ export class DistributionService {
     const recorded = new Map<string, { code: string; name: string; type: string | null }>();
     const errorCounts = new Map<string, number>();
     for (const failure of failures) {
-      if (failure.channelId) errorCounts.set(failure.channelId, (errorCounts.get(failure.channelId) ?? 0) + 1);
+      for (const id of projectionFailureChannels(failure)) errorCounts.set(id, (errorCounts.get(id) ?? 0) + 1);
     }
     const totals = new Map<string, Map<string, Prisma.Decimal>>();
     for (const row of sales) {
@@ -213,7 +209,7 @@ export class DistributionService {
       legacySales: Array.from(recorded, ([key, source]) => ({ ...source, gmv: gmv(key) })),
       mmtCategoryIssues: canSeeEvents ? mmtCategoryIssues : null,
       failures: canSeeEvents ? await Promise.all(failures.map(async failure => ({
-        ...failure, ...await feedVendorContext(this.prisma, failure),
+        ...failure, affectedChannelIds: projectionFailureChannels(failure), ...await feedVendorContext(this.prisma, failure),
       }))) : null,
     };
   }

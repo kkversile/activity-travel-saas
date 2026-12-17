@@ -1,3 +1,4 @@
+import { ReviewLink, type PrivateLink } from './GuestFeedback';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { API_BASE } from '../api';
 import { ErrorBox, Loading, money } from '../components/Ui';
@@ -36,6 +37,7 @@ async function response(token: string, path = '', data?: object, signal?: AbortS
 
 export default function ManageBooking() {
   const fragment = useRef(window.location.hash.slice(1));
+  const [review, setReview] = useState<PrivateLink>();
   const [token, setToken] = useState<string>();
   const [booking, setBooking] = useState<Booking>();
   const [cancellation, setCancellation] = useState<Cancellation>();
@@ -167,6 +169,11 @@ export default function ManageBooking() {
               <button type="button" disabled={busy} className="secondary" onClick={() => setCancellation(undefined)}>Keep booking</button>
             </div>
           </section>}
+          {booking.status === 'COMPLETED' && (review ? <ReviewLink link={review} /> :
+            <button type="button" disabled={busy} onClick={() => void action(async key => {
+              const result = await response(key, '/review-link', {});
+              setReview(await result.json());
+            })}>Review this experience</button>)}
           {booking.status === 'CONFIRMED' && !booking.voucherAvailable && <p className="muted">Your voucher will appear here when it is ready.</p>}
           <div className="manage-booking-actions">
             {booking.voucherAvailable && <button type="button" disabled={busy} onClick={() => void action(voucher)}>Download voucher</button>}

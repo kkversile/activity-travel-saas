@@ -18,7 +18,7 @@ export default function AgentBookingReschedule({ booking, canBook, onChange }: {
   const request = booking.rescheduleRequest;
   const pending = request?.status === 'PENDING';
   const eligible = booking.recordType === 'CANONICAL' && booking.status === 'CONFIRMED'
-    && booking.snapshot?.productSnapshot?.amendmentPolicy === 'DATE_CHANGE_24H' && !booking.openValidFrom;
+    && (booking.snapshot?.productSnapshot?.amendmentPolicy === 'DATE_CHANGE_24H' || booking.snapshot?.productSnapshot?.amendmentPolicy === 'CUSTOM') && !booking.openValidFrom;
   if (!request && (!eligible || !canBook)) return null;
 
   async function run(action: () => Promise<void>) {

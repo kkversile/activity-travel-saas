@@ -1,5 +1,8 @@
+import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from '../../../../activity-saas-backend/src/common/product-photo';
+import SuggestedPhotos from './SuggestedPhotos';
+import IllustrationPicker from './IllustrationPicker';
 import PhotoAdjustment, { ReplacePhoto, type PreparedPhoto } from './PhotoAdjustment';
-import { prepareProductPhoto, PRODUCT_PHOTO_ACCEPT } from './prepareProductPhoto';
+import { prepareProductPhoto, PRODUCT_PHOTO_ACCEPT, PRODUCT_PHOTO_SOURCE_MAX_MB } from './prepareProductPhoto';
 import VendorItineraryField from './VendorItineraryField';
 import { loadItinerary } from './vendorItinerary';
 import { useInlineValidation, type FieldErrors } from './inline-validation';
@@ -47,7 +50,7 @@ export default function ExperienceStep({ snapshot, locked, singleProduct, editor
   const additionalContent = <section className="experience-subcard"><h4>Additional content</h4><div className="experience-form-grid two">{!editorV2 && listField(form.description, (v) => set('description', v), 'Full description *', locked, 'Required for marketplace readiness.', fieldErrors?.description)}{listField(form.importantInfo, (v) => set('importantInfo', v), 'Important information', locked)}{listField(form.thingsToCarry, (v) => set('thingsToCarry', v), 'Things to carry', locked)}{listField(form.safetyMeasures, (v) => set('safetyMeasures', v), 'Safety measures', locked)}{listField(form.terms, (v) => set('terms', v), 'Terms and conditions', locked)}{listField(form.howToRedeem, (v) => set('howToRedeem', v), 'How to redeem', locked)}{listField(form.additionalInfo, (v) => set('additionalInfo', v), 'Additional information', locked)}{listField(form.labels, (v) => set('labels', v), 'Internal labels', locked)}</div></section>;
   const questions = revision && <BookingQuestionsSection revision={revision} locked={locked} defaults={contentSettings?.bookingQuestions || []} onRefresh={async () => { await onRefresh(); }} onError={onError} />;
   if (editorV2) return <div className="experience-step-stack vendor-listing-details">
-    <VendorListingFields revisionForm={form} onRevisionChange={set} locked={locked} fieldErrors={fieldErrors} />
+    <VendorListingFields adminContext={adminContext} revisionForm={form} onRevisionChange={set} locked={locked} fieldErrors={fieldErrors} />
     {children}
     <details className="advanced-details vendor-listing-advanced" open={advancedOpen}
       onToggle={event => setAdvancedOpen(event.currentTarget.open)}>
@@ -136,13 +139,13 @@ export function ItinerarySection({ revisionId, locked, singleProduct, adminConte
   return <section ref={itineraryRef} className="experience-subcard itinerary-section"><div className="experience-card-heading"><div><h4>Itinerary stops</h4><p>In visiting order.</p></div>{!locked && <div><FieldFeedback error={validation.error('stops')}><button type="button" className="btn small" disabled={busy || !loaded} onClick={() => { onContentDirty?.(); setStops((current) => [...current, emptyItineraryStop()]); }}>+ Add stop</button></FieldFeedback></div>}</div>{loaded && <div className="itinerary-table-wrap"><table className="itinerary-table"><thead><tr><th>#</th><th>Stop</th><th>Nature of stop</th><th>Time at stop</th><th>Travel to next</th><th>Ticket</th><th /></tr></thead><tbody>{stops.map((stop, index) => <tr key={stop.id || index}><td>{index + 1}</td><td><FieldFeedback error={validation.error("name-" + index)}><input aria-label={"Stop name " + (index + 1)} value={stop.stopName} disabled={locked} onChange={(e) => update(index, 'stopName', e.target.value)} placeholder="Meeting point or attraction" /></FieldFeedback></td><td><select value={stop.stopType} disabled={locked} onChange={(e) => update(index, 'stopType', e.target.value)}><option value="entry">Entry</option><option value="guided">Guided</option><option value="free_time">Free time</option><option value="photo">Photo stop</option><option value="pass_by">Pass by</option><option value="MEETING_POINT">Meeting point (legacy)</option><option value="ACTIVITY">Activity (legacy)</option><option value="MEAL">Meal (legacy)</option><option value="TRANSFER">Transfer (legacy)</option><option value="ATTRACTION">Attraction (legacy)</option><option value="FREE_TIME">Free time (legacy)</option></select></td><td><FieldFeedback error={validation.error("stay-" + index)}><input aria-label={"Time at stop " + (index + 1)} type="number" min="0" value={stop.stayDurationMinutes} disabled={locked} onChange={(e) => update(index, 'stayDurationMinutes', e.target.value)} placeholder="min" /></FieldFeedback></td><td><input type="number" min="0" value={stop.travelTimeToNextMinutes} disabled={locked} onChange={(e) => update(index, 'travelTimeToNextMinutes', e.target.value)} placeholder="min" /></td><td><input value={stop.ticketPolicy} disabled={locked} onChange={(e) => update(index, 'ticketPolicy', e.target.value)} placeholder="Included / own expense" /></td><td>{!locked && <button type="button" className="link-button" onClick={() => { onContentDirty?.(); setStops((current) => current.filter((_, stopIndex) => stopIndex !== index)); }}>Remove</button>}</td></tr>)}</tbody></table></div>}{loaded && !stops.length && <p className="experience-help">No itinerary stops yet. Add only supplier-confirmed stops.</p>}{loaded && <details className="advanced-details"><summary>Replacement stops (optional)</summary><div className="experience-advanced-content">{stops.map((stop, index) => <Field key={stop.id || index} label={`${index + 1}. ${stop.stopName || 'Unnamed stop'}`} hint="Use only a supplier-confirmed replacement."><input value={stop.replacementStop} disabled={locked} onChange={(e) => update(index, 'replacementStop', e.target.value)} placeholder="If unavailable" /></Field>)}</div></details>}{!locked && <div className="experience-footer-actions"><button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save itinerary'}</button></div>}<p className="experience-help">Replacement stop if one is closed: <b>Enter a supplier-confirmed replacement.</b></p></section>;
 }
 
-export function MediaSection({ revision, locked, editorV2, onRefresh, onError, onUploadBusyChange, coverError }: {
+export function MediaSection({ form, revision, locked, editorV2, onRefresh, onError, onUploadBusyChange }: {
   editorV2?: boolean;
+  form?: WizardStepProps['revisionForm'];
   revision: NonNullable<WizardStepProps['snapshot']['revision']>;
   locked: boolean;
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
-  coverError?: string;
   onUploadBusyChange?: (busy: boolean) => void;
 }) {
   const [kind, setKind] = useState<'IMAGE' | 'VIDEO'>('IMAGE');
@@ -264,7 +267,7 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError, o
     });
   }
   async function reorderMedia(mediaId: string, direction: -1 | 1) {
-    const media = [...(revision.media || [])].sort((a, b) => a.rank - b.rank);
+    const media = (revision.media || []).filter(item => item.sourceType !== 'AI_GENERATED').sort((a, b) => a.rank - b.rank);
     const index = media.findIndex((item) => item.id === mediaId);
     const nextIndex = index + direction;
     if (index < 0 || nextIndex < 0 || nextIndex >= media.length) return;
@@ -276,7 +279,8 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError, o
     });
   }
   const orderedMedia = [...(revision.media || [])].sort((a, b) => a.rank - b.rank);
-  const firstPhotoId = orderedMedia.find(media => media.kind === 'IMAGE')?.id;
+  const originalCount = orderedMedia.filter(item => item.sourceType !== 'AI_GENERATED').length;
+  const firstPhotoId = orderedMedia.find(media => media.kind === 'IMAGE' && media.sourceType !== 'AI_GENERATED')?.id;
   const addExternalMedia = () => run(async () => {
     await validateExternalImage(url);
     await api.request(`/product-revisions/${revision.id}/media`, {
@@ -311,18 +315,28 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError, o
       <div><h3>{editorV2 ? 'Photos *' : 'Photos & video'}</h3>
         {!editorV2 && <p>Cover every major stop and the transport used. First image is the cover.</p>}
       </div>
+      {editorV2 && form && !locked && <IllustrationPicker form={form} revisionId={revision.id} key={revision.id}
+        hasCover={!!firstPhotoId} disabled={busy} refresh={onRefresh} onBusy={onUploadBusyChange} />}
       {!editorV2 && <div className="experience-header-actions">
         {!locked && <button type="button" className="btn small" onClick={() => uploadInputRef.current?.click()}>Upload</button>}
         <span className="experience-pill">{orderedMedia.length} assets</span>
       </div>}
     </div>
+    {editorV2 && form && !locked && <SuggestedPhotos key={revision.id} title={form.productName} city={form.cityName}
+      disabled={busy} manual={{ revisionId: revision.id, hasCover: !!firstPhotoId, refresh: onRefresh,
+        sources: orderedMedia.flatMap(media => media.sourceUrl ? [media.sourceUrl] : []),
+        onBusy: value => { setBusy(value); onUploadBusyChange?.(value); } }} />}
     {editorV2 && !locked ? <>
+      <p className="experience-help" id="photo-upload-requirements">
+        Aim for at least {PRODUCT_PHOTO_MIN_WIDTH} × {PRODUCT_PHOTO_MIN_HEIGHT} px. JPEG, PNG, WebP, HEIC or HEIF · up to {PRODUCT_PHOTO_SOURCE_MAX_MB} MB each.
+        {' '}Use originals without watermarks. You can save and continue without a cover photo. Add one before submitting for review.
+      </p>
       <input ref={uploadInputRef} type="file" multiple hidden aria-label="Photo files" disabled={busy}
         accept={PRODUCT_PHOTO_ACCEPT} onChange={event => selectBatch(event.target.files)} />
       <label className="wizard-check photo-review-choice"><input type="checkbox" checked={reviewPhotos} disabled={busy}
         onChange={event => setReviewPhotos(event.target.checked)} /> Preview and crop before uploading</label>
       <button type="button" className={`product-photo-picker${dragActive ? ' is-dragging' : ''}`} disabled={busy}
-        aria-labelledby="photo-upload-label" aria-invalid={coverError ? true : undefined} aria-describedby={"photo-upload-hint photo-upload-requirements" + (coverError ? " photo-cover-error" : "")} onClick={() => uploadInputRef.current?.click()}
+        aria-labelledby="photo-upload-label" aria-describedby="photo-upload-hint photo-upload-requirements" onClick={() => uploadInputRef.current?.click()}
         onDragOver={event => {
           if (!event.dataTransfer.types.includes('Files')) return;
           event.preventDefault();
@@ -340,10 +354,6 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError, o
         <span id="photo-upload-label"><span aria-hidden="true">↑ </span>Choose photos</span>
         <small id="photo-upload-hint">or drop several at once · first photo is the cover</small>
       </button>
-      {coverError && <small className="field-error" role="alert" id="photo-cover-error">{coverError}</small>}
-      <p className="experience-help" id="photo-upload-requirements">
-        JPEG, PNG, WebP, HEIC or HEIF · up to 30 MB each. Use original photos without watermarks. We optimise uploads and offer adjustments for photos just below 1500 × 1000 px.
-      </p>
     </> : !editorV2 && <div className="experience-notice"><b>Image requirements:</b> JPEG, PNG or WebP · 1500 × 1000 px minimum · 1–10 MB per image. No watermarks or generic destination shots.</div>}
     {!firstPhotoId && !editorV2 && <p id="photo-step-next-hint" className="experience-step-requirement" role="note">Add at least one qualifying image to enable Next.</p>}
     {mediaError && <div id="media-upload-error" className="media-local-error" role="alert">{mediaError}</div>}
@@ -373,6 +383,7 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError, o
           {media.kind === 'IMAGE' ? <img src={source} alt={media.description || 'Experience media'} loading={media.externalUrl ? 'lazy' : undefined} />
             : media.externalUrl ? <a className="media-placeholder" href={media.externalUrl} target="_blank" rel="noreferrer">Open external video</a>
               : <video src={source} controls />}
+          {media.sourceType === 'AI_GENERATED' && <span className="product-photo-cover">AI illustration</span>}
           {editorV2 && cover && <span className="product-photo-cover">Cover</span>}
           {editorV2 && !locked && <button type="button" className="product-photo-remove" disabled={busy}
             onClick={() => setRemoveTarget(media)} aria-label={`Remove ${label}`}>×</button>}
@@ -383,13 +394,13 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError, o
               {media.sourceUrl && <a href={media.sourceUrl} target="_blank" rel="noreferrer">Source</a>}
               {media.rightsNote && <small>{media.rightsNote}</small>}
             </div>
-            <div className="media-order-actions">
+            {media.sourceType !== 'AI_GENERATED' && <div className="media-order-actions">
               <button type="button" className="link-button" disabled={busy || index === 0} onClick={() => void reorderMedia(media.id, -1)}
                 aria-label={`Move ${media.description || 'media'} up`}>↑</button>
-              <button type="button" className="link-button" disabled={busy || index === orderedMedia.length - 1} onClick={() => void reorderMedia(media.id, 1)}
+              <button type="button" className="link-button" disabled={busy || index >= originalCount - 1} onClick={() => void reorderMedia(media.id, 1)}
                 aria-label={`Move ${media.description || 'media'} down`}>↓</button>
               {!editorV2 && <button type="button" className="link-button" disabled={busy} onClick={() => setRemoveTarget(media)}>Remove</button>}
-            </div>
+            </div>}
           </div>}
         </div>;
       })}

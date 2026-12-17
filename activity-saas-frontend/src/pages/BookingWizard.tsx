@@ -1,3 +1,4 @@
+import { amendmentSummary } from '../../../activity-saas-backend/src/common/amendment-terms';
 import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
 import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
 import { refundPolicySummary } from '../../../activity-saas-backend/src/common/activity-refund-policy';
@@ -6,6 +7,7 @@ import { useMemo, useRef, useState } from 'react';
 import AgentPriceBreakdown, { type AgentOfferPrice } from '../components/AgentPriceBreakdown';
 import './agent-checkout.css';
 import { api, ApiError } from '../api';
+import { Checkout, type Result, type Attempt } from './BookingPayment';
 import BookingAddOnLines from '../components/BookingAddOnLines';
 import { Badge, ErrorBox, Field, Panel, money } from '../components/Ui';
 
@@ -26,7 +28,7 @@ function policyRange(rule: any) { if (rule.kind === 'THRESHOLD_REFUND') return '
 function policyCharge(rule: any, currency?: string) { if (rule.kind === 'THRESHOLD_REFUND') return refundPolicySummary(rule); return rule.chargeType === 'PERCENTAGE' ? `${rule.chargeValue}% cancellation charge` : `${currency || ''}${rule.chargeValue} cancellation charge`; }
 
 export default function BookingWizard({ product, offer, context, onDone }: { product: any; offer: Offer; context: Context; onDone: () => void }) {
-  const initial = useMemo(() => expandTravellers(context).map((t, index) => ({ ...t, fullName: '', age: '', weightKg: '', heightCm: '', canSwim: false, email: '', phone: '', isLead: index === 0, answers: {} as Record<string, unknown> })), [context]);
+  const initial = useMemo(() => expandTravellers(context).map((t, index) => ({ ...t, fullName: '', age: '', weightKg: '', heightCm: '', canSwim: false, email: '', phone: '', reviewWhatsApp: false, isLead: index === 0, answers: {} as Record<string, unknown> })), [context]);
   const [name, setName] = useState('Demo customer'); const [email, setEmail] = useState('customer@example.com'); const [details, setDetails] = useState(initial);
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [lastQuote, setLastQuote] = useState<any>(null);
@@ -43,6 +45,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
   const addOns = Object.entries(selections).filter(([, value]) => Number(value) > 0).map(([id, quantity]) => ({ id, quantity: Number(quantity) }));
   const [visitorCategory, setVisitorCategory] = useState('');
   const [visitorBands, setVisitorBands] = useState<string[]>([]);
+  const [attempt,setAttempt]=useState<Attempt>();
   const [checkoutOptions, setCheckoutOptions] = useState<{ requiresPickup?: boolean; pickup?: PickupOffer; questions?: Question[] }>({});
   const [pickupOption, setPickupOption] = useState<PickupOption | ''>('');
   const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '', postalCode: '' });
@@ -53,7 +56,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
   };
   const [guestRestrictionsAcknowledged, setGuestRestrictionsAcknowledged] = useState(false);
   const requirements = product.guestEligibility || lastQuote?.guestEligibility;
-  const key = useMemo(() => createAttemptId(), []); const questions: Question[] = checkoutOptions.questions || product.bookingQuestions || product.questions || [];
+  const key = useMemo(() => createAttemptId(), [lastQuote?.contextFingerprint]); const questions: Question[] = checkoutOptions.questions || product.bookingQuestions || product.questions || [];
   const namesRequired = questions.some(question => question.code === 'traveller_name' && question.required);
   const phoneRequired = questions.some(question => question.code === 'mobile' && question.required);
   const builtInGuestFields = ['traveller_name', 'guest_age', 'guest_weight_kg', 'mobile'];
@@ -100,8 +103,9 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
       setAvailableAddOns(result.availableAddOns || []);
       setSelections(current => Object.fromEntries(Object.entries(current)
         .filter(([id]) => result.availableAddOns?.some((item: { id: string }) => item.id === id))));
-      setVisitorBands(result.visitorPricingAvailable ? ['INDIAN', 'FOREIGN', ...(result.saarcPricingAvailable ? ['SAARC'] : [])] : []);
+      setVisitorBands(result.visitorCategories ?? (result.visitorPricingAvailable ? ['INDIAN', 'FOREIGN', ...(result.saarcPricingAvailable ? ['SAARC'] : [])] : []));
       setCheckoutOptions({ requiresPickup: result.requiresPickup, pickup: result.pickup, questions: result.questions });
+      if (lastQuote?.contextFingerprint !== result.contextFingerprint) setAttempt(undefined);
       setLastQuote(result);
       setNeedsPreview(false);
     } catch (e) {
@@ -112,14 +116,15 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
     }
   }
 
-  async function create() {
+  async function create(method?:string,outcome?:Result) {
     if (!preview?.eligible || (preview.priceChanged && !priceAccepted) || !policyAccepted) return;
     setBusy(true);
     setError('');
     try {
-      const result = await api.request<any>('/agent/bookings', {
+      const result = await api.request<any>(method?'/agent/bookings/checkout':'/agent/bookings', {
         method: 'POST', headers: { 'Idempotency-Key': key },
         body: JSON.stringify({
+          ...(method?{method,outcome,paymentVersion:attempt?.version??0}:{}),
           ...bookingSelection(), customerName: name, customerEmail: email || undefined,
           expectedQuoteFingerprint: preview.quoteFingerprint,
           expectedCancellationPolicyFingerprint: preview.cancellationPolicyFingerprint,
@@ -128,7 +133,8 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
           cancellationPolicyAcknowledged: policyAccepted,
         }),
       });
-      setCreated(result);
+      if(method && !result.booking) setAttempt({...result,method});
+      else setCreated(method?result.booking:result);
     } catch (e) {
       const code = e instanceof ApiError ? e.code : null;
       setError(e instanceof Error ? e.message : String(e));
@@ -158,6 +164,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
       <Panel title="Booking created">
         <div className="success-card">
           <Badge value={created.status} />
+          {created.mockPayment && <span className="booking-test">Test payment · {created.paymentMethod} · Captured</span>}
           <h3>{created.publicCode || created.bookingCode}</h3>
           <AgentPriceBreakdown price={confirmedPrice} context={pricedParty} />
           <BookingAddOnLines items={created.snapshot?.addOns ?? (matchesPreview ? price?.addOns : undefined)} currency={confirmedPrice.currency} />
@@ -175,6 +182,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
       )}
     </section>
     {error && <ErrorBox error={error} />}
+    {preview?.amendmentTerms && <Panel title="Date changes and vendor terms"><p>{amendmentSummary(preview.amendmentTerms)}</p></Panel>}
     <Panel title="Customer details"><div className="form-grid two"><Field label="Customer name"><input value={name} onChange={(e) => setName(e.target.value)} /></Field><Field label="Customer email"><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
     {!!visitorBands.length && <Field label="Visitor category"><select value={visitorCategory} onChange={event => { setVisitorCategory(event.target.value); invalidatePreview(); }}>
       <option value="">Standard rate</option>{visitorBands.map(band => <option key={band} value={band}>{({ INDIAN: 'Indian', FOREIGN: 'Foreign', SAARC: 'SAARC' } as Record<string, string>)[band]}</option>)}
@@ -196,7 +204,8 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
   </div></Panel>}<Panel title="Traveller details"><div className="listing-list">{details.map((detail, index) => <div className="rate-card" key={`${detail.travellerType}-${index}`}><b>{ageBands.length ? `Guest ${index + 1} · ${ticketTypeForGuest(detail.age)}` : `${detail.travellerType} ${index + 1}`} {detail.isLead ? '· Lead' : ''}</b><div className="form-grid four"><Field label="Full name"><input required={namesRequired} value={detail.fullName} onChange={(e) => setDetail(index, 'fullName', e.target.value)} /></Field><Field label="Age"><input type="number" min="0" max="130" required={ageBands.length > 0} value={detail.age} onChange={(e) => setDetail(index, 'age', e.target.value)} /></Field>{(requirements?.weightMin != null || requirements?.weightMax != null || questions.some(question => question.code === 'guest_weight_kg')) && <Field label="Weight (kg)"><input type="number" min="0.1" step="any" value={detail.weightKg} onChange={e => setDetail(index, 'weightKg', e.target.value)} /></Field>}
     {requirements?.heightMin != null && <Field label="Height (cm)"><input type="number" min="1" step="any" value={detail.heightCm} onChange={e => setDetail(index, 'heightCm', e.target.value)} /></Field>}
     {requirements?.swimming && <label className="acknowledgement"><input type="checkbox" checked={detail.canSwim} onChange={e => setDetail(index, 'canSwim', e.target.checked)} /> This guest can swim</label>}
-    <Field label="Email"><input value={detail.email} onChange={(e) => setDetail(index, 'email', e.target.value)} /></Field>{(detail.isLead || !phoneRequired) && <Field label={phoneRequired ? "Phone *" : "Phone"}><input type="tel" required={phoneRequired} value={detail.phone} onChange={(e) => setDetail(index, 'phone', e.target.value)} /></Field>}</div>{customQuestions.filter((q) => q.appliesPerTraveller).map((question) => <Field key={question.code} label={`${question.label}${question.required ? ' *' : ''}`} hint={question.helpText || undefined}>{renderQuestion(question, detail.answers[question.code], (value) => setTravellerAnswer(index, question.code, value))}</Field>)}</div>)}</div>
+    <Field label="Email"><input value={detail.email} onChange={(e) => setDetail(index, 'email', e.target.value)} /></Field>{(detail.isLead || !phoneRequired) && <Field label={phoneRequired ? "Phone *" : "Phone"}><input type="tel" required={phoneRequired} value={detail.phone} onChange={(e) => { setDetail(index, 'phone', e.target.value); setDetail(index, 'reviewWhatsApp', false); }} /></Field>}</div>
+    {detail.isLead && detail.phone && <label><input type="checkbox" checked={detail.reviewWhatsApp} onChange={e => setDetail(index, 'reviewWhatsApp', e.target.checked)} /> The guest agreed to WhatsApp review requests, one reminder and reply updates at this number.</label>}{customQuestions.filter((q) => q.appliesPerTraveller).map((question) => <Field key={question.code} label={`${question.label}${question.required ? ' *' : ''}`} hint={question.helpText || undefined}>{renderQuestion(question, detail.answers[question.code], (value) => setTravellerAnswer(index, question.code, value))}</Field>)}</div>)}</div>
     {requirements && <p>Fitness level {requirements.fitness}. {requirements.minAge != null && 'Minimum age ' + requirements.minAge + '.'} {requirements.maxAge != null && ' Maximum age ' + requirements.maxAge + '.'}</p>}
     {Boolean(requirements?.notAllowed?.length) && <label className="acknowledgement"><input type="checkbox" checked={guestRestrictionsAcknowledged} onChange={e => { invalidatePreview(); setGuestRestrictionsAcknowledged(e.target.checked); }} /> I confirm none of these restrictions applies to any traveller. {requirements.notAllowed.join(', ')}.</label>}
     </Panel>{customQuestions.some((q) => !q.appliesPerTraveller) && <Panel title="Activity questions"><div className="form-grid two">{customQuestions.filter((q) => !q.appliesPerTraveller).map((question) => <Field key={question.code} label={`${question.label}${question.required ? ' *' : ''}`} hint={question.helpText || undefined}>{renderQuestion(question, answers[question.code], (value) => setAnswers((old) => ({ ...old, [question.code]: value })))}</Field>)}</div></Panel>}
@@ -228,12 +237,14 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
             <input type="checkbox" checked={policyAccepted} onChange={(e) => setPolicyAccepted(e.target.checked)} />
             I have reviewed and accept the cancellation policy.
           </label>
-          <div className="agent-checkout-submit">
+          {preview.paymentProvider ? <Checkout key={key} amount={money(preview.price.finalAmount,preview.price.currency)}
+            attempt={attempt} busy={busy} disabled={busy||!preview.eligible||(preview.priceChanged&&!priceAccepted)||!policyAccepted}
+            onSubmit={(m,r)=>void create(m,r)}/> : <div className="agent-checkout-submit">
             <span>{preview.bookingMode?.replaceAll('_', ' ') || 'Mode unavailable'}</span>
             {preview.price?.finalAmount != null && <b>Total {money(preview.price.finalAmount, preview.price.currency)}</b>}
             <button className="btn primary" disabled={busy || !preview.eligible || (preview.priceChanged && !priceAccepted) || !policyAccepted}
               onClick={() => void create()}>Create booking</button>
-          </div>
+          </div>}
         </div>
       )}
     </div>

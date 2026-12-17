@@ -10,6 +10,57 @@ function fixture() {
 }
 
 describe('ProductReadinessService', () => {
+  it.each([
+    ['ATTRACTION', ['Admission with access to the garden'], false],
+    ['TICKET_ONLY', ['Admission with access to the garden'], false],
+    ['ATTRACTION', [], true],
+    ['GUIDED_TOUR', ['Small group'], true],
+  ])('evaluates minimum highlights for %s and still requires a cover at review', async (subType, highlights, blocked) => {
+    const s = fixture();
+    s.prisma.product.findFirst.mockResolvedValue({
+      id: 'p1', tenantId: 't1', currentRevisionId: 'r1',
+      revisions: [{ id: 'r1', subType, highlights, status: 'DRAFT', media: [], sourcePayload: { editorVersion: 2, singleProductSpec: true } }],
+      variants: [],
+    });
+    const result = await s.service.evaluate(vendor, 'p1');
+    expect(result.sections.experience.reasonCodes.includes('HIGHLIGHTS_COUNT_INVALID')).toBe(blocked);
+    expect(result.sections.mediaFulfilment.reasonCodes).toContain('COVER_IMAGE_MISSING');
+  });
+
+  it.each([
+    [{ pinRequired: true }, true],
+    [{ useBasics: true, venue: 'Old gate', latitude: '10', longitude: '77' }, true],
+    [{ useBasics: true, venue: 'New gate', latitude: '10.1', longitude: '77' }, false],
+    [{ pinRequired: true, venue: 'Side gate', latitude: '10.2', longitude: '77' }, false],
+  ])('checks the saved option venue against its pin and source', async (editorLogistics, blocked) => {
+    const s = fixture();
+    s.prisma.product.findFirst.mockResolvedValue({
+      id: 'p1', tenantId: 't1', currentRevisionId: 'r1',
+      revisions: [{ id: 'r1', status: 'DRAFT', address: 'New gate', lat: 10.1, lon: 77, sourcePayload: { meetingPinConfirmed: true } }],
+      variants: [{ revisionId: 'r1', pickupIncluded: false, sourcePayload: { editorLogistics } }],
+    });
+    const result = await s.service.evaluate(vendor, 'p1');
+    expect(result.sections.options.reasonCodes.includes('OPTION_VENUE_PIN_REQUIRED')).toBe(blocked);
+  });
+
+  it('identifies the precise saved plan, visitor, ticket and field and protects an unreviewed draft', async () => {
+    const s = fixture();
+    const sourcePayload = { editorVersion: 2, hasDifferentialVisitorPricing: true, listingReview: { fields: ['description'] } };
+    const version = { status: 'DRAFT', versionNumber: 1, pricingUnit: 'PER_PERSON', effectiveFrom: new Date('2026-01-01'),
+      travellerPrices: [{ travellerType: 'CHILD', amount: 400 }], sourcePayload: { ticketMrp: { CHILD: '500' },
+        visitorPrices: [{ travellerType: 'CHILD', indian: '400', saarc: '800', categoryMrp: { indian: '500', saarc: '' } }] } };
+    s.prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1',
+      revisions: [{ id: 'r1', status: 'DRAFT', sourcePayload, media: [] }],
+      variants: [{ id: 'v2', revisionId: 'r1', variantCode: 'RP-02', name: 'Noon', schedules: [],
+        ratePlans: [{ id: 'rp', commercialVersions: [version], cancellationRules: [] }] }] });
+    s.commercial.readiness.mockResolvedValue({ ready: true, reasonCodes: [] });
+    const review = await s.service.evaluate(vendor, 'p1');
+    expect(review.ready).toBe(false);
+    expect(review.reasonCodes).toEqual(expect.arrayContaining(['AI_REVIEW_REQUIRED','VISITOR_PRICES_MISSING']));
+    expect(review.sections.rates.details?.visitorIssues).toEqual([expect.objectContaining({
+      variantId: 'v2', code: 'RP-02', band: 'saarc', ticket: 'CHILD', field: 'mrp',
+    })]);
+  });
   it('returns actionable reasons for an incomplete draft', async () => {
     const s = fixture();
     s.prisma.product.findFirst.mockResolvedValue({

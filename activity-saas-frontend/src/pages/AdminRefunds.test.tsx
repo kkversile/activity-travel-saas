@@ -2,12 +2,107 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminRefunds from './AdminRefunds';
+import { staffAlertsChanged } from '../layouts/adminAlerts';
 
 afterEach(() => {
   window.history.replaceState({}, '', '/');
   vi.restoreAllMocks();
 });
 describe('Admin refund queues', () => {
+  it('opens the automatic failure list and refreshes alerts after retrying the filtered refund', async () => {
+    window.history.replaceState({}, '', '/admin/refunds?section=automatic-refunds&tab=failed');
+    const refund = { id: 'refund-1', status: 'FAILED', autoReason: 'CONFIRMATION_EXPIRED', reviewState: 'AUTOMATIC',
+      amount: '500', currency: 'INR', failureReason: 'Gateway declined',
+      booking: { bookingCode: 'VY-001', customerName: 'Fixture guest', mockPayment: true }, cancellation: { id: 'cancel-1' } };
+    let retried = false;
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/refunds/refund-1/retry') { retried = true; return {} as never; }
+      return (path === '/admin/refunds?scope=automatic-failures' && !retried ? [refund] : []) as never;
+    });
+    const refresh = vi.fn();
+    window.addEventListener(staffAlertsChanged, refresh, { once: true });
+    render(<AdminRefunds />);
+    expect(await screen.findByRole('heading', { name: 'Failed automatic refunds' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Show all failed refunds' })).toHaveAttribute('href', '/admin/refunds?tab=failed');
+    expect(screen.getByText('Gateway declined')).toBeVisible();
+    expect(screen.getByText('Test payment')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Automatic refund retry queued.')).toBeVisible();
+    expect(screen.getByText('No failed automatic refunds need attention.')).toBeVisible();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledWith('/admin/refunds/refund-1/retry', { method: 'POST' });
+    expect(request.mock.calls.some(([path]) => path.startsWith('/admin/cancellations'))).toBe(false);
+  });
+
+  it('opens the exact approval from Support with a return link and no Operations approval action', async () => {
+    window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-2&tab=pending&openReview=1&supportTicketId=case-1');
+    const shared = { amount: '4800', currency: 'INR', status: 'PENDING', reviewState: 'AWAITING_REVIEW',
+      booking: { bookingCode: 'VY-001', customerName: 'Sample guest' },
+      cancellation: { id: 'cancel-1', financialState: 'REFUND_PENDING', reason: 'Vendor no-show' } };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.endsWith('/refund-2/review')) return { bookingCode: 'VY-001', refundCode: 'RF-002', canDecide: false,
+        amount: '4800', currency: 'INR', bookingAmount: '4800', cancellationCharge: '0', reasonCategory: 'OTHER',
+        reviewState: 'AWAITING_REVIEW', reason: 'Vendor no-show', vendor: 'Sea Breeze Water Sports',
+        bookingId: 'booking-1', evidence: { disputes: [], bookingNotes: [], vendorContacts: [] } } as never;
+      return (path.startsWith('/admin/refunds?') ? [{ ...shared, id: 'refund-1' }, { ...shared, id: 'refund-2' }] : []) as never;
+    });
+    render(<AdminRefunds canOpenSupport canOpenBookings canResolve={false} canManageRefunds={false} />);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review refund' }));
+    expect(await dialog.findByText(/RF-002/)).toBeVisible();
+    expect(dialog.getByRole('link', { name: 'Back to support case' }))
+      .toHaveAttribute('href', '/admin/support?bookingId=booking-1&ticketId=case-1');
+    expect(dialog.getByRole('link', { name: 'Open booking' }))
+      .toHaveAttribute('href', '/admin/bookings?bookingId=booking-1&supportTicketId=case-1');
+    expect(dialog.queryByRole('button', { name: 'Approve refund' })).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/refunds/refund-2/review');
+  });
+
+  it('retains the historical payment and vendor recovery evidence on a linked failure', async () => {
+    window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-1&tab=failed');
+    vi.spyOn(api, 'request').mockImplementation(async path => (path.startsWith('/admin/refunds?') ? [{
+      id: 'refund-1', publicCode: 'RF-001', amount: '4800', currency: 'INR', status: 'FAILED',
+      autoReason: 'WEATHER_REFUND_CHOSEN', reviewState: 'AUTOMATIC', historicalSimulation: true,
+      booking: { bookingCode: 'VY-001', customerName: 'Guest', mockPayment: true },
+      cancellation: { vendorSettlementResolution: { reference: 'WEATHER_RECOVERY:fixture', vendorAdjustmentAmount: '-4080' } },
+    }] : []) as never);
+    render(<AdminRefunds />);
+    const row = within(await screen.findByRole('row', { name: /RF-001/ }));
+    expect(row.getByText('Historical simulation')).toBeVisible();
+    expect(row.getByText(/Due.*4,080/)).toBeVisible();
+    expect(row.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(row.queryByRole('button', { name: 'Record refund completion' })).not.toBeInTheDocument();
+  });
+
+  it('shows booking case evidence beside the Finance approval action', async () => {
+    window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-1&tab=pending&openReview=1');
+    const createdAt = '2026-12-05T10:00:00Z';
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.endsWith('/refund-1/review')) return {
+        bookingId: 'booking-1', bookingCode: 'VY-001', refundCode: 'RF-001', canDecide: true,
+        amount: '4800', currency: 'INR', bookingAmount: '4800', cancellationCharge: '0', reasonCategory: 'OTHER',
+        reviewState: 'AWAITING_REVIEW', reason: 'Vendor no-show', vendor: 'Sea Breeze Water Sports',
+        evidence: {
+          disputes: [{ code: 'T-001', subject: 'Missed pickup', status: 'INVESTIGATING', createdAt,
+            report: { body: 'The operator did not arrive.', createdAt },
+            staffNotes: [{ id: 'case-note', authorName: 'Kunal Shah', body: 'Responded to the guest.', createdAt }] }],
+          bookingNotes: [{ id: 'booking-note', body: 'Vendor call · No answer', createdAt }],
+        },
+      } as never;
+      return (path.startsWith('/admin/refunds?') ? [{
+        id: 'refund-1', amount: '4800', currency: 'INR', status: 'PENDING', reviewState: 'AWAITING_REVIEW',
+        booking: { bookingCode: 'VY-001', customerName: 'Sample guest' }, cancellation: { id: 'cancel-1' },
+      }] : []) as never;
+    });
+    render(<AdminRefunds canManageRefunds />);
+    const drawer = within(await screen.findByRole('dialog', { name: 'Review refund' }));
+    const evidence = within(await drawer.findByRole('region', { name: 'Booking evidence' }));
+    expect(evidence.getByText('The operator did not arrive.')).toBeVisible();
+    expect(evidence.getByText('Responded to the guest.')).toBeVisible();
+    expect(evidence.getByText('Vendor call · No answer')).toBeVisible();
+    expect(evidence.getByRole('link', { name: 'Open booking' })).toHaveAttribute('href', '/admin/bookings?bookingId=booking-1');
+    expect(drawer.getByRole('button', { name: 'Approve refund' })).toBeEnabled();
+  });
+
   it('shows exactly the linked refund and opens its current status', async () => {
     window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-2&tab=pending');
     const shared = { amount: '4800', currency: 'INR', status: 'FAILED',
@@ -102,7 +197,7 @@ describe('Admin refund queues', () => {
     await waitFor(() => expect(screen.getByText('LOCAL-DEMO-REF')).toBeInTheDocument());
     expect(screen.getByText('CONFIRMED')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-    expect(screen.getByText('Unrecorded')).toBeInTheDocument();
+    expect(screen.getAllByText('Unrecorded')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: 'Record funder' }));
     const funderDialog = within(screen.getByRole('dialog', { name: 'Record refund funder' }));
     expect(funderDialog.getByLabelText('External reference')).toHaveAttribute('readonly');
