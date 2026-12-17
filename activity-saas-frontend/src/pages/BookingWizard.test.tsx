@@ -1,9 +1,31 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import BookingWizard from './BookingWizard';
 
 afterEach(() => vi.restoreAllMocks());
+it('refreshes the open-dated allowance when another checkout buys the last ticket', async () => {
+  const available = {
+    eligible: true, openDatedTicketsLeft: 1, price: { finalAmount: 100, currency: 'INR' },
+    cancellationPolicy: [], quoteFingerprint: 'quote', cancellationPolicyFingerprint: 'policy', contextFingerprint: 'context',
+  };
+  const code = 'OPEN_DATED_DAILY_TICKET_SALES_LIMIT_REACHED';
+  const message = 'There are too few open-dated tickets left to buy today for this party.';
+  const request = vi.spyOn(api, 'request').mockResolvedValueOnce(available)
+    .mockRejectedValueOnce(new ApiError(409, message, code))
+    .mockResolvedValueOnce({ ...available, eligible: false, openDatedTicketsLeft: 0, gates: [{ status: 'FAIL', code, message }] });
+  render(<BookingWizard product={{ name: 'Munnar Tea Garden' }} offer={{ ratePlanId: 'plan', openDated: true }}
+    context={{ serviceDate: '2026-12-17', travellers: [{ travellerType: 'ADULT', quantity: 1 }] }} onDone={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Preview current price & policy' }));
+  expect(await screen.findByText('1 open-dated ticket left to buy today.')).toBeVisible();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'I have reviewed and accept the cancellation policy.' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Create booking' }));
+  expect(await screen.findByText('Cannot book yet')).toBeVisible();
+  expect(screen.getByText(message)).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Create booking' })).toBeDisabled();
+  expect(request.mock.calls.map(([path]) => path)).toEqual(['/agent/bookings/preview', '/agent/bookings', '/agent/bookings/preview']);
+});
+
 describe('Booking confirmation references', () => {
   it.each([['AG-26110012', 'AG-26110012'], [null, 'VY-INTERNAL']])('shows the public booking reference when available (%s)', async (publicCode, displayed) => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => (path.endsWith('/preview') ? { eligible: true, price: { finalAmount: 2000, currency: 'INR' }, cancellationPolicy: [], quoteFingerprint: 'quote', cancellationPolicyFingerprint: 'policy', contextFingerprint: 'context' } : { status: 'CONFIRMED', bookingCode: 'VY-INTERNAL', publicCode }) as never);

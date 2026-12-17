@@ -78,6 +78,29 @@ describe('ProductReadinessService', () => {
     expect(result.sections.basicInfo.ready).toBe(false);
   });
 
+  it.each([
+    [undefined, []],
+    [{}, ['OPEN_DATED_DAILY_TICKET_SALES_LIMIT_REQUIRED', 'OPEN_DATED_DAILY_VISITOR_LIMIT_REQUIRED']],
+    [{ dailyTicketSalesLimit: '200', dailyVisitorLimit: -5 }, ['OPEN_DATED_DAILY_TICKET_SALES_LIMIT_REQUIRED', 'OPEN_DATED_DAILY_VISITOR_LIMIT_REQUIRED']],
+    [{ dailyTicketSalesLimit: 200 }, ['OPEN_DATED_DAILY_VISITOR_LIMIT_REQUIRED']],
+    [{ dailyTicketSalesLimit: 200, dailyVisitorLimit: 300 }, []],
+  ])('checks both activity limits when an open-dated draft has configured settings (%j)', async (openDatedLimits, expected) => {
+    const s = fixture();
+    s.commercial.readiness.mockResolvedValue({ ready: true, reasonCodes: [] });
+    s.prisma.product.findFirst.mockResolvedValue({
+      id: 'p1', tenantId: 't1', currentRevisionId: 'r1',
+      revisions: [{ id: 'r1', status: 'DRAFT', sourcePayload: { editorVersion: 2, singleProductSpec: true, openDatedLimits } }],
+      variants: [{ id: 'v1', revisionId: 'r1', schedules: [], ratePlans: [{
+        id: 'rp1', commercialVersions: [
+          { versionNumber: 2, effectiveFrom: new Date(Date.now() + 86_400_000), sourcePayload: { availabilityBookingType: 'DATE' } },
+          { versionNumber: 1, effectiveFrom: new Date(0), sourcePayload: { availabilityBookingType: 'OPEN' } },
+        ],
+      }] }],
+    });
+    const result = await s.service.evaluate(vendor, 'p1');
+    expect(result.sections.availability.reasonCodes.filter(code => code.startsWith('OPEN_DATED_DAILY_'))).toEqual(expected);
+  });
+
   it('evaluates admin product readiness with the vendor tenant and admin access', async () => {
     const s = fixture();
     s.prisma.product.findFirst.mockResolvedValue({

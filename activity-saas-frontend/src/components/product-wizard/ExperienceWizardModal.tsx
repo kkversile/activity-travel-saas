@@ -149,6 +149,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   }, []);
   const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(Boolean(product?.id)); const [error, setError] = useState(''); const [dirty, setDirty] = useState(false); const [notice, setNotice] = useState(''); const [rejected, setRejected] = useState<ProductRevision | null>(null); const [pricingSaved, setPricingSaved] = useState(false); const [completedSteps, setCompletedSteps] = useState<Set<number>>(new Set());
   const closeRef = useRef<HTMLButtonElement>(null); const dialogRef = useRef<HTMLDivElement>(null); const dirtyRef = useRef(false); const busyRef = useRef(false); const reloadSequenceRef = useRef(0); const saveInFlightRef = useRef<Promise<boolean | string> | null>(null); const contentSaveRef = useRef<(() => Promise<boolean>) | null>(null); const pricingSaveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const photoSaveRef = useRef<(() => Promise<boolean>) | null>(null);
 
   async function reload(id: string, preserveEditor = false) {
     const sequence = ++reloadSequenceRef.current;
@@ -237,14 +238,14 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   useEffect(() => { dirtyRef.current = dirty; busyRef.current = busy || pricingBusy; }, [dirty, busy, pricingBusy]);
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if ((!dirtyRef.current || busyRef.current) && !pricingBusyRef.current) return;
+      if ((!(dirtyRef.current || photoSaveRef.current) || busyRef.current) && !pricingBusyRef.current) return;
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     const onBeforeOutletChange = (event: Event) => {
       if (busyRef.current || pricingBusyRef.current) { event.preventDefault(); return; }
-      if (dirtyRef.current) {
+      if (dirtyRef.current || photoSaveRef.current) {
         event.preventDefault();
         const detail = (event as CustomEvent<OutletChangeDetail>).detail;
         if (typeof detail?.proceed === 'function') setPendingOutletChange(detail);
@@ -499,11 +500,13 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     return Boolean(await saveDraft(pin));
   }
   async function persistStep() {
+    if (pricingBusyRef.current) return false;
     if (activeStep === 4) {
       if (pricingSaveRef.current) return pricingSaveRef.current();
       return !dirty;
     }
     if (shows(2) && contentSaveRef.current && !await contentSaveRef.current()) return false;
+    if (shows(3) && photoSaveRef.current && !await photoSaveRef.current()) return false;
     if (fields.some(step => [5, 6, 7].includes(step)) && pricingSaveRef.current) {
       if (!await pricingSaveRef.current()) return false;
     } else if (!await saveDraft()) return false;
@@ -569,12 +572,12 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     setActiveStep(step => Math.min(vendorSections.length, step + 1) as WizardStep);
   }
   async function selectStep(step: WizardStep) {
-    if (step === activeStep || busyRef.current || needsVendor || marginInvalid) return;
+    if (step === activeStep || busyRef.current || pricingBusyRef.current || needsVendor || marginInvalid) return;
     if (activeStep === 4 && dirty && locked) {
       if (!window.confirm('Discard the unsaved calendar changes?')) return;
       setDirty(false);
     }
-    if (!locked && (!snapshot.product || dirty)) {
+    if (!locked && (!snapshot.product || dirty || photoSaveRef.current)) {
       if (!snapshot.product && (!form.productName.trim() || !form.subType)) {
         validateSection(1);
         return;
@@ -595,7 +598,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   async function startRevision(sourceRevisionId?: string) { if (viewOnly || !snapshot.product) return; setBusy(true); setError(''); try { await api.request(`/products/${snapshot.product.id}/revisions`, { method: 'POST', body: JSON.stringify(sourceRevisionId ? { sourceRevisionId } : {}) }); await reload(snapshot.product.id); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); } }
   useEffect(() => { setConfirmed(false); }, [reviewCheck, dirty, activeStep, savedRevisionTick, revision?.id]);
   async function submit() { if (cloneGuard || cloneAction.current || (!adminContext && !confirmed) || !snapshot.product || !revision || revision.status !== 'DRAFT') return; const saved = await saveDraft(); if (!saved) return; setBusy(true); try { const result = await api.request<ProductReadiness>(`/products/${snapshot.product.id}/readiness`); if (!result.ready) { setReviewCheck(result); setSavedRevisionTick(value => value + 1); setError('This experience still needs attention before it can be submitted.'); setActiveStep(5); return; } const submitted = await api.request<{ status?: string }>(`/product-revisions/${revision.id}/submit`, { method: 'POST', body: JSON.stringify({ confirmed }) }); await reload(snapshot.product.id); onChanged(); setNotice(submitted.status === 'PUBLISHED' ? 'Published directly and is now live.' : 'Submitted for review. Platform review can now publish this revision.'); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); } }
-  async function close() { if (busyRef.current) return; if (dirtyRef.current && !window.confirm('You have unsaved changes. Close without saving? Your persisted draft will remain available.')) return; onDone(); }
+  async function close() { if (busyRef.current || pricingBusyRef.current) return; if ((dirtyRef.current || photoSaveRef.current) && !window.confirm('You have unsaved changes. Close without saving? Your persisted draft will remain available.')) return; onDone(); }
   const completed = new Set<number>(completedSteps);
   if (pricingSaved || snapshot.variants.some((variant) => (variant.ratePlans || []).length)) completed.add(5);
   const contentScore = productSetupProgress(completed, fulfilmentReady);
@@ -648,7 +651,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     ['Policies & submit', 'Set confirmation and cancellation policies, check the voucher, and submit for review.'],
   ];
   const photosStep = shows(3) && <PhotosStep {...stepProps} locked={locked || busy}
-    onRefresh={() => refresh(true)} onUploadBusyChange={value => onPricingBusyChange(value, true)} />;
+    onRefresh={() => refresh(true)} onUploadBusyChange={value => onPricingBusyChange(value, true)}
+    onRegisterPhotoSave={save => { photoSaveRef.current = save; }} />;
   const frame = <div ref={dialogRef} className={fullPage ? 'partner-editor-card voya-experience-ux' : `voya-experience-ux experience-modal${adminEditorClass}${adminContext ? ' partner-editor-frame partner-editor-card admin-product-view' : ''}`} {...(fullPage ? { 'aria-labelledby': 'experience-modal-title' } : { role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'experience-modal-title' })}>{pendingOutletChange && <ConfirmDialog title="Discard unsaved product changes?" message="Changing outlet will discard your unsaved edits. Your saved draft stays in its current outlet. Cancel to keep editing and save your work first." confirmLabel="Discard and change outlet" busy={busy || pricingBusy} onCancel={() => setPendingOutletChange(null)} onConfirm={() => { const change = pendingOutletChange; setPendingOutletChange(null); change.proceed(); }} />}<header className="experience-modal-header"><div><h2 id="experience-modal-title">{snapshot.product ? (viewOnly ? (form.productName || 'View marketplace experience') : 'Edit product') : 'Add a product'}</h2><p>{viewOnly ? [vendorNameOverride, snapshot.product?.publicCode || snapshot.product?.productCode, 'Read-only product details'].filter(Boolean).join(' · ') : 'Build your listing, set prices and availability, then submit it for review.'}</p></div>{!fullPage && previewInHeader && previewControl}<button ref={closeRef} type="button" className="experience-modal-close" aria-label="Close experience wizard" disabled={busy || pricingBusy} onClick={() => void close()}>×</button></header>{loading ? <Loading text="Loading experience…" /> : <><div className="experience-modal-body">{adminVendor.error}{error && <ErrorBox error={error} />}
         {!loading && error && snapshot.product?.id && !revision && <button type="button" className="btn"
           onClick={() => void reload(snapshot.product!.id)}>Reload draft</button>}{notice && <div className="alert success">{notice}</div>}{!adminContext && adminEdit?.editedByAdmin && <div className="alert info" role="status">Updated by {adminEdit.lastEditedByName || 'Voya Admin'}{adminEdit.lastEditedAt ? ` · ${adminEditTime(adminEdit.lastEditedAt)}` : ''}. Please review the latest activity details.</div>}{rejected && (!revision || revision.id === rejected.id) && <div className="alert error"><b>QC requested changes.</b> {rejected.rejectionReason || 'No reason supplied.'} {!viewOnly && <button type="button" className="link-button" onClick={() => void startRevision(rejected.id)}>Create corrected draft</button>}</div>}{snapshot.product && revision && revision.status !== 'DRAFT' && <div className="experience-readonly-banner"><b>{revision.status === 'UNDER_REVIEW' ? 'Under review' : revision.status === 'PUBLISHED' ? 'Published revision' : revision.status}</b><span>This revision is read-only. {revision.status === 'PUBLISHED' && 'Create a working revision to make changes.'}</span>{revision.status !== 'UNDER_REVIEW' && revision.status !== 'REJECTED' && !viewOnly && <button type="button" className="btn small" onClick={() => void startRevision()}>Create working revision</button>}</div>}<div className={['experience-wizard', 'single-product-wizard vendor-editor-v2', previewOpen && adminContext && 'has-listing-preview'].filter(Boolean).join(' ')}>

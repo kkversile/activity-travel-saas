@@ -651,6 +651,71 @@ describe('pricing save coordination', () => {
 });
 
 describe('ExperienceWizardModal readiness mapping', () => {
+  it.each(['Next', 'Save draft', 'Rate plans & pricing'])('keeps pending online photos through %s and imports only after confirmation', async action => {
+    const draft: ProductRevision = {
+      ...revision('photo-draft', 'DRAFT'), productName: 'Munnar garden admission', type: 'ACTIVITY', subType: 'ATTRACTION',
+      shortDescription: 'Walk among the terraces and see how tea is grown.',
+      description: 'Guests can visit the garden at their own pace and explore the terraces. Follow the signs along the accessible lower path to the visitor centre.',
+      highlights: ['Walk through the tea terraces'], included: ['Admission'], notIncluded: ['Meals'],
+      sourcePayload: { editorVersion: 2, singleProductSpec: true },
+    };
+    const product: Product = { id: 'photo-product', tenantId: 'vendor', productCode: 'QA-PHOTOS', currency: 'INR', status: 'DRAFT', variants: [] };
+    const photo = {
+      id: 'garden-photo', title: 'Munnar garden photo', license: 'CC0', width: 2400, height: 1800,
+      previewUrl: 'https://commons.wikimedia.org/preview.jpg', sourceUrl: 'https://commons.wikimedia.org/garden',
+    };
+    let media: ProductRevision['media'] = [];
+    let failImport = action === 'Next';
+    const apiRequest = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/products/photo-product') return { ...product, revisions: [{ ...draft, media }] } as never;
+      if (path === '/product-revisions/photo-draft') return draft as never;
+      if (path.endsWith('/booking-questions') || path.endsWith('/activity-categories')) return [] as never;
+      if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+      if (path === '/activity-ai/photos/search') return { photos: [photo], matched: 'Munnar garden' } as never;
+      if (path === '/activity-ai/photos/web-search') return { photos: [], references: [] } as never;
+      if (path === '/activity-ai/photos/import') {
+        if (failImport) { failImport = false; throw new Error('Photo source temporarily unavailable.'); }
+        media = [{ id: 'asset', kind: 'IMAGE', fileAssetId: 'asset', rank: 0, description: photo.title, sourceUrl: photo.sourceUrl }];
+        return { added: 1 } as never;
+      }
+      return {} as never;
+    });
+
+    render(<ExperienceWizardModal product={product} initialStep={2} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+    const button = () => screen.getAllByRole('button', { name: new RegExp(action) })[0];
+    fireEvent.click(await screen.findByRole('button', { name: 'Find photos online' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Select photo Munnar garden photo' }));
+    fireEvent.click(button());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Confirm usage rights');
+    const rights = screen.getByRole('checkbox', { name: /I confirm these photos/ });
+    expect(rights).toHaveFocus();
+    expect(apiRequest).not.toHaveBeenCalledWith('/activity-ai/photos/import', expect.anything());
+    expect(screen.getByRole('button', { name: /Details & photos/ })).toHaveAttribute('aria-current', 'step');
+
+    fireEvent.click(rights);
+    fireEvent.click(button());
+    if (action === 'Next') {
+      expect(await screen.findByRole('alert')).toHaveTextContent('Photo source temporarily unavailable.');
+      expect(screen.getByRole('button', { name: 'Select photo Munnar garden photo', pressed: true })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Details & photos/ })).toHaveAttribute('aria-current', 'step');
+      fireEvent.click(button());
+    }
+    if (action !== 'Save draft') {
+      const details = screen.getByRole('button', { name: /Details & photos/ });
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /Rate plans & pricing/ })).toHaveAttribute('aria-current', 'step');
+        expect(details).toBeEnabled();
+      });
+      fireEvent.click(details);
+    }
+    expect(await screen.findByRole('button', { name: 'Remove Munnar garden photo' })).toBeInTheDocument();
+    const imports = apiRequest.mock.calls.filter(([path]) => path === '/activity-ai/photos/import');
+    expect(imports).toHaveLength(action === 'Next' ? 2 : 1);
+    expect(JSON.parse(String(imports.at(-1)?.[1]?.body))).toEqual({
+      revisionId: draft.id, ids: [photo.id], coverId: photo.id, confirmed: true,
+    });
+  });
+
   it.each([
     ['ATTRACTION', true],
     ['GUIDED_TOUR', false],

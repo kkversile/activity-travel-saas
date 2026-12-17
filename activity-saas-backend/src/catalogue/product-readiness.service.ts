@@ -12,6 +12,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ChannelDistributionReadinessService, ProductDistributionReadiness } from '../distribution/channel-distribution-readiness.service';
 import { destinationIssue, durationReadiness } from '../common/product-entry-contract';
 import { ProductDestinationsService } from './product-destinations.service';
+import { openDatedLimit } from '../bookings/open-dated';
 
 export type ReadinessSection = { ready: boolean; reasonCodes: string[]; details?: Record<string, unknown> };
 export type ProductReadiness = {
@@ -199,6 +200,13 @@ export class ProductReadinessService {
       availabilityReasons.push('CLONE_AVAILABILITY_' + clone.availabilityStatus);
     const activeSchedules = variants.flatMap((variant) => variant.schedules || []);
     if (!activeSchedules.length) availabilityReasons.push('SCHEDULE_MISSING');
+    const revisionSource = revision?.sourcePayload;
+    if (strict && revisionSource?.openDatedLimits !== undefined && activePlans.some(plan =>
+      bulkRateHistory(plan.commercialVersions || []).some(({ value, effectiveTo }) =>
+        value.sourcePayload?.availabilityBookingType === 'OPEN' && (!effectiveTo || effectiveTo > startOfToday())))) {
+      if (openDatedLimit(revisionSource, 'dailyTicketSalesLimit') === null) availabilityReasons.push('OPEN_DATED_DAILY_TICKET_SALES_LIMIT_REQUIRED');
+      if (openDatedLimit(revisionSource, 'dailyVisitorLimit') === null) availabilityReasons.push('OPEN_DATED_DAILY_VISITOR_LIMIT_REQUIRED');
+    }
     const commercialResults = await Promise.all(activePlans.map(plan => {
       const variant = variants.find(candidate => candidate.ratePlans?.some((item: any) => item.id === plan.id));
       const version = plan.commercialVersions?.[0];
