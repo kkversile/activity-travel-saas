@@ -1,6 +1,5 @@
 import {
-  PRODUCT_PHOTO_MIN_HEIGHT,
-  PRODUCT_PHOTO_MIN_WIDTH,
+  PRODUCT_PHOTO_UPLOAD_MINIMUM,
   PRODUCT_PHOTO_UPLOAD_MAX_BYTES,
 } from '../../../../activity-saas-backend/src/common/product-photo';
 
@@ -48,7 +47,8 @@ function encodePhoto(canvas: HTMLCanvasElement, mimeType: string, quality: numbe
 export type PhotoCrop = { x: number; y: number; zoom: number };
 
 export function maxPhotoZoom(width: number, height: number) {
-  return Math.max(1, Math.min(width / PRODUCT_PHOTO_MIN_WIDTH, height / PRODUCT_PHOTO_MIN_HEIGHT));
+  const minimum = PRODUCT_PHOTO_UPLOAD_MINIMUM;
+  return Math.max(1, Math.min(width / minimum.width, height / minimum.height));
 }
 
 function offset(percent: number) {
@@ -60,15 +60,17 @@ export function photoFrame(width: number, height: number, crop?: PhotoCrop) {
     throw new Error('Invalid photo dimensions.');
   }
 
-  const aspect = PRODUCT_PHOTO_MIN_WIDTH / PRODUCT_PHOTO_MIN_HEIGHT;
+  const minimum = PRODUCT_PHOTO_UPLOAD_MINIMUM;
+  const aspect = minimum.width / minimum.height;
   const zoom = crop && Number.isFinite(crop.zoom)
     ? Math.min(maxPhotoZoom(width, height), Math.max(1, crop.zoom))
     : 1;
   const w = crop ? Math.min(width, height * aspect) / zoom : width;
   const h = crop ? Math.min(height, width / aspect) / zoom : height;
-  const minScale = Math.max(PRODUCT_PHOTO_MIN_WIDTH / w, PRODUCT_PHOTO_MIN_HEIGHT / h);
+  const minScale = Math.max(minimum.width / w, minimum.height / h);
   if (minScale > 1.25) {
-    throw new Error(`This photo is ${width} × ${height} px. Choose a larger original or reduce the crop.`);
+    const action = crop ? 'Reduce the crop or choose a larger photo.' : 'Choose a larger original.';
+    throw new Error(`This photo is ${width} × ${height} px. Photos must reach ${minimum.width} × ${minimum.height} px after adjustment. ${action}`);
   }
   const scale = Math.max(minScale, Math.min(1, TARGET_LONG_EDGE / Math.max(w, h)));
   return {

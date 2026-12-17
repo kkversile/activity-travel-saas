@@ -1,5 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { encode } from 'jpeg-js';
+import { PRODUCT_PHOTO_UPLOAD_MINIMUM } from '../common/product-photo';
 
 async function convert() {
   const { HeifDecoder } = await require('libheif-js/wasm-bundle');
@@ -8,7 +9,10 @@ async function convert() {
   if (!image) throw new Error('The HEIC file has no readable image.');
   const width = image.get_width();
   const height = image.get_height();
-  if (width < 1500 || height < 1000) throw new Error('Product photos must be at least 1500 × 1000 pixels.');
+  const minimum = PRODUCT_PHOTO_UPLOAD_MINIMUM;
+  if (width < minimum.width || height < minimum.height) {
+    throw new Error(`Product photos must be at least ${minimum.width} × ${minimum.height} pixels.`);
+  }
   if (width * height > 50_000_000) throw new Error('Choose a photo with at most 50 megapixels.');
   const pixels = await new Promise<Uint8ClampedArray>((resolve, reject) => {
     image.display({ width, height, data: new Uint8ClampedArray(width * height * 4) },

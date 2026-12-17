@@ -23,7 +23,7 @@ import { visitorRateIssue } from '../common/visitor-rates';
 import { breakIssue, slotIssue } from "../common/vendor-slot-grid";
 import { guestEligibilityOf, normaliseGuestEligibility } from "../common/guest-eligibility";
 import { normaliseRefundPolicy } from '../common/activity-refund-policy';
-import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from "../common/product-photo";
+import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_UPLOAD_MINIMUM } from "../common/product-photo";
 import {
   BadRequestException,
   ConflictException,
@@ -588,7 +588,9 @@ export class CatalogueService {
   }
 
   /** Validate the prototype's image quality contract before an asset reaches storage. */
-  validateMediaFile(file: any, kind: string, editorV2 = false) {
+  validateMediaFile(file: any, kind: string, editorV2 = false,
+    minimum = { width: PRODUCT_PHOTO_MIN_WIDTH, height: PRODUCT_PHOTO_MIN_HEIGHT },
+  ) {
     if (!file?.buffer?.length)
       throw new ConflictException("An image file is required");
     const maxMiB = editorV2 ? 30 : 10;
@@ -622,9 +624,9 @@ export class CatalogueService {
       throw new ConflictException(
         "Unable to verify image dimensions; upload a valid JPEG, PNG, or WebP image",
       );
-    if (dimensions.width < PRODUCT_PHOTO_MIN_WIDTH || dimensions.height < PRODUCT_PHOTO_MIN_HEIGHT)
+    if (dimensions.width < minimum.width || dimensions.height < minimum.height)
       throw new ConflictException(
-        `Product images must be at least 1500 × 1000 pixels (received ${dimensions.width} × ${dimensions.height})`,
+        `Product images must be at least ${minimum.width} × ${minimum.height} pixels (received ${dimensions.width} × ${dimensions.height})`,
       );
     return {
       mimeType,
@@ -7615,12 +7617,13 @@ export class CatalogueService {
   ) {
     const tenantId = await this.tenantForRevision(user, revisionId);
     const heic = isHeic(file?.buffer);
-    let detected = heic ? undefined : this.validateMediaFile(file, dto.kind, true);
     const revision = await this.prisma.productRevision.findFirst({
       where: { id: revisionId, product: { tenantId } },
     });
     if (!revision) throw new NotFoundException("Product revision not found");
     const editorV2 = (revision.sourcePayload as any)?.editorVersion === 2;
+    const minimum = editorV2 && !illustration ? PRODUCT_PHOTO_UPLOAD_MINIMUM : undefined;
+    let detected = heic ? undefined : this.validateMediaFile(file, dto.kind, editorV2, minimum);
     const uploadId = editorV2 ? dto.uploadId : undefined;
     if (uploadId) {
       const previous = await this.prisma.productMedia.findUnique({ where: { id: uploadId } });
@@ -7634,7 +7637,7 @@ export class CatalogueService {
       if (!editorV2 || dto.kind !== 'IMAGE') throw new ConflictException('HEIC uploads are available for photos in the new editor.');
       const buffer = await convertHeic(file.buffer);
       file = { ...file, buffer, size: buffer.length, originalname: String(file.originalname || 'photo.heic').replace(/\.[^.]+$/, '') + '.jpg' };
-      detected = this.validateMediaFile(file, dto.kind, true);
+      detected = this.validateMediaFile(file, dto.kind, editorV2, minimum);
     }
     if (!detected) throw new ConflictException('This photo could not be read.');
     if (!editorV2) {

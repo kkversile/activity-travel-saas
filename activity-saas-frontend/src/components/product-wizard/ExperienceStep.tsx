@@ -1,4 +1,4 @@
-import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from '../../../../activity-saas-backend/src/common/product-photo';
+import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_UPLOAD_MINIMUM } from '../../../../activity-saas-backend/src/common/product-photo';
 import SuggestedPhotos from './SuggestedPhotos';
 import IllustrationPicker from './IllustrationPicker';
 import PhotoAdjustment, { ReplacePhoto, type PreparedPhoto } from './PhotoAdjustment';
@@ -351,7 +351,8 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
         onBusy: value => { setBusy(value); onUploadBusyChange?.(value); } }} />}
     {editorV2 && !locked ? <>
       <p className="experience-help" id="photo-upload-requirements">
-        Aim for at least {PRODUCT_PHOTO_MIN_WIDTH} × {PRODUCT_PHOTO_MIN_HEIGHT} px. JPEG, PNG, WebP, HEIC or HEIF · up to {PRODUCT_PHOTO_SOURCE_MAX_MB} MB each.
+        Minimum after adjustment {PRODUCT_PHOTO_UPLOAD_MINIMUM.width} × {PRODUCT_PHOTO_UPLOAD_MINIMUM.height} px. JPEG, PNG, WebP, HEIC or HEIF · up to {PRODUCT_PHOTO_SOURCE_MAX_MB} MB each.
+        {' '}A {PRODUCT_PHOTO_MIN_WIDTH} × {PRODUCT_PHOTO_MIN_HEIGHT} px original gives a sharper cover if available.
         {' '}Use originals without watermarks. You can save and continue without a cover photo. Add one before submitting for review.
       </p>
       <input ref={uploadInputRef} type="file" multiple hidden aria-label="Photo files" disabled={busy}
