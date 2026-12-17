@@ -497,7 +497,15 @@ export class ActivityPriceOptionDto {
   @IsOptional() @ValidateNested() @Type(() => ActivityAvailabilityDto) availability?: ActivityAvailabilityDto;
 }
 
+export class OpenDatedLimitsDto {
+  @IsUUID() revisionId!: string;
+  @ValidateIf((_, value) => value !== undefined) @IsInt() @Min(1) @Max(2147483647) dailyTicketSalesLimit?: number;
+  @ValidateIf((_, value) => value !== undefined) @IsInt() @Min(1) @Max(2147483647) dailyVisitorLimit?: number;
+}
+
 export class ActivityPricesAvailabilityDto {
   @IsOptional() @IsBoolean() hasDifferentialVisitorPricing?: boolean;
+  @ValidateIf((_, value) => value !== undefined) @IsObject() @ValidateNested() @Type(() => OpenDatedLimitsDto)
+  openDatedLimits?: OpenDatedLimitsDto;
   @IsArray() @ValidateNested({ each: true }) @Type(() => ActivityPriceOptionDto) options!: ActivityPriceOptionDto[];
 }

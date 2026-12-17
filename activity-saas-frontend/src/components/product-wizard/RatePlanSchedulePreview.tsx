@@ -20,9 +20,11 @@ function serviceDays(days: string[]) {
 
 const timeMinutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 
-export function RatePlanSchedulePreview({ mode, days, start, end, inventoryLabel, capacity, slots, validityDays }: {
+export function RatePlanSchedulePreview({ mode, days, start, end, inventoryLabel, capacity, slots, validityDays,
+  dailyTicketSalesLimit, dailyVisitorLimit }: {
   mode: 'TIMED' | 'DATE' | 'OPEN'; days: string[]; start: string; end: string;
   inventoryLabel: string; capacity: string; slots: SessionSlot[]; validityDays?: number;
+  dailyTicketSalesLimit?: number; dailyVisitorLimit?: number;
 }) {
   const week = serviceDays(days);
   const unit = (count: number) => count === 1 ? inventoryLabel.slice(0, -1) : inventoryLabel;
@@ -31,9 +33,11 @@ export function RatePlanSchedulePreview({ mode, days, start, end, inventoryLabel
   let departures: { start: string; capacity?: number }[] = [];
   if (mode === 'OPEN') {
     const duration = validityDays ?? 90;
-    description = duration >= 1 && duration <= 365
+    description = Number.isInteger(duration) && duration >= 1 && duration <= 365
       ? 'Buy without choosing a date. Valid for ' + duration + (duration === 1 ? ' day' : ' days') + ' from purchase.'
       : 'Buy without choosing a date. Ticket validity needs review.';
+    if (dailyTicketSalesLimit) description += ' Up to ' + dailyTicketSalesLimit + (dailyTicketSalesLimit === 1 ? ' ticket sold' : ' tickets sold') + ' per day.';
+    if (dailyVisitorLimit) description += ' Up to ' + dailyVisitorLimit + (dailyVisitorLimit === 1 ? ' visitor' : ' visitors') + ' per day.';
   } else if (!week) {
     description = 'Choose the operating days to preview what guests can book.';
   } else if (mode === 'DATE') {

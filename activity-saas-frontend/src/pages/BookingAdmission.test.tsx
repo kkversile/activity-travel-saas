@@ -164,7 +164,7 @@ it('shows the recorded no-show with its original financial outcome', async () =>
     cancellation: { noShow: true, financialState: 'CANCELLED_NO_REFUND', reason: 'Absent at gate', reasonCategory: 'OTHER', initiator: 'VENDOR' },
     timeline: [{ eventType: 'GUEST_NO_SHOW', createdAt: '2026-12-14T10:00:00Z' }] });
   fireEvent.click(await screen.findByRole('button', { name: 'View AG-1' }));
-  expect(await screen.findByText('Guest no show')).toBeVisible();
+  await waitFor(() => expect(screen.getByText('Guest no show')).toBeVisible());
   expect(screen.getByText(/Financial status: Cancelled no refund/)).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Check in guests' })).toBeNull();
 });

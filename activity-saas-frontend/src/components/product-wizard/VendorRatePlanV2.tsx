@@ -108,7 +108,14 @@ type OptionCopy = {
   };
 };
 type PlanRow = { code: string; variant?: ProductVariant; copy?: OptionCopy & { requestId: string } };
+type OpenDatedLimits = { dailyTicketSalesLimit: string; dailyVisitorLimit: string };
+const dailyLimitFields = [
+  { key: 'dailyTicketSalesLimit', label: 'Tickets sold per day' },
+  { key: 'dailyVisitorLimit', label: 'Most visitors in one day' },
+] as const;
+const validDailyLimit = (value: string) => /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 2147483647;
 type PlanHandle = {
+  openDated: boolean;
   prices: () => PriceCopy | undefined;
   validate: (focus?: boolean) => boolean;
   checkCopyPrices?: () => Promise<unknown>;
@@ -123,10 +130,13 @@ type Props = WizardStepProps & {
   row: PlanRow; offer?: Offer; position: number; different: boolean; visitorChanged: boolean;
   expanded: boolean; setExpanded: (open: boolean) => void;
   register: (handle: PlanHandle | null) => void; remove?: () => void; onCopy?: (copy: OptionCopy) => void;
+  openDatedLimits: OpenDatedLimits;
+  setOpenDatedLimits: (value: OpenDatedLimits) => void;
 };
 
 function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, locked, adminContext, onError, onPricingDirty, onReviewCalendarConflict,
-  revisionForm, different, visitorChanged, register, remove, onCopy, focusVariantId, priceIssue, expanded, setExpanded }: Props) {
+  revisionForm, different, visitorChanged, register, remove, onCopy, focusVariantId, priceIssue, expanded, setExpanded,
+  openDatedLimits, setOpenDatedLimits }: Props) {
   const { variant, code, copy } = row;
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -146,7 +156,11 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
   const today = activityDate();
   const ticketOnly = snapshot.revision?.subType === 'ATTRACTION';
   const source = version?.sourcePayload;
-  const openDated = source?.availabilityBookingType === 'OPEN';
+  const savedOpenDated = source?.availabilityBookingType === 'OPEN';
+  const initialValidity = String(source?.openDatedValidityDays ?? (savedOpenDated ? 90 : 30));
+  const [openDated, setOpenDated] = useState(savedOpenDated);
+  const [validityDays, setValidityDays] = useState(initialValidity);
+  const scheduleActive = schedule?.status === 'ACTIVE';
   const [baseline] = useState(() => copy?.form ?? (variant ? toVariantForm(variant) : {
     ...emptyVariantForm, variantCode: code, maxPax: '10', cutOffMinutes: ticketOnly ? '0' : '12',
   }));
@@ -182,10 +196,14 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
   const to = storedEnd ? shiftDate(storedEnd, -1) : sellingAnniversary(from);
   const [start, setStart] = useState(copy?.schedule.start ?? (schedule?.sourcePayload?.operatingStart || '09:00'));
   const [end, setEnd] = useState(copy?.schedule.end ?? (schedule?.sourcePayload?.operatingEnd || '18:00'));
-  const [timed, setTimed] = useState(copy ? copy.schedule.timed : !openDated && (schedule
+  const [timed, setTimed] = useState(copy ? copy.schedule.timed : !savedOpenDated && (schedule
     ? ['FIXED_SLOT', 'MULTIPLE_SLOTS'].includes(schedule.operatingModel) : !ticketOnly));
   const [days, setDays] = useState(copy?.schedule.days ?? (schedule?.operatingDays?.length ? schedule.operatingDays : weekdays));
   const [capacity, setCapacity] = useState(copy ? '' : String(schedule?.defaultCapacity ?? (initialBasis === 'PER_PERSON' ? 10 : primaryUnit?.unitsPerSlot ?? 10)));
+  const [openCapacityEdit, setOpenCapacityEdit] = useState<string>();
+  const openCapacity = openCapacityEdit ?? (schedule?.defaultCapacity != null
+    ? String(schedule.defaultCapacity)
+    : copy ? '' : validDailyLimit(openDatedLimits.dailyVisitorLimit) ? openDatedLimits.dailyVisitorLimit : capacity);
   const [generation, setGeneration] = useState<SlotGeneration>(copy?.schedule.generation ?? schedule?.sourcePayload?.slotGeneration ?? { interval: 30, breaks: [] });
   const [editingSlot, setEditingSlot] = useState(false);
   const [slots, setSlots] = useState<Slot[]>(copy?.schedule.slots ?? schedule?.slotTemplates?.map(slot => ({
@@ -271,13 +289,23 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
     if (!end || (start && start >= end)) errors.end = 'Enter a closing time after opening.';
     if (!days.length) errors.days = 'Choose at least one operating day.';
     if (!/^\d+$/.test(capacity)) errors.capacity = 'Enter a whole number of ' + inventoryLabel + ' of 0 or more.';
+  } else {
+    if (!/^\d+$/.test(validityDays) || Number(validityDays) < 1 || Number(validityDays) > 365)
+      errors.validityDays = 'Enter a validity of 1 to 365 days.';
+    if (!scheduleActive && (!start || !end || start >= end)) errors.end = 'Enter a closing time after opening.';
+    if (!scheduleActive && !days.length) errors.days = 'Choose at least one operating day.';
+    if (!scheduleActive && !validDailyLimit(openCapacity) && openCapacity !== '0')
+      errors.capacity = 'Enter a whole number of ' + inventoryLabel + ' of 0 or more.';
+    for (const { key } of dailyLimitFields) {
+      if (openDatedLimits[key] && !validDailyLimit(openDatedLimits[key])) errors[key] = 'Enter a positive whole number.';
+    }
   }
   if (!blackoutStart || (from && blackoutStart < from) || (to && blackoutStart > to)) errors.blackoutStart = 'Choose a blackout start inside the selling period.';
   if (blackoutEnd && (blackoutEnd < blackoutStart || blackoutEnd > to)) errors.blackoutEnd = 'Choose an end date after the start and inside the selling period.';
   if (!blackoutReason.trim()) errors.blackoutReason = 'Enter the blackout reason.';
   if (Object.keys(blackouts).some(date => date < from)) errors.from = 'The start date must include existing blackouts.';
   if (Object.keys(blackouts).some(date => date > to)) errors.to = 'The end date must include existing blackouts.';
-  if (timed) {
+  if (timed && !openDated) {
     const issue = breakIssue(start, end, generation.breaks);
     if (editingSlot) errors.slots = 'Finish editing the slot or cancel before saving.';
     else if (issue) errors.slots = issue;
@@ -370,16 +398,18 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
   const needsRate = commercialChanged || blackoutsDirty;
   const patchBlackouts = blackoutsDirty && !scheduleDirty && schedule?.status === 'ACTIVE' && schedule.version != null && Boolean(version);
   const blackoutsOnly = patchBlackouts && !commercialChanged;
-  const writeSchedule = !openDated && (!schedule || scheduleDirty || (blackoutsDirty && !patchBlackouts));
+  const writeSchedule = !schedule || scheduleDirty || (blackoutsDirty && !patchBlackouts);
+  const writeValidity = openDated && (writeSchedule || validityDays !== initialValidity);
   function validate(focus = true) {
     if (editingSlot) {
       if (focus) setExpanded(true);
       return validation.check(['slots'], focus);
     }
-    if (!needsRate && !detailsChanged && !byVisitor) return true;
+    const limitFields = openDated ? dailyLimitFields.map(({ key }) => key).filter(key => errors[key]) : [];
+    if (!needsRate && !detailsChanged && !byVisitor && !limitFields.length) return true;
     const excluded = ['blackoutStart', 'blackoutEnd', 'blackoutReason'];
     const fields = (!needsRate || blackoutsOnly) && !byVisitor
-      ? [...Object.keys(detailsChanged ? setupErrors : {}), "tickets", "endVenue", "pickupTimings", ...(blackoutsOnly ? ['from','to','start','end','days','capacity'] : [])]
+      ? [...Object.keys(detailsChanged ? setupErrors : {}), "tickets", "endVenue", "pickupTimings", ...limitFields, ...(blackoutsOnly ? ['from','to','start','end','days','capacity'] : [])]
       : Object.keys(errors).filter(key => !excluded.includes(key));
     const valid = validation.check(fields, focus);
     if (!valid && focus) setExpanded(true);
@@ -445,14 +475,15 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
         refundPolicy: refundPreset((snapshot.revision?.cancellationPreset || (ticketOnly ? 'NON_REFUNDABLE' : 'MODERATE')) as RefundPreset),
       } : {}),
       } : {}),
-      ...(writeSchedule ? { availabilityBookingType: timed ? 'SLOT' : 'DATE', availability: {
-        operatingModel: timed ? 'MULTIPLE_SLOTS' : 'DATE_CAPACITY', timezone: 'Asia/Kolkata',
+      ...(writeValidity ? { availabilityBookingType: 'OPEN', openDatedValidityDays: Number(validityDays) } : {}),
+      ...(writeSchedule ? { ...(!openDated && { availabilityBookingType: timed ? 'SLOT' : 'DATE' }), availability: {
+        operatingModel: openDated ? 'ALL_DAY' : timed ? 'MULTIPLE_SLOTS' : 'DATE_CAPACITY', timezone: 'Asia/Kolkata',
         operatingStart: start, operatingEnd: end, effectiveFrom: from, effectiveTo: exclusiveEnd, operatingDays: days,
-        defaultCapacity: Number(capacity), updateCapacity: true,
+        defaultCapacity: Number(openDated ? openCapacity : capacity), updateCapacity: true,
         capacityUnit: basis === 'PER_UNIT' ? 'UNIT' : basis === 'PER_PERSON' ? 'PERSON' : 'BOOKING',
-        ...(!timed ? { dateLevelCutoffTime: end } : {}),
-        ...(timed ? { slotGeneration: generation } : {}),
-        slots: timed ? slots.map(slot => ({ slotCode: slot.slotCode || slot.startTime, label: slot.label, startTime: slot.startTime, endTime: slot.endTime, defaultCapacity: slot.defaultCapacity ?? null })) : [],
+        ...(!timed && !openDated ? { dateLevelCutoffTime: end } : {}),
+        ...(timed && !openDated ? { slotGeneration: generation } : {}),
+        slots: timed && !openDated ? slots.map(slot => ({ slotCode: slot.slotCode || slot.startTime, label: slot.label, startTime: slot.startTime, endTime: slot.endTime, defaultCapacity: slot.defaultCapacity ?? null })) : [],
       } } : {}),
     };
   }
@@ -483,7 +514,7 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
   const { preview, pending: pricePreviewPending } = useVendorRatePricePreview(snapshot.product?.id, expanded ? pricePreviewBody : '');
   useLayoutEffect(() => {
     register({
-      validate, prepare, prices: () => byVisitor ? { keys, bands, amounts, mrps, visitorPrices } : undefined,
+      openDated, validate, prepare, prices: () => byVisitor ? { keys, bands, amounts, mrps, visitorPrices } : undefined,
       savedVariant: () => savedVariant.current, showConflict,
       ...(copy && needsRate && pricePreviewBody && { checkCopyPrices: () =>
         api.request('/products/' + snapshot.product!.id + '/vendor-rate-preview', { method: 'POST', body: pricePreviewBody }) }),
@@ -550,7 +581,7 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
       <strong>Review this copy before saving</strong>
       <p>Check the option details, selling hours and prices. Enter capacity for this option. Review confirmation and refund terms in Policies &amp; submit.</p>
       {copy.requiresNewRates && <p>Enter new rates under your current agreement. The source rates need review.</p>}
-      {copy.schedule.timed === undefined && <p>Choose timed or date-only entry for the new option.</p>}
+      {copy.schedule.timed === undefined && <p>Choose how guests book this option.</p>}
     </div>}
     <fieldset disabled={setupLocked} className="plan-section">
       <PlanSetup {...fields} revisionForm={revisionForm} />
@@ -565,11 +596,38 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
     {(validation.error('from') || validation.error('to')) && <p className="field-error" role="alert">
       {validation.error('from') || validation.error('to')} Edit selling dates in Rates &amp; availability.
     </p>}
-    {!openDated && <><div className="experience-form-grid two">
+    <label className="wizard-check">
+      <input type="checkbox" checked={openDated} disabled={setupLocked || scheduleActive || version?.status === 'ACTIVE'} onChange={event => {
+        const checked = event.target.checked;
+        setEditingSlot(false);
+        if (checked && basis !== 'PER_PERSON') changeBasis('PER_PERSON');
+        changeSchedule(setOpenDated, checked);
+      }} /> Open-dated ticket
+    </label>
+    {openDated && <fieldset className="plan-inset" disabled={locked || snapshot.revision?.status !== 'DRAFT'}>
+      <legend>Open-dated ticket settings</legend>
+      <div className="experience-form-grid three">
+        <Field label="Valid for (days)" error={validation.error('validityDays')}>
+          <input type="number" min="1" max="365" step="1" value={validityDays} disabled={setupLocked}
+            onChange={event => change(setValidityDays, event.target.value)} />
+        </Field>
+        {dailyLimitFields.map(({ key, label }) => <Field key={key} label={label} error={validation.error(key)}>
+          <input type="number" min="1" max="2147483647" step="1" value={openDatedLimits[key]}
+            onChange={event => setOpenDatedLimits({ ...openDatedLimits, [key]: event.target.value })} />
+        </Field>)}
+      </div>
+      <p className="experience-help">Validity starts on the purchase day. Both daily limits apply across this activity’s open-dated options. Enter both before sending the draft for review.</p>
+    </fieldset>}
+    <fieldset className="plan-section" disabled={locked || (openDated && (setupLocked || scheduleActive))}>
+    <div className="experience-form-grid two">
       <TimePicker label="Opens at" error={validation.error("start")} value={start} onChange={value => changeSchedule(setStart, value)} />
       <TimePicker label="Closes at" error={validation.error("end")} value={end} onChange={value => changeSchedule(setEnd, value)} />
     </div>
-    <div data-invalid-field={Boolean(validation.error('timing'))}>
+    {openDated ? <Field label="This option’s daily admission capacity" error={validation.error('capacity')}
+      hint={scheduleActive ? 'Use Rates & availability to change capacity for a specific day.' : undefined}>
+      <input type="number" min="0" max="2147483647" step="1" value={openCapacity}
+        onChange={event => changeSchedule(setOpenCapacityEdit, event.target.value)} />
+    </Field> : <><div data-invalid-field={Boolean(validation.error('timing'))}>
       <Choices label="Does it run in time slots?" value={timed === undefined ? '' : timed ? 'Yes' : 'No'} options={['Yes','No']}
         onChange={choice => { setEditingSlot(false); changeSchedule(setTimed, choice === 'Yes'); }} />
       {validation.error('timing') && <small className="field-error" role="alert">{validation.error('timing')}</small>}
@@ -581,9 +639,10 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
     {timed && <SlotGrid start={start} end={end} duration={Number(form.durationMinutes)} capacity={capacity}
       unit={inventoryLabel} slots={slots} settings={generation} editing={editingSlot} onEditing={setEditingSlot}
       error={validation.error('slots')} onSettings={next => changeSchedule(setGeneration, next)}
-      onSlots={next => changeSchedule(setSlots, next)} />}
+      onSlots={next => changeSchedule(setSlots, next)} />}</>}
     <WeekdayPicker label="Valid on" value={days} onChange={value => changeSchedule(setDays, value)} error={validation.error("days")} />
-    <div className="plan-inset"><strong>Blackout dates</strong>
+    </fieldset>
+    <fieldset className="plan-inset" disabled={locked}><legend>Blackout dates</legend>
       <div className="experience-form-grid four">
       <Field label="Blackout starts" error={validation.error("blackoutStart")}><SharedDatePicker shortYear ariaLabel="Blackout starts" placeholder="Blackout starts" clearable value={blackoutStart} onChange={nextDate => setBlackoutStart(nextDate)} /></Field>
       <Field label="Blackout ends" error={validation.error("blackoutEnd")}><SharedDatePicker shortYear ariaLabel="Blackout ends" placeholder="Blackout ends" clearable value={blackoutEnd} onChange={nextDate => setBlackoutEnd(nextDate)} /></Field>
@@ -591,9 +650,11 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
       <button type="button" className="btn" onClick={addBlackouts}>Add blackout</button>
     </div>{Object.entries(blackouts).sort().map(([date, reason]) => <div className="inline-fields" key={date}><span>{dateLabel(date)} · {reason}</span><button type="button" className="btn small" onClick={() => changeBlackouts(Object.fromEntries(Object.entries(blackouts).filter(([key]) => key !== date)))} aria-label={'Remove blackout ' + dateLabel(date)}>Remove</button></div>)}
       <small>Leave the end date empty for a single day. Use the calendar in the next step for one-off changes.</small>
-    </div></>}
-    {timed !== undefined && <RatePlanSchedulePreview mode={openDated ? 'OPEN' : timed ? 'TIMED' : 'DATE'} days={days} start={start} end={end}
-      inventoryLabel={inventoryLabel} capacity={capacity} slots={slots} validityDays={source?.openDatedValidityDays} />}
+    </fieldset>
+    {(openDated || timed !== undefined) && <RatePlanSchedulePreview mode={openDated ? 'OPEN' : timed ? 'TIMED' : 'DATE'} days={days} start={start} end={end}
+      inventoryLabel={inventoryLabel} capacity={capacity} slots={slots} validityDays={Number(validityDays)}
+      dailyTicketSalesLimit={validDailyLimit(openDatedLimits.dailyTicketSalesLimit) ? Number(openDatedLimits.dailyTicketSalesLimit) : undefined}
+      dailyVisitorLimit={validDailyLimit(openDatedLimits.dailyVisitorLimit) ? Number(openDatedLimits.dailyVisitorLimit) : undefined} />}
     <h4>3 · Base price</h4>
     <fieldset disabled={setupLocked} className="plan-section">
       <fieldset className="plan-section" disabled={openDated}>
@@ -749,6 +810,12 @@ export default function VendorRatePlanV2(props: WizardStepProps & Pick<Props, 'f
   const archived = useRef(new Set<string>());
   const [removed, setRemoved] = useState<ProductVariant[]>([]);
   const [visitorChoice, setVisitorChoice] = useState<boolean>();
+  const [limitsEdit, setLimitsEdit] = useState<OpenDatedLimits>();
+  const storedLimits = snapshot.revision?.sourcePayload?.openDatedLimits as Partial<Record<keyof OpenDatedLimits, number>> | undefined;
+  const openDatedLimits = limitsEdit ?? {
+    dailyTicketSalesLimit: String(storedLimits?.dailyTicketSalesLimit ?? ''),
+    dailyVisitorLimit: String(storedLimits?.dailyVisitorLimit ?? ''),
+  };
   const handles = useRef(new Map<string, PlanHandle>());
   const saving = useRef(false);
   const applyRequest = useRef<{ body: string; key: string } | undefined>(undefined);
@@ -830,8 +897,18 @@ export default function VendorRatePlanV2(props: WizardStepProps & Pick<Props, 'f
         await api.request(`/variants/${item.id}/archive`, { method: 'POST', body: JSON.stringify({ expectedVersion: item.version }) });
         archived.current.add(item.id);
       }
-      if (options.length) {
-        const body = JSON.stringify({ ...(options.some(option => option.agreementPricing) ? { hasDifferentialVisitorPricing: different } : {}), options });
+      const writeLimits = draft && plans.some(plan => plan.openDated) &&
+        (limitsEdit !== undefined || options.some(option => option.availabilityBookingType === 'OPEN'));
+      if (options.length || writeLimits) {
+        const body = JSON.stringify({
+          ...(options.some(option => option.agreementPricing) ? { hasDifferentialVisitorPricing: different } : {}),
+          ...(writeLimits && { openDatedLimits: {
+            revisionId: snapshot.revision!.id,
+            ...Object.fromEntries(dailyLimitFields.filter(({ key }) => openDatedLimits[key])
+              .map(({ key }) => [key, Number(openDatedLimits[key])])),
+          } }),
+          options,
+        });
         if (applyRequest.current?.body !== body) applyRequest.current = { body, key: crypto.randomUUID() };
         await api.request(`/products/${productId}/prices-availability/apply`, {
           method: 'POST', headers: { 'Idempotency-Key': applyRequest.current.key }, body,
@@ -846,6 +923,7 @@ export default function VendorRatePlanV2(props: WizardStepProps & Pick<Props, 'f
         setAdded([]);
         setRemoved([]);
         setVisitorChoice(undefined);
+        setLimitsEdit(undefined);
       } catch {
         setLoadError('Your changes were saved. Reload to see the latest rates.');
       }
@@ -885,6 +963,7 @@ export default function VendorRatePlanV2(props: WizardStepProps & Pick<Props, 'f
       return <RatePlanForm key={[row.variant?.id || row.code, row.variant?.version, offer?.versions?.[0]?.versionNumber, offer?.schedules?.[0]?.version].join(':')}
         expanded={openCode === row.code} setExpanded={open => setOpenCode(open ? row.code : undefined)}
         {...props} agreement={props.viewOnly ? savedAgreement(offer) : agreement} locked={disabled} row={row} offer={offer} position={index + 1} different={different} visitorChanged={visitorChoice !== undefined}
+        openDatedLimits={openDatedLimits} setOpenDatedLimits={value => { setLimitsEdit(value); onPricingDirty?.(); }}
         copyFrom={rows.filter(other => other.code !== row.code).map(other => ({
           code: other.code, prices: () => handles.current.get(other.variant?.id || other.code)?.prices(),
         }))}

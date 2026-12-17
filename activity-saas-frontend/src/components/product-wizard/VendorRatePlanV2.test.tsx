@@ -12,6 +12,7 @@ const apply = '/products/p/prices-availability/apply';
 async function setup({ confirmed = true, failBlueprint = false, variants = [] as ProductVariant[],
   target = undefined as import('../../../../activity-saas-backend/src/common/visitor-rates').VisitorIssue | undefined,
   locationResults = {} as Record<string, unknown>, options = [] as unknown[], changedAgreement = false, loseCopyResponse = false,
+  revisionSource = {} as Record<string, unknown>,
   agreement = { model: 'NET_RATE', commissionPercent: null } as WizardStepProps['agreement'] } = {}) {
   let submit: (() => Promise<boolean>) | null = null;
   let firstCopyKey: string | null = null;
@@ -43,7 +44,7 @@ async function setup({ confirmed = true, failBlueprint = false, variants = [] as
   const onSaveDraft = vi.fn(async () => true);
   const onError = vi.fn();
   const props: WizardStepProps = {
-    snapshot: { product: { id: 'p' } as never, revision: { id: 'r', status: 'DRAFT', subType: 'ATTRACTION' } as never, schedules: [], variants },
+    snapshot: { product: { id: 'p' } as never, revision: { id: 'r', status: 'DRAFT', subType: 'ATTRACTION', sourcePayload: revisionSource } as never, schedules: [], variants },
     revisionForm: { ...emptyRevisionForm, ...basics, subType: 'ATTRACTION', meetingPinConfirmed: confirmed },
     fulfilment: emptyFulfilmentForm, locked: false, agreement,
     onSaveDraft, onError, onRevisionChange: vi.fn(), onRefresh: vi.fn(), onFulfilmentChange: vi.fn(),
@@ -143,6 +144,48 @@ it('shows an existing open-dated ticket and preserves its booking type during a 
   const option = test.bodies(apply)[0].options[0];
   expect(option).not.toHaveProperty('availabilityBookingType');
   expect(option.availability).toBeUndefined();
+});
+
+it('saves a new open-dated option with activity limits separate from its admission schedule', async () => {
+  const test = await setup();
+  fill();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Open-dated ticket' }));
+  expect(screen.getByRole('spinbutton', { name: 'Valid for (days)' })).toHaveValue(30);
+  change(screen.getByRole('spinbutton', { name: 'Valid for (days)' }), '366');
+  change(screen.getByRole('spinbutton', { name: 'Tickets sold per day' }), '200');
+  change(screen.getByRole('spinbutton', { name: 'Most visitors in one day' }), '0');
+  expect(await test.save()).toBe(false);
+  expect(screen.getByText('Enter a validity of 1 to 365 days.')).toBeVisible();
+  expect(screen.getByText('Enter a positive whole number.')).toBeVisible();
+  change(screen.getByRole('spinbutton', { name: 'Valid for (days)' }), '30');
+  change(screen.getByRole('spinbutton', { name: 'Most visitors in one day' }), '300');
+  expect(screen.getByRole('spinbutton', { name: 'This option’s daily admission capacity' })).toHaveValue(300);
+  expect(screen.getByRole('region', { name: 'Schedule preview' })).toHaveTextContent(
+    'Valid for 30 days from purchase. Up to 200 tickets sold per day. Up to 300 visitors per day.');
+  expect(await test.save()).toBe(true);
+  expect(test.bodies(apply)[0]).toMatchObject({
+    openDatedLimits: { revisionId: 'r', dailyTicketSalesLimit: 200, dailyVisitorLimit: 300 },
+    options: [{ availabilityBookingType: 'OPEN', openDatedValidityDays: 30,
+      availability: { operatingModel: 'ALL_DAY', slots: [], defaultCapacity: 300, updateCapacity: true } }],
+  });
+});
+
+it.each(['r', 'published'])('edits the shared limit without rewriting the option from revision %s', async revisionId => {
+  const variant = { ...scheduledVariant, revisionId };
+  const test = await setup({ variants: [variant], options: [scheduleOffer('OPEN')],
+    revisionSource: { openDatedLimits: { dailyTicketSalesLimit: 200, dailyVisitorLimit: 300 } },
+  });
+  expect(screen.getByRole('spinbutton', { name: 'Valid for (days)' })).toHaveValue(45);
+  if (revisionId === 'published') expect(screen.getByRole('spinbutton', { name: 'Valid for (days)' })).toBeDisabled();
+  expect(screen.getByRole('spinbutton', { name: 'This option’s daily admission capacity' })).toHaveValue(10);
+  expect(screen.getByRole('spinbutton', { name: 'Tickets sold per day' })).toBeEnabled();
+  expect(screen.getByRole('spinbutton', { name: 'Tickets sold per day' })).toHaveValue(200);
+  expect(screen.getByRole('spinbutton', { name: 'Most visitors in one day' })).toHaveValue(300);
+  change(screen.getByRole('spinbutton', { name: 'Tickets sold per day' }), '250');
+  expect(await test.save()).toBe(true);
+  expect(test.bodies(apply)).toEqual([
+    { openDatedLimits: { revisionId: 'r', dailyTicketSalesLimit: 250, dailyVisitorLimit: 300 }, options: [] },
+  ]);
 });
 
 describe('Copy this option', () => {
