@@ -16,6 +16,7 @@ type Props = {
     hasCover: boolean;
     onBusy: (value: boolean) => void;
     refresh: () => Promise<void>;
+    registerPendingSave?: (save: (() => Promise<boolean>) | null) => void;
   };
 };
 
@@ -49,8 +50,11 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [importError, setImportError] = useState('');
   const [notice, setNotice] = useState('');
   const request = useRef<AbortController | null>(null);
+  const importInFlight = useRef(false);
+  const rightsCheckbox = useRef<HTMLInputElement>(null);
   const locked = disabled || saving;
   const selected = chosen.map(p => p.id);
   const lookup = encodeURIComponent([title, city].filter(Boolean).join(' '));
@@ -61,6 +65,7 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
   }
 
   function change(photos: SuggestedPhoto[], coverId: string | undefined, approved = false, values = credits) {
+    setImportError('');
     setChosen(photos);
     setCover(coverId);
     setConfirmed(approved);
@@ -113,20 +118,41 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
     change(next, nextCover);
   }
 
-  async function add() {
-    if (!manual || !selected.length || !confirmed || locked) return;
-    setError(''); setSaving(true); manual.onBusy(true);
+  async function add(): Promise<boolean> {
+    if (!manual || !chosen.length) return true;
+    if (locked || importInFlight.current) return false;
+    if (!confirmed) {
+      setImportError('Confirm usage rights to save the selected photos, or clear the selection to continue.');
+      rightsCheckbox.current?.focus();
+      return false;
+    }
+    importInFlight.current = true;
+    setImportError(''); setSaving(true); manual.onBusy(true);
     try {
       const { added } = await api.request<{ added: number }>('/activity-ai/photos/import', {
         method: 'POST', body: JSON.stringify({ revisionId: manual.revisionId, ...selection(chosen, cover, confirmed) }),
       });
+      await manual.refresh();
       change([], undefined);
       setNotice(added ? (added === 1 ? '1 photo added.' : added + ' photos added.') : 'These photos are already in your gallery.');
-      await manual.refresh();
       setOpen(false);
-    } catch (e) { setError((e as Error).message); }
-    finally { setSaving(false); manual.onBusy(false); }
+      return true;
+    } catch (e) {
+      setImportError((e as Error).message);
+      return false;
+    } finally {
+      importInFlight.current = false;
+      setSaving(false);
+      manual.onBusy(false);
+    }
   }
+
+  useEffect(() => {
+    const register = manual?.registerPendingSave;
+    if (!register || !chosen.length) return;
+    register(add);
+    return () => register(null);
+  });
 
   const webIds = new Set(web?.photos.map(fingerprint));
   const chosenByFile = new Map(chosen.map(p => [fingerprint(p), p]));
@@ -214,9 +240,10 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
             onChange={event => change(chosen, cover, false, { ...credits, [photo.id]: event.target.value })} />
         </label>)}
       </div>}
-      <label className="sp-confirm"><input type="checkbox" checked={confirmed} disabled={locked}
+      <label className="sp-confirm"><input ref={rightsCheckbox} type="checkbox" checked={confirmed} disabled={locked}
         onChange={event => change(chosen, cover, event.target.checked)} />
         {WEB_RIGHTS}</label>
+      {importError && <p role="alert">{importError}</p>}
       {manual ? <button type="button" className="btn accent" disabled={locked || !confirmed} onClick={() => void add()}>
         {saving ? 'Adding photos…' : 'Add selected photos'}</button>
         : <p>Selected photos will appear in Details &amp; photos when you save this draft.</p>}
