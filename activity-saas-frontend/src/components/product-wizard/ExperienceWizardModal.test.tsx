@@ -701,8 +701,12 @@ describe('ExperienceWizardModal readiness mapping', () => {
       fireEvent.click(button());
     }
     if (action !== 'Save draft') {
-      await waitFor(() => expect(screen.getByRole('button', { name: /Rate plans & pricing/ })).toHaveAttribute('aria-current', 'step'));
-      fireEvent.click(screen.getByRole('button', { name: /Details & photos/ }));
+      const details = screen.getByRole('button', { name: /Details & photos/ });
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /Rate plans & pricing/ })).toHaveAttribute('aria-current', 'step');
+        expect(details).toBeEnabled();
+      });
+      fireEvent.click(details);
     }
     expect(await screen.findByRole('button', { name: 'Remove Munnar garden photo' })).toBeInTheDocument();
     const imports = apiRequest.mock.calls.filter(([path]) => path === '/activity-ai/photos/import');

@@ -34,6 +34,7 @@ function cloneEditorSettings(value: Prisma.JsonValue, moved: boolean, ids: Map<s
   const addOns = availableProductAddOns(source).map(({ id, name, price }) => ({ id: ids.get(id)!, name, price }));
   return {
     ...jsonFields(source, ['editorVersion', 'singleProductSpec', 'hasDifferentialVisitorPricing', ...(!moved ? ['sameEnd'] : [])]),
+    ...(source.openDatedLimits ? { openDatedLimits: jsonFields(source.openDatedLimits, ['dailyTicketSalesLimit', 'dailyVisitorLimit']) } : {}),
     ...(source.guestEligibility ? { guestEligibility: jsonFields(source.guestEligibility, [
       'minAge', 'maxAge', 'weightMin', 'weightMax', 'heightMin', 'fitness', 'swimming', 'notAllowed',
     ]) } : {}),

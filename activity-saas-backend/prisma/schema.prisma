@@ -3174,6 +3174,7 @@ model Booking {
   @@index([confirmationDueAt, status])
   @@index([vendorTenantId, serviceDate])
   @@index([vendorTenantId, createdAt])
+  @@index([productId, openValidFrom])
 }
 
 enum WeatherRescheduleStatus {

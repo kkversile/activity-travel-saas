@@ -421,6 +421,42 @@ describeDatabase('clone through HTTP and PostgreSQL', () => {
     expect(await db.scheduleTemplate.findUnique({ where: { id: fixture.schedule.id } })).toMatchObject({ operatingModel: 'ALL_DAY' });
   });
 
+  it('saves open-dated validity and the activity limits on the working draft', async () => {
+    const fixture = await v2Fixture(6);
+    const draft = await db.productRevision.findFirstOrThrow({ where: { productId: fixture.source.id, status: 'DRAFT' } });
+    await db.productVariant.update({ where: { id: fixture.option.id }, data: { revisionId: draft.id } });
+    await db.scheduleTemplate.update({ where: { id: fixture.schedule.id }, data: { operatingModel: 'ALL_DAY' } });
+    await db.ratePlanCommercialVersion.updateMany({ where: { ratePlanId: fixture.plan.id }, data: {
+      sourcePayload: { editorV2: true, agreementPricing: true, ticketMrp: { ADULT: '2000' },
+        availabilityBookingType: 'OPEN', openDatedValidityDays: 45 },
+    } });
+    const url = '/products/' + fixture.source.id + '/prices-availability';
+    const apply = () => request(app.getHttpServer()).post(url + '/apply')
+      .set('x-test-user', vendor.sub).set('Idempotency-Key', randomUUID());
+    const limits = { revisionId: draft.id, dailyTicketSalesLimit: 200, dailyVisitorLimit: 300 };
+    const option = {
+      variantId: fixture.option.id, ratePlanId: fixture.plan.id, expectedVersion: 4, updateMode: 'PATCH',
+      editorV2: true, pricingUnit: 'PER_PERSON', agreementPricing: true,
+      effectiveFrom: dateKey(fixture.today), effectiveTo: dateKey(fixture.end),
+      availabilityBookingType: 'OPEN', openDatedValidityDays: 30,
+    };
+    await apply().send({ options: [option], openDatedLimits: { ...limits, revisionId: fixture.data.sourceRevisionId } }).expect(409);
+    await apply().send({ options: [option], openDatedLimits: { ...limits, dailyVisitorLimit: 1.5 } }).expect(400);
+    await apply().send({ options: [], openDatedLimits: { ...limits, dailyVisitorLimit: null } }).expect(400);
+    await apply().send({ options: [option], openDatedLimits: limits }).expect(201);
+    await request(app.getHttpServer()).patch('/product-revisions/' + draft.id).set('x-test-user', vendor.sub)
+      .send({ sourcePayload: { editorVersion: 2, openDatedLimits: { dailyVisitorLimit: -5 } } }).expect(200);
+    const applicable = await db.ratePlanCommercialVersion.findFirstOrThrow({
+      where: { ratePlanId: fixture.plan.id, status: 'DRAFT', effectiveFrom: fixture.today },
+    });
+    const saved = await db.productRevision.findUniqueOrThrow({ where: { id: draft.id } });
+    expect(saved.status).toBe('DRAFT');
+    expect(saved.sourcePayload).toMatchObject({ openDatedLimits: { dailyTicketSalesLimit: 200, dailyVisitorLimit: 300 } });
+    expect(applicable.sourcePayload).toMatchObject({ availabilityBookingType: 'OPEN', openDatedValidityDays: 30 });
+    const published = await db.productRevision.findUniqueOrThrow({ where: { id: fixture.data.sourceRevisionId } });
+    expect(published.sourcePayload || {}).not.toHaveProperty('openDatedLimits');
+  });
+
   it('creates distinct draft IDs and safe content from the published revision', async () => {
     const key = randomUUID();
     const { body: result } = await clone(body(), key).expect(201);

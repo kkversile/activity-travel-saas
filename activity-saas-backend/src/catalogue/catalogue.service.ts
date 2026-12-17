@@ -126,6 +126,7 @@ export function sourcePayloadForRole(
 ): Record<string, unknown> | undefined {
   if (!sourcePayload) return undefined;
   const safe = { ...sourcePayload };
+  delete safe.openDatedLimits;
   if (role === UserRole.VENDOR) {
     delete safe.admin;
     delete safe.adminEdit;
@@ -3965,21 +3966,16 @@ export class CatalogueService {
         updateData.followItinerary = stops.length > 0;
         updateData.itineraryStops = { deleteMany: {}, ...(stops.length ? { create: stops } : {}) };
       }
-      if (user.role === UserRole.VENDOR && dto.sourcePayload !== undefined) {
-        const currentPayload = current.sourcePayload && typeof current.sourcePayload === "object" && !Array.isArray(current.sourcePayload)
-          ? current.sourcePayload as Record<string, unknown>
-          : {};
-        const submittedPayload = dto.sourcePayload && typeof dto.sourcePayload === "object" && !Array.isArray(dto.sourcePayload)
-          ? { ...dto.sourcePayload }
-          : {};
-        delete submittedPayload.admin;
-        delete submittedPayload.adminEdit;
-        if (currentPayload.admin !== undefined)
-          submittedPayload.admin = currentPayload.admin;
-        if (currentPayload.adminEdit !== undefined)
-          submittedPayload.adminEdit = currentPayload.adminEdit;
-        if (currentPayload.singleProductSpec === true)
-          submittedPayload.singleProductSpec = true;
+      if (dto.sourcePayload !== undefined) {
+        const currentPayload = (current.sourcePayload ?? {}) as Record<string, unknown>;
+        const submittedPayload = sourcePayloadForRole(user.role, dto.sourcePayload) ?? {};
+        // Pricing owns this field. A content save may carry an older copy of the revision.
+        if (currentPayload.openDatedLimits !== undefined) submittedPayload.openDatedLimits = currentPayload.openDatedLimits;
+        if (user.role === UserRole.VENDOR) {
+          if (currentPayload.admin !== undefined) submittedPayload.admin = currentPayload.admin;
+          if (currentPayload.adminEdit !== undefined) submittedPayload.adminEdit = currentPayload.adminEdit;
+          if (currentPayload.singleProductSpec === true) submittedPayload.singleProductSpec = true;
+        }
         updateData.sourcePayload = submittedPayload as Prisma.InputJsonValue;
       }
       if (itineraryStops !== undefined) {
@@ -4147,9 +4143,9 @@ export class CatalogueService {
         include: { product: { select: { id: true, currentRevisionId: true, tenantId: true, currency: true, status: true } } },
       });
       let existing = await selectDraft();
-      if (existing && await tx.productCloneRequest?.findUnique({
+      if (existing && ((existing.sourcePayload as Prisma.JsonObject | null)?.openDatedLimits !== undefined || await tx.productCloneRequest?.findUnique({
         where: { targetProductId: existing.productId }, select: { id: true },
-      })) {
+      }))) {
         await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${existing.productId} FOR UPDATE`;
         await tx.$queryRaw`SELECT "id" FROM "ProductRevision" WHERE "id" = ${id} FOR UPDATE`;
         existing = await selectDraft();
@@ -5874,7 +5870,7 @@ export class CatalogueService {
       async (tx) => {
         // Serialize bulk saves for this product: concurrent identical retries
         // must see the committed result before checking mutable version numbers.
-        if (bulk || dto.options.some(option => option.updateMode === 'PATCH' || option.editorV2)) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`);
+        if (bulk || dto.openDatedLimits || dto.options.some(option => option.updateMode === 'PATCH' || option.editorV2)) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`);
         await assertCloneSetupIdle(tx, productId);
         const prior = await tx.activityPriceApplyRequest.findUnique({
           where: { tenantId_idempotencyKey: { tenantId, idempotencyKey: key } },
@@ -5920,11 +5916,19 @@ export class CatalogueService {
           supplierCommissionPercent: agreement!.defaultSupplierModel === 'COMMISSIONABLE' ? agreement!.defaultSupplierCommissionPercent : null,
         } : {};
 
-        if (dto.hasDifferentialVisitorPricing !== undefined) {
+        if (dto.hasDifferentialVisitorPricing !== undefined || dto.openDatedLimits) {
+          if (dto.openDatedLimits) {
+            await tx.$queryRaw`SELECT "id" FROM "ProductRevision"
+              WHERE "id" = ${dto.openDatedLimits.revisionId} AND "productId" = ${productId} FOR UPDATE`;
+          }
           const draftRevision = await tx.productRevision.findFirst({
             where: { productId, status: ProductRevisionStatus.DRAFT },
             orderBy: { versionNumber: "desc" },
           });
+          const { revisionId, ...openDatedLimits } = dto.openDatedLimits ?? {};
+          if (dto.openDatedLimits && revisionId !== draftRevision?.id) {
+            throw new ConflictException('Reload the working draft before saving open-dated ticket limits.');
+          }
           if (draftRevision) {
             const sourcePayload = (draftRevision.sourcePayload || {}) as Record<
               string,
@@ -5935,8 +5939,10 @@ export class CatalogueService {
               data: {
                 sourcePayload: {
                   ...sourcePayload,
-                  hasDifferentialVisitorPricing:
-                    dto.hasDifferentialVisitorPricing,
+                  ...(dto.hasDifferentialVisitorPricing !== undefined && {
+                    hasDifferentialVisitorPricing: dto.hasDifferentialVisitorPricing,
+                  }),
+                  ...(dto.openDatedLimits && { openDatedLimits }),
                 } as Prisma.InputJsonValue,
               },
             });
@@ -6320,7 +6326,17 @@ export class CatalogueService {
             ),
           };
           Object.assign(candidateData, agreementTerms(option));
-          if (option.editorV2 && option.availabilityBookingType === 'OPEN') throw new BadRequestException('Choose a ticket for a specific date or time.');
+          if (option.editorV2 && option.availabilityBookingType === 'OPEN') {
+            if (!dto.openDatedLimits || variant.revisionId !== dto.openDatedLimits.revisionId) {
+              throw new ConflictException('Set up open-dated tickets in the working draft.');
+            }
+            if (option.openDatedValidityDays == null ||
+              (option.availability
+                ? option.availability.operatingModel !== OperatingModel.ALL_DAY || Boolean(option.availability.slots?.length)
+                : (latestEditable?.sourcePayload as any)?.availabilityBookingType !== 'OPEN')) {
+              throw new BadRequestException('Open-dated tickets require validity and an all-day schedule.');
+            }
+          }
           if (option.commissionBoost) {
             const boost = option.commissionBoost;
             const validWindow = (!boost.from && !boost.to && !boost.weekdays?.length) ||
@@ -6708,7 +6724,12 @@ export class CatalogueService {
                 where: { id: schedule.id },
                 data: { ...scheduleData, version: { increment: 1 } },
               });
-              if ((availability.durationFromOption || availability.slotGeneration) && availability.slots?.length) {
+              if (option.editorV2 && option.availabilityBookingType === 'OPEN') {
+                await tx.scheduleSlotTemplate.updateMany({
+                  where: { scheduleTemplateId: schedule.id, archivedAt: null },
+                  data: { active: false, archivedAt: new Date() },
+                });
+              } else if ((availability.durationFromOption || availability.slotGeneration) && availability.slots?.length) {
                 await tx.scheduleSlotTemplate.updateMany({ where: { scheduleTemplateId: schedule.id,
                   slotCode: { notIn: availability.slots.map((slot: any) => slot.slotCode.trim()) }, archivedAt: null },
                   data: { active: false, archivedAt: new Date() } });
