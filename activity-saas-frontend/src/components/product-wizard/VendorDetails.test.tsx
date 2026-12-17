@@ -228,13 +228,14 @@ describe('Details & photos', () => {
     });
   });
 
-  it('still reports text limits, missing lists and a missing cover on Next', async () => {
+  it('reports text limits and missing lists on Next for a ticket without a cover', async () => {
     await openDetails({ shortDescription: 'Too short', description: 'Too short', highlights: ['One', 'Two', 'X'.repeat(101)], included: [], notIncluded: [], media: [] });
     fireEvent.click(screen.getByRole('button', { name: /Next/ }));
     for (const message of ['Write a short summary of 20–160 characters.', 'Write at least 100 characters.',
-      'Enter three to six highlights, each up to 100 characters.', 'Add at least one inclusion.', 'Add at least one exclusion.', 'Add a cover photo.']) {
+      'Enter 1 to 6 highlights, each up to 100 characters.', 'Add at least one inclusion.', 'Add at least one exclusion.']) {
       expect(screen.getByText(message)).toBeVisible();
     }
+    expect(screen.queryByText('Add a cover photo.')).not.toBeInTheDocument();
   });
 
   it('opens a collapsed itinerary for one stop and blocks invalid lines on Save draft and Next', async () => {
