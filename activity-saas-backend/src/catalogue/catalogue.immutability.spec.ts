@@ -92,11 +92,11 @@ describe('Catalogue revision privacy', () => {
   });
 });
 
-function photoFixture() {
+function photoFixture(width = 1500, height = 1000) {
   const buffer = Buffer.alloc(1024 * 1024);
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buffer);
-  buffer.writeUInt32BE(1500, 16);
-  buffer.writeUInt32BE(1000, 20);
+  buffer.writeUInt32BE(width, 16);
+  buffer.writeUInt32BE(height, 20);
   return { buffer, size: buffer.length, originalname: 'activity.png' };
 }
 
@@ -246,6 +246,21 @@ describe('Phase 2.2 revision and media immutability', () => {
     await expect(s.service.uploadMedia(vendor, 'r1', photo, { kind: 'IMAGE' })).rejects.toThrow('db failure');
     expect(s.storage.save).toHaveBeenCalledWith(photo.buffer, 'PRODUCT_MEDIA', '.png');
     expect(s.storage.remove).toHaveBeenCalledWith('product-media/x.png');
+  });
+  it('accepts the smaller photo and its 3:2 crop only for manual uploads in the new editor', async () => {
+    const s = make();
+    const revision = { ...baseRevision, sourcePayload: { editorVersion: 2 } };
+    s.prisma.productRevision.findFirst.mockResolvedValue(revision);
+    s.tx.productRevision.findFirst.mockResolvedValue(revision);
+    s.tx.fileAsset.create.mockResolvedValue({ id: 'asset' });
+    s.tx.productMedia.create.mockResolvedValue({ id: 'media', kind: 'IMAGE' });
+    await expect(s.service.uploadMedia(vendor, 'r1', photoFixture(1072, 619), { kind: 'IMAGE' })).resolves.toMatchObject({ id: 'media' });
+    await expect(s.service.uploadMedia(vendor, 'r1', photoFixture(929, 619), { kind: 'IMAGE' })).resolves.toMatchObject({ id: 'media' });
+    await expect(s.service.uploadMedia(vendor, 'r1', photoFixture(900, 599), { kind: 'IMAGE' })).rejects.toThrow('900 × 600');
+    await expect(s.service.uploadMedia(vendor, 'r1', photoFixture(1072, 619), { kind: 'IMAGE' }, true)).rejects.toThrow('1500 × 1000');
+    s.prisma.productRevision.findFirst.mockResolvedValue(baseRevision);
+    await expect(s.service.uploadMedia(vendor, 'r1', photoFixture(1072, 619), { kind: 'IMAGE' })).rejects.toThrow('1500 × 1000');
+    expect(s.storage.save).toHaveBeenCalledTimes(2);
   });
   it('does not accept upload media on UNDER_REVIEW even when the file is valid', async () => {
     const s = make();

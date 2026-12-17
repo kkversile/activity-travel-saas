@@ -39,24 +39,25 @@ describe('Activity photo upload', () => {
   });
   it('limits zoom to preserve source resolution before resizing', () => {
     expect(photoTools.photoFrame(3000, 2000, { ...centered, zoom: 10 }))
-      .toMatchObject({ w: 1500, h: 1000, width: 1500, height: 1000 });
+      .toMatchObject({ w: 900, h: 600, width: 900, height: 600 });
   });
   it('clamps each position independently within the image', () => {
     expect(photoTools.photoFrame(4000, 2000, { x: 150, y: -30, zoom: 2 }))
       .toMatchObject({ x: 2500, y: 0, w: 1500, h: 1000 });
   });
-  it('fits common wide originals without stretching and crops from the selected edge', () => {
-    const frame = photoTools.photoFrame(1599, 899);
-    expect(frame).toMatchObject({ width: 1779, height: 1000, enlarged: true });
-    expect(photoTools.photoFrame(1599, 899, { ...centered, x: 100 })).toMatchObject({ x: 250.5, width: 1500, height: 1000 });
+  it('accepts the reported 1072 × 619 photo without enlarging it', () => {
+    expect(photoTools.photoFrame(1072, 619)).toMatchObject({ width: 1072, height: 619, enlarged: false });
+    expect(photoTools.photoFrame(1072, 619, { ...centered, x: 100 }))
+      .toMatchObject({ x: 143.5, width: 929, height: 619, enlarged: false });
+    expect(photoTools.photoFrame(850, 540)).toMatchObject({ width: 944, height: 600, enlarged: true });
     expect(photoTools.photoFrame(4000, 3000)).toMatchObject({ width: 2560, height: 1920 });
-    expect(() => photoTools.photoFrame(600, 400)).toThrow(/larger original/);
+    expect(() => photoTools.photoFrame(600, 400)).toThrow(/900 × 600 px after adjustment\. Choose a larger original/);
   });
   it('asks for review before enlarging a dropped photo and uploads only the approved crop', async () => {
     const source = new File(['source'], 'wide.jpg', { type: 'image/jpeg' });
     const crop = new File(['crop'], 'crop.jpg', { type: 'image/jpeg' });
     const prepare = vi.spyOn(photoTools, 'prepareProductPhoto').mockImplementation(async (file, position) => ({
-      file: position == null ? file : crop, naturalWidth: 1599, naturalHeight: 899, width: 1779, height: 1000, enlarged: true,
+      file: position == null ? file : crop, naturalWidth: 850, naturalHeight: 540, width: 944, height: 600, enlarged: true,
     }));
     const request = vi.spyOn(api, 'request').mockResolvedValue({} as never);
     render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={vi.fn()} onError={vi.fn()} />);
@@ -163,7 +164,7 @@ describe('Activity photo upload', () => {
     render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={refresh} onError={vi.fn()} />);
 
     const picker = screen.getByRole('button', { name: 'Choose photos' });
-    expect(picker).toHaveAccessibleDescription(/1500 × 1000 px.*continue without a cover photo/);
+    expect(picker).toHaveAccessibleDescription(/900 × 600 px.*1500 × 1000 px.*continue without a cover photo/);
     fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [small, cover] } });
     expect(await screen.findByText(/600 × 400 px/)).toBeVisible();
     expect(screen.getByLabelText('Replace')).toBeInTheDocument();
