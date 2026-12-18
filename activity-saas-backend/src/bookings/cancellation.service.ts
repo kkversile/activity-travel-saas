@@ -587,7 +587,7 @@ export class CancellationService {
   }
 
   async resolveWebsiteRefund(id: string, reference: string, failed: boolean) {
-    return this.refundTransition(null, id, failed ? 'FAIL' : 'CONFIRM', reference, 'Vendor Razorpay refund', failed ? undefined : RefundFunder.VENDOR);
+    return this.refundTransition(null, id, failed ? 'FAIL' : 'CONFIRM', reference, 'Vendor website payment refund', failed ? undefined : RefundFunder.VENDOR);
   }
 
   // The refund row doubles as a durable job. This pass never scans old manual refunds.
@@ -651,7 +651,7 @@ export class CancellationService {
       if (!automatic && !user && (refund.booking.channel !== 'VENDOR_WEBSITE' || !refund.websiteAttemptedAt))
         throw new NotFoundException('Website refund not found');
       if (user && refund.booking.channel === 'VENDOR_WEBSITE' && refund.status === RefundStatus.PENDING && refund.websiteAttemptedAt)
-        throw new ConflictException('Razorpay refund reconciliation is in progress.');
+        throw new ConflictException('Website payment refund reconciliation is in progress.');
       if (refund.booking.mockPayment && action==='CONFIRM' && refund.status===RefundStatus.CONFIRMED && value==='MOCK_AUTO') return refund;
       if (!refund.booking.mockPayment && value==='MOCK_AUTO') throw new ConflictException('A recorded payment reference is required');
       if (action === 'CONFIRM' && refund.status === RefundStatus.CONFIRMED) {

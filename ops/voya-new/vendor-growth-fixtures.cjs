@@ -1,5 +1,5 @@
 const { createServer } = require('node:http');
-const { createHmac, randomBytes } = require('node:crypto');
+const { createHash, createHmac, randomBytes } = require('node:crypto');
 const assert = require('node:assert/strict');
 
 const siteBase = 'http://127.0.0.1:3311/voya-new';
@@ -8,6 +8,11 @@ const hook = 'fixture-only-webhook-secret';
 const orders = new Map();
 const payments = new Map();
 const refunds = new Map();
+const dns = new Map();
+const cashfree = new Map();
+const payu = new Map();
+const merchantId = () => BigInt('0x' + randomBytes(8).toString('hex')).toString();
+const sha512 = fields => createHash('sha512').update(fields.join('|')).digest('hex');
 const published = [];
 const mail = new Map();
 const ids = (prefix) => prefix + randomBytes(8).toString('hex');
@@ -19,8 +24,75 @@ const program = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
+    const rawBody = Buffer.concat(chunks).toString();
+    const body = !rawBody ? {} : req.headers['content-type'] === 'application/x-www-form-urlencoded' ?
+      Object.fromEntries(new URLSearchParams(rawBody)) : JSON.parse(rawBody);
     const path = url.pathname;
+    if (path === '/web-fixture/dns') {
+      if (req.method === 'POST') {
+        dns.set(body.domain, body.records);
+        return response(200, {});
+      }
+      return response(200, dns.get(url.searchParams.get('domain')) ?? [[],[]]);
+    }
+    if (path.startsWith('/web-fixture/google/')) return response(200, {name:'QA Munnar place', rating:4.6, count:212});
+    if (path === '/web-fixture/suggest') return response(200, {description:'Book a guided sunrise trek in Munnar.', ai:true});
+    if (path.startsWith('/cashfree/pg/')) {
+      if (req.headers['x-client-id'] !== 'cashfree_fixture' || req.headers['x-client-secret'] !== 'fixture-cashfree-secret') return response(401, {});
+      assert.equal(req.headers['x-api-version'], '2026-01-01');
+      if (path === '/cashfree/pg/orders' && req.method === 'POST') {
+        assert.equal(req.headers['x-idempotency-key'], body.order_id);
+        assert.match(body.customer_details.customer_phone, /^9[0-9]{9}$/);
+        const row = { ...body, payment_session_id: 'session_' + body.order_id, payments: [], refunds: [] };
+        cashfree.set(row.order_id, row);
+        return response(200, row);
+      }
+      const [,id, operation] = path.match(/^\/cashfree\/pg\/orders\/([^/]+)(?:\/(payments|refunds))?$/) || [];
+      const row = cashfree.get(id);
+      if (!row) return response(404, { code: 'order_not_found' });
+      if (operation === 'payments') return response(200, row.payments);
+      if (operation === 'refunds') {
+        if (req.method === 'GET') return response(200, row.refunds);
+        assert.equal(req.headers['x-idempotency-key'], body.refund_id);
+        assert(!row.refunds.some(refund => refund.refund_id === body.refund_id));
+        const refund = { ...body, cf_refund_id: merchantId(), cf_payment_id: row.payments[0].cf_payment_id, refund_status: 'SUCCESS' };
+        row.refunds.push(refund);
+        return response(200, refund);
+      }
+    }
+    if (path === '/payu/merchant/postservice.php') {
+      if (body.key !== 'payu_fixture' || body.hash !== sha512([body.key, body.command, body.var1, 'fixture-payu-salt'])) return response(200, {status: 0});
+      if (body.command === 'verify_payment') return response(200, { status: 1,
+        transaction_details: { [body.var1]: payu.get(body.var1)?.payment ?? { status: 'Not Found' } } });
+      const row = [...payu.values()].find(item => item.payment.mihpayid === body.var1);
+      assert(row);
+      if (body.command === 'check_action_status') return response(200, { status: 1,
+        transaction_details: { [body.var1]: Object.fromEntries(row.refunds.map(refund => [refund.request_id, refund])) } });
+      if (body.command === 'cancel_refund_transaction') {
+        assert(!row.refunds.some(refund => refund.token === body.var2));
+        const request_id = merchantId();
+        row.refunds.push({ request_id, token: body.var2, amt: body.var3, action: 'refund', status: 'success' });
+        return response(200, { status: 1, request_id });
+      }
+    }
+    if (path === '/test/cashfree/capture') {
+      const row = cashfree.get(body.order);
+      assert(row);
+      row.payments.push({ order_id: body.order, cf_payment_id: merchantId(), payment_status: 'SUCCESS',
+        payment_amount: row.order_amount, payment_currency: 'INR' });
+      return response(200, {});
+    }
+    if (path === '/test/payu/capture') {
+      const fields = body.fields;
+      const salt = 'fixture-payu-salt';
+      assert.equal(fields.hash, sha512([fields.key, fields.txnid, fields.amount, fields.productinfo, fields.firstname,
+        fields.email, ...Array(10).fill(''), salt]));
+      payu.set(fields.txnid, { refunds: [], payment: { mihpayid: merchantId(), txnid: fields.txnid,
+        amt: fields.amount, net_amount_debit: fields.amount, status: 'success', unmappedstatus: 'captured' } });
+      const result = { ...fields, status: 'success' };
+      result.hash = sha512([salt, result.status, ...Array(10).fill(''), result.email, result.firstname, result.productinfo, result.amount, result.txnid, result.key]);
+      return response(200, result);
+    }
     if (path.startsWith('/razorpay') && req.headers.authorization !== 'Basic ' + Buffer.from('rzp_test_fixture:' + secret).toString('base64')) return response(401, {});
     if (path === '/razorpay/v1/orders') {
       if (req.method === 'GET') return response(200, { items: [...orders.values()] });

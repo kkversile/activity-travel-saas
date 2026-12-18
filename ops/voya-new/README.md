@@ -58,6 +58,12 @@ requests from Support tickets. Finance sees payment tickets.
   `https://demo.dhisoft.in/voya` and the shared address is `/voya/site/<slug>`.
 - A workspace owner connects their vendor-owned Razorpay key ID and secrets in My
   website. Add the displayed webhook to that merchant account for `payment.captured`.
+  The owner can alternatively connect Cashfree with their client ID and secret, or PayU
+  with their merchant key and salt. Each connection uses the selected test or live
+  environment. Allow the storefront hostname in the Cashfree merchant dashboard.
+  PayU must be able to POST to the HTTPS portal at
+  `/voya/api/storefront/payu/<gateway-id>/return`. Existing orders and refunds keep
+  their original merchant connection after switching providers.
   Enable automatic capture in Razorpay. Set `VENDOR_WEBSITE_ALLOW_LIVE_PAYMENTS=true`
   only for an environment approved to accept live transactions. Confirmed website
   cancellations use the original merchant account and the saved booking policy.
@@ -105,6 +111,29 @@ requests from Support tickets. Finance sees payment tickets.
   `VENDOR_SOCIAL_AI_ENABLED=true` and `GROQ_API_KEY` are configured. AI drafts
   always require review.
 
+### Vendor website addresses
+
+Set `VENDOR_WEBSITE_FRONTEND_INDEX` to the absolute deployed frontend `index.html`
+and `VENDOR_WEBSITE_DOMAIN` to the base domain for free websites. Point
+`*.<base domain>` and `sites.<base domain>` at the storefront edge. The example
+`Caddyfile.vendor-websites` runs on a separate listener or host from the main
+portal web server. When that edge is on a separate host, adjust the API upstream
+and mount or sync the published frontend assets. The API must remain private to
+the portal and the edge. Caddy obtains certificates only for published vendor
+subdomains and custom domains that have both the requested CNAME and ownership TXT
+record. Set `VOYA_WEBSITE_ACME_EMAIL` on the edge. Without this setup, the shared
+`/voya/site/<slug>` URL continues to work.
+
+Use `GOOGLE_PLACES_API_KEY` for server-side rating and review counts and
+`GOOGLE_MAPS_EMBED_PUBLIC_KEY` for embedded maps. Restrict the public key to
+the Maps Embed API and the published storefront origins. Set
+`VENDOR_WEBSITE_AI_ENABLED=true` with `GROQ_API_KEY` for SEO suggestions.
+Use `VENDOR_WEBSITE_AI_PROVIDER=openai` to use the portal's `OPENAI_API_KEY`
+and `OPENAI_MODEL`. The suggestion uses only the public business name, city
+and selected activity names.
+Without AI configuration, the editor uses a suggestion drawn from the verified
+business profile and selected activities.
+
 ### Isolated acceptance
 
 Apply the migrations to `voya_new_local`, start fixture providers with
@@ -115,6 +144,14 @@ Apply the migrations to `voya_new_local`, start fixture providers with
 seeding an instant QA product. Fixture settings are rejected in production and outside
 the dedicated acceptance database. The acceptance run uses synthetic accounts and
 does not contact live providers.
+
+The seeded Sunrise Trek can exercise the website without the extra growth QA product.
+Run `node --env-file=.env scripts/verify-midnight-website.cjs RAZORPAY` from
+the backend, then repeat for `CASHFREE` and `PAYU`. With the website domain
+and built index configured, the script also checks DNS ownership and public metadata.
+It checks merchant capture, duplicate callbacks, cancellation and refund using the
+loopback providers. Use real sandbox merchant accounts and a publicly reachable
+HTTPS callback to verify provider-hosted checkout before production activation.
 
 - [Razorpay Standard Checkout](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps)
 - [Meta Page publishing](https://developers.facebook.com/docs/graph-api/reference/page/feed/)

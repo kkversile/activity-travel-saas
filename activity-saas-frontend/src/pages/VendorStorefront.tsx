@@ -1,5 +1,5 @@
+import StorefrontLayout, { type StorefrontActivity, type StorefrontContent } from './StorefrontLayout';
 import { useAppUpdateBlock } from '../updates/updateBlockers';
-import { GuestFeedback, type Feedback } from './GuestFeedback';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
 import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
@@ -8,8 +8,11 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { API_BASE } from '../api';
 import { ErrorBox, Loading, money } from '../components/Ui';
 
-type Product = { reviews?: Feedback[]; id: string; name: string; city?: string; summary?: string; imageId?: string };
-type Site = { name: string; tagline: string; about: string; description: string; template: string; colour: string; payments: 'TEST' | 'LIVE' | null; products: Product[] };
+type Product = StorefrontActivity;
+type Google = { name?: string; rating?: number; count?: number; url?: string };
+type Provider = 'RAZORPAY' | 'CASHFREE' | 'PAYU';
+const paymentNames: Record<Provider, string> = { RAZORPAY: 'Razorpay', CASHFREE: 'Cashfree', PAYU: 'PayU' };
+type Site = StorefrontContent & { provider?: Provider; payments: 'TEST' | 'LIVE' | null; title?: string };
 type Slot = { id: string; ratePlanId: string; title: string; time?: string; timezone: string; available: number; unit: string; travellers: string[]; ticketAgeBands?: TicketAgeBand[]; groupPricing?: boolean; minPax: number; maxPax: number };
 type Question = { code: string; label: string; type: 'TEXT' | 'NUMBER' | 'BOOLEAN' | 'SELECT'; required: boolean; options?: string[]; appliesPerTraveller: boolean };
 type Quote = { amount: number; pickup?: PickupOffer; pickupOption?: PickupOption; pickupPostalCode?: string; pickupIssue?: string; pickupFee?: string; ticketMrp?: string; ticketAmount?: string; currency: string; context: string; policy: Policy[]; requiresPickup: boolean; questions: Question[];
@@ -19,6 +22,7 @@ type Policy = { preset?: string; rules?: { noticeMinutes: number; refundPct: num
   minDaysBefore?: number; maxDaysBefore?: number | null; chargeType?: string; chargeValue?: string };
 type Guest = { reviewWhatsApp?: boolean; travellerType: string; fullName: string; age: string; phone: string; heightCm: string; weightKg: string; canSwim: string; answers: Record<string, unknown> };
 type Order = { id: string; statusToken: string; status: string; amount: number; currency: string; keyId?: string; providerOrderId?: string;
+  provider?: Provider; mode?: 'TEST' | 'LIVE'; paymentSession?: string; payu?: { url: string; fields: Record<string, string> };
   booking?: { bookingCode: string; status: string } | null;
   weather?: { id: string; reason: string; refundAllowed: boolean } | null;
   cancellation?: { financialState: string; refundEntitlement: string } | null };
@@ -54,6 +58,26 @@ function loadRazorpay() {
     document.head.appendChild(script);
   });
   return loadingRazorpay;
+}
+
+type Cashfree = (options: { mode: 'sandbox' | 'production' }) => {
+  checkout(options: { paymentSessionId: string; redirectTarget: '_modal' }): Promise<{ error?: { message?: string } }>;
+};
+let loadingCashfree: Promise<Cashfree> | undefined;
+function loadCashfree() {
+  const sdk = () => (window as Window & { Cashfree?: Cashfree }).Cashfree;
+  const loaded = sdk();
+  if (loaded) return Promise.resolve(loaded);
+  if (!loadingCashfree) loadingCashfree = new Promise<Cashfree>((resolve, reject) => {
+    const script = document.createElement('script');
+    const fail = () => { loadingCashfree = undefined; script.remove(); reject(new Error('Cashfree checkout could not be loaded. Try again.')); };
+    script.src = 'https://sdk.cashfree.com/js/v3/cashfree.js';
+    script.async = true;
+    script.onload = () => sdk() ? resolve(sdk()!) : fail();
+    script.onerror = fail;
+    document.head.appendChild(script);
+  });
+  return loadingCashfree;
 }
 
 function QuestionField({ question, value, onChange }: { question: Question; value: unknown; onChange: (value: unknown) => void }) {
@@ -109,7 +133,8 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
   const assignedTicket = (age: string) => age === '' ? undefined : ticketForAge(ageBands, Number(age));
   function changeOrder(saved: Order) {
     setOrder(saved);
-    try { sessionStorage.setItem(storageKey, JSON.stringify(saved)); } catch { /* The current tab can still check payment. */ }
+    const { payu: _payu, ...persisted } = saved;
+    try { sessionStorage.setItem(storageKey, JSON.stringify(persisted)); } catch { /* The current tab can still check payment. */ }
   }
   useEffect(() => {
     if (!day) return;
@@ -158,6 +183,30 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
     setQuote(current);
     return current;
   }
+  const merchant = paymentNames[site.provider ?? 'RAZORPAY'];
+  const [paymentPhone, setPaymentPhone] = useState('');
+  async function openPayment(saved: Order) {
+    if (saved.provider === 'CASHFREE' && saved.paymentSession) {
+      const cashfree = await loadCashfree();
+      const result = await cashfree({ mode: saved.mode === 'LIVE' ? 'production' : 'sandbox' })
+        .checkout({ paymentSessionId: saved.paymentSession, redirectTarget: '_modal' });
+      if (result.error) setError(result.error.message || 'Cashfree checkout closed. Check your payment status.');
+      changeOrder(await request<Order>('/checkout/' + saved.id + '/refresh', {}, saved.statusToken));
+      return;
+    }
+    if (saved.provider === 'PAYU') return; // The PayU form below opens on the guest's next click.
+    if (!saved.providerOrderId || !saved.keyId) return;
+    const Razorpay = await loadRazorpay();
+    const gateway = new Razorpay({ key: saved.keyId, order_id: saved.providerOrderId, amount: saved.amount, currency: saved.currency,
+      name: site.name, description: product.name, prefill: { name: guests[0].fullName, email },
+      handler: (proof: RazorpayResponse) => {
+        void request<Order>('/checkout/' + saved.id + '/verify', { providerPaymentId: proof.razorpay_payment_id, signature: proof.razorpay_signature }, saved.statusToken)
+          .then(changeOrder).catch(cause => setError(cause.message));
+      },
+    });
+    gateway.on('payment.failed', () => setError('Payment failed. You can retry in Razorpay or wait for the hold to expire.'));
+    gateway.open();
+  }
   async function pay(event: FormEvent) {
     event.preventDefault();
     if (!slot || busy) return;
@@ -172,20 +221,11 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
       if (current.context !== quote.context) { setAccepted(false); setError('The price or terms changed. Review the new quote.'); return; }
       if (current.pickupIssue) { setError(current.pickupIssue); return; }
       if (current.guestIssues?.length) { setError(current.guestIssues[0].message); return; }
-      const Provider = await loadRazorpay();
       const saved = await request<Order>(path + '/checkout', { ...selection(), customerName: guests[0].fullName, customerEmail: email,
-        expectedContext: current.context, acceptPolicy: accepted, attempt: attempt.current });
+        expectedContext: current.context, acceptPolicy: accepted, attempt: attempt.current,
+        ...(site.provider && site.provider !== 'RAZORPAY' && { paymentPhone }) });
       changeOrder(saved);
-      if (!saved.providerOrderId || !saved.keyId) return;
-      const gateway = new Provider({ key: saved.keyId, order_id: saved.providerOrderId, amount: saved.amount, currency: saved.currency,
-        name: site.name, description: product.name, prefill: { name: guests[0].fullName, email },
-        handler: (proof: RazorpayResponse) => {
-          void request<Order>('/checkout/' + saved.id + '/verify', { providerPaymentId: proof.razorpay_payment_id, signature: proof.razorpay_signature }, saved.statusToken)
-            .then(changeOrder).catch(cause => setError(cause.message));
-        },
-      });
-      gateway.on('payment.failed', () => setError('Payment failed. You can retry in Razorpay or wait for the hold to expire.'));
-      gateway.open();
+      await openPayment(saved);
     } catch (cause) { setError((cause as Error).message); }
     finally { setBusy(false); }
   }
@@ -248,6 +288,30 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
       {!pending(order) && !order.booking && <button type="button" onClick={() => { setOrder(undefined); setAccepted(false); attempt.current = crypto.randomUUID();
         try { sessionStorage.removeItem(storageKey); } catch { /* Start again in the current tab. */ }
       }}>Start again</button>}
+      {order.status === 'AWAITING_PAYMENT' && order.payu &&
+        <button type="button" onClick={() => {
+          const hosted = order.payu!;
+          const form = document.createElement('form');
+          form.method = 'POST';
+          form.action = hosted.url;
+          form.target = '_blank';
+          form.rel = 'noopener';
+          for (const [name, value] of Object.entries(hosted.fields)) {
+            const field = document.createElement('input');
+            field.type = 'hidden';
+            field.name = name;
+            field.value = value;
+            form.append(field);
+          }
+          document.body.append(form);
+          form.submit();
+          form.remove();
+        }}>Continue to PayU</button>}
+      {order.status === 'AWAITING_PAYMENT' && order.provider === 'CASHFREE' && order.paymentSession &&
+        <button type="button" disabled={busy} onClick={() => {
+          setBusy(true);
+          void openPayment(order).catch(error => setError(error.message)).finally(() => setBusy(false));
+        }}>Open Cashfree checkout</button>}
     </div> : <>
       <label>Activity date<SharedDatePicker ariaLabel="Activity date" placeholder="Activity date" required min={today()} value={day} onChange={nextDate => {
         setDay(nextDate); setSlotIndex(''); setSlots([]); setQuote(undefined); setAccepted(false); setError('');
@@ -280,6 +344,9 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
           {index > 0 && <button type="button" onClick={() => { setGuests(items => items.filter((_, i) => i !== index)); setAccepted(false); }}>Remove guest</button>}
         </fieldset>)}
         <button type="button" disabled={guests.length >= Math.min(24, guestLimit)} onClick={() => { setGuests(items => [...items, guest(slot.travellers[0] || 'ADULT')]); setAccepted(false); }}>Add guest</button>
+        {site.provider && site.provider !== 'RAZORPAY' && <label>Mobile for payment
+          <input type="tel" required pattern="(?:[+]91)?[6-9][0-9]{9}" maxLength={13} value={paymentPhone}
+            onChange={event => setPaymentPhone(event.target.value)} /></label>}
         <label>Email<input type="email" required maxLength={254} value={email} onChange={event => setEmail(event.target.value)} /></label>
         {quote?.requiresPickup && <fieldset><legend>Pickup details</legend>
           {quote.pickup && <PickupAreaChoice offer={quote.pickup} currency={quote.currency} option={pickupOption} postalCode={pickup.postalCode}
@@ -300,13 +367,14 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
           {quote.policy.map((policy, index) => <PolicyText policy={policy} key={index} />)}
           <label className="storefront-check"><input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)} />I accept the cancellation policy</label>
         </div>}
-        <button type="submit" disabled={busy}>{busy ? 'Checking…' : quote && accepted && hasCurrentPickupPrice ? 'Pay with Razorpay' : 'Review price and policy'}</button>
+        <button type="submit" disabled={busy}>{busy ? 'Checking…' : quote && accepted && hasCurrentPickupPrice ? 'Pay with ' + merchant : 'Review price and policy'}</button>
       </>}
     </>}
   </form>;
 }
 
 export default function VendorStorefront({ slug }: { slug: string }) {
+  const [google, setGoogle] = useState<Google | null>();
   const [site, setSite] = useState<Site>();
   const [selected, setSelected] = useState('');
   const [error, setError] = useState('');
@@ -315,7 +383,28 @@ export default function VendorStorefront({ slug }: { slug: string }) {
     request<Site>('/sites/' + encodeURIComponent(slug)).then(value => {
       if (!active) return;
       setSite(value);
-      document.title = value.name + ' · Book activities';
+      document.title = value.title || value.name + ' · Book activities';
+      const meta = document.querySelector<HTMLMetaElement>('meta[name="description"]') || document.createElement('meta');
+      meta.name = 'description';
+      meta.content = value.description || value.tagline;
+      if (!meta.isConnected) document.head.appendChild(meta);
+      if (value.placeId) void request<Google | null>('/sites/' + encodeURIComponent(slug) + '/google')
+        .then(data => { if (active) setGoogle(data); }).catch(() => { if (active) setGoogle(null); });
+      if (crypto.randomUUID) {
+        let visitor: string = crypto.randomUUID();
+        try {
+          const key = 'voya-visit-' + slug;
+          const previous = localStorage.getItem(key);
+          if (previous && /^[a-f0-9-]{36}$/.test(previous)) visitor = previous;
+          else localStorage.setItem(key, visitor);
+        } catch { /* Storage can be unavailable in private browsing. */ }
+        let source = new URLSearchParams(location.search).get('utm_source') || '';
+        if (!source && document.referrer) {
+          const referrer = new URL(document.referrer);
+          if (referrer.origin !== location.origin) source = referrer.hostname.replace(/^www\./, '');
+        }
+        void request('/sites/' + encodeURIComponent(slug) + '/visits', { visitor, source: source.slice(0,100) }).catch(() => {});
+      }
     }).catch(cause => { if (active) setError(cause.message); });
     return () => { active = false; };
   }, [slug]);
@@ -325,21 +414,10 @@ export default function VendorStorefront({ slug }: { slug: string }) {
     }
   }, [site]);
   if (!site) return <main className="storefront">{error ? <ErrorBox error={error} /> : <Loading text="Loading activities…" />}</main>;
-  return <main className={'storefront storefront-' + site.template.toLowerCase()}>
-    <header className="storefront-head" style={{ borderColor: site.colour }}><p>Activities &amp; experiences</p><h1>{site.name}</h1>{site.tagline && <p>{site.tagline}</p>}</header>
-    {site.about && <p className="storefront-about">{site.about}</p>}
-    {site.payments === 'TEST' && <p className="storefront-notice">Test checkout. Payments use Razorpay test mode.</p>}
-    {!site.payments && <p className="storefront-notice">Online payment is currently unavailable.</p>}
-    <div className="storefront-products">
-      {!site.products.length && <p>No activities are available right now.</p>}
-      {site.products.map(item => <article key={item.id} id={`activity-${item.id}`} className="storefront-card">
-        {item.imageId && <img src={API_BASE + '/files/public/' + item.imageId + '/content'} alt="" loading="lazy" />}
-        <div className="storefront-card-content"><h2>{item.name}</h2>{item.city && <p className="muted">{item.city}</p>}{item.summary && <p>{item.summary}</p>}
-          <GuestFeedback reviews={item.reviews} />
-          {site.payments && <button type="button" aria-expanded={selected === item.id} onClick={() => setSelected(value => value === item.id ? '' : item.id)}>Check availability</button>}
-          {selected === item.id && <Checkout key={slug + item.id} slug={slug} site={site} product={item} />}
-        </div>
-      </article>)}
-    </div>
+  return <main>
+    <StorefrontLayout site={site} google={google} canBook={!!site.payments} activeId={selected}
+      testGateway={site.payments === 'TEST' ? paymentNames[site.provider ?? 'RAZORPAY'] : undefined}
+      onSelect={id => setSelected(value => value === id ? '' : id)}
+      renderCheckout={item => <Checkout key={slug + item.id} slug={slug} site={site} product={item} />} />
   </main>;
 }

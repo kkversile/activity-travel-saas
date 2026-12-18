@@ -14,9 +14,11 @@ import { RazorpayGateway, type RazorpayPayment, digestHmac, safeStringEquals } f
 import { WebsiteService } from './website.service';
 import { WebsiteManageLinksService } from './website-manage-links.service';
 
-type GuestOrder = { dto: BookingPreviewDto; name: string; email: string; productId: string; context: string };
+import { gatewayFor, merchantPhone, payuCheckout, payuReturnHash } from './website-payment-gateways';
+
+type GuestOrder = { dto: BookingPreviewDto; name: string; email: string; productId: string; context: string; paymentPhone?: string };
 type CheckoutInput = BookingPreviewDto & {
-  customerName: string; customerEmail: string; expectedContext: string; acceptPolicy: boolean; attempt: string;
+  customerName: string; customerEmail: string; expectedContext: string; acceptPolicy: boolean; attempt: string; paymentPhone?: string;
 };
 const secret = () => process.env.JWT_SECRET!;
 const checkoutToken = (id: string) => digestHmac(secret(), 'vendor-website-checkout:' + id);
@@ -32,7 +34,6 @@ export class WebsiteCheckoutService {
     private readonly cancellations: CancellationService, private readonly weather: WeatherReschedulingService,
     private readonly manageLinks: WebsiteManageLinksService) {}
 
-  private gateway(row: VendorWebsiteGateway) { return new RazorpayGateway({ keyId: row.keyId, secret: decryptSecret(row.secret) }); }
   private async lock(tx: Prisma.TransactionClient, id: string) {
     await tx.$queryRaw`SELECT "id" FROM "VendorWebsiteOrder" WHERE "id" = ${id} FOR UPDATE`;
     return tx.vendorWebsiteOrder.findUniqueOrThrow({ where: { id } });
@@ -56,11 +57,11 @@ export class WebsiteCheckoutService {
   }
 
   async create(slug: string, productId: string, input: CheckoutInput) {
-    const { attempt, customerName, customerEmail, expectedContext, acceptPolicy, ...dto } = input;
+    const { attempt, customerName, customerEmail, expectedContext, acceptPolicy, paymentPhone, ...dto } = input;
     if (!acceptPolicy || !customerName.trim()) throw new BadRequestException('Enter the guest name and accept the cancellation policy.');
     const name = customerName.trim();
     const email = customerEmail.trim().toLowerCase();
-    const requestKey = fingerprint({ productId, dto, name, email, expectedContext });
+    const requestKey = fingerprint({ productId, dto, name, email, expectedContext, ...(paymentPhone && { paymentPhone }) });
     const site = await this.sites.published(slug);
     const existing = await this.db.vendorWebsiteOrder.findUnique({ where: { tenantId_attempt: { tenantId: site.tenantId, attempt } }, include: { gateway: true } });
     if (existing) return this.retry(existing, requestKey);
@@ -78,6 +79,8 @@ export class WebsiteCheckoutService {
         const pending = await tx.vendorWebsiteOrder.count({ where: { tenantId: site.tenantId,
           status: { in: ['CREATING', 'AWAITING_PAYMENT'] }, expiresAt: { gt: new Date() } } });
         if (pending >= 40) throw new ServiceUnavailableException('Checkout is busy. Try again shortly.');
+        if (gateway.provider !== 'RAZORPAY') merchantPhone({ name, email, phone: paymentPhone });
+        if (gateway.provider === 'PAYU' && email.includes('|')) throw new BadRequestException('Enter an email address without pipe characters.');
         const checked = await this.bookings.websiteQuote(tx, site.tenantId, productId, dto);
         if (checked.context !== expectedContext) throw new ConflictException('Price or terms changed. Review the current quote.');
         this.bookings.websiteGuestDetails(checked, dto);
@@ -86,7 +89,7 @@ export class WebsiteCheckoutService {
         const order = await tx.vendorWebsiteOrder.create({ data: {
           id, tenantId: site.tenantId, gatewayId: gateway.id, amount: checked.amount, currency: checked.currency,
           holdId: hold.id, attempt, fingerprint: requestKey, quoteId: randomUUID(), expiresAt,
-          checkout: encryptSecret(JSON.stringify({ dto, name, email, productId, context: expectedContext } satisfies GuestOrder)),
+          checkout: encryptSecret(JSON.stringify({ dto, name, email, productId, context: expectedContext, paymentPhone } satisfies GuestOrder)),
         } });
         return { order, gateway };
       }, { timeout: 15000 });
@@ -99,26 +102,38 @@ export class WebsiteCheckoutService {
     }
     const { order, gateway } = reserved;
     try {
-      const provider = await this.gateway(gateway).order(id, order.amount);
-      const saved = await this.db.vendorWebsiteOrder.update({ where: { id }, data: { providerOrderId: provider.id, status: 'AWAITING_PAYMENT' } });
-      return this.projection(saved, gateway.keyId);
-    } catch {
+      const provider = await gatewayFor(gateway).order(order, { name, email, phone: paymentPhone });
+      const saved = await this.db.vendorWebsiteOrder.update({ where: { id }, data: { providerOrderId: provider.id, paymentSession: provider.session, status: 'AWAITING_PAYMENT' } });
+      return this.projection(saved, gateway);
+    } catch (error) {
       await this.closeUnpaid(id, 'FAILED');
-      throw new ServiceUnavailableException('A Razorpay order could not be opened. Start a new checkout.');
+      if (error instanceof BadRequestException) throw error;
+      throw new ServiceUnavailableException('The payment gateway could not open an order. Start a new checkout.');
     }
   }
 
   private retry(order: VendorWebsiteOrder & { gateway: VendorWebsiteGateway }, expected: string) {
     if (order.fingerprint !== expected) throw new ConflictException('Start a new checkout for a changed booking.');
     if (order.status === 'CREATING') throw new ConflictException('The payment order is being created. Try again shortly.');
-    return this.projection(order, order.gateway.keyId);
+    return this.projection(order, order.gateway);
   }
 
-  private projection(order: VendorWebsiteOrder, keyId?: string) {
+  private projection(order: VendorWebsiteOrder, gateway?: VendorWebsiteGateway) {
     const payable = order.status === 'AWAITING_PAYMENT' && order.expiresAt > new Date();
+    let data;
+    if (payable && gateway && order.providerOrderId) {
+      data = { provider: gateway.provider, providerOrderId: order.providerOrderId,
+        ...(gateway.provider === 'RAZORPAY' && { keyId: gateway.keyId }),
+        ...(gateway.provider === 'CASHFREE' && { paymentSession: order.paymentSession, mode: gateway.mode }) };
+      if (gateway.provider === 'PAYU') {
+        const customer = JSON.parse(decryptSecret(order.checkout)) as GuestOrder;
+        Object.assign(data, { payu: payuCheckout(gateway, order.providerOrderId, order.amount,
+          { name: customer.name, email: customer.email, phone: customer.paymentPhone }) });
+      }
+    }
     return { id: order.id, statusToken: checkoutToken(order.id), amount: order.amount, currency: order.currency,
       expiresAt: order.expiresAt, status: !payable && order.status === 'AWAITING_PAYMENT' ? 'EXPIRED' : order.status,
-      ...(payable && keyId ? { providerOrderId: order.providerOrderId, keyId } : {}) };
+      ...data };
   }
 
   private async authorized(id: string, token?: string) {
@@ -162,12 +177,12 @@ export class WebsiteCheckoutService {
 
   async verify(id: string, token: string | undefined, input: { providerPaymentId: string; signature: string }) {
     const order = await this.authorized(id, token);
-    if (!order.providerOrderId || !paymentIdPattern.test(input.providerPaymentId) ||
+    if (order.gateway.provider !== 'RAZORPAY' || !order.providerOrderId || !paymentIdPattern.test(input.providerPaymentId) ||
         !safeStringEquals(digestHmac(decryptSecret(order.gateway.secret), order.providerOrderId + '|' + input.providerPaymentId), input.signature)) {
       throw new UnauthorizedException('Payment signature is invalid.');
     }
     if (!order.bookingId) {
-      const payment = await this.gateway(order.gateway).payment(input.providerPaymentId);
+      const payment = await new RazorpayGateway({keyId: order.gateway.keyId, secret: decryptSecret(order.gateway.secret)}).payment(input.providerPaymentId);
       await this.confirm(order, payment);
     }
     return this.status(id, token);
@@ -175,20 +190,48 @@ export class WebsiteCheckoutService {
 
   async webhook(gatewayId: string, signature: string | undefined, raw: Buffer | undefined) {
     const gateway = await this.db.vendorWebsiteGateway.findUnique({ where: { id: gatewayId } });
-    if (!gateway || !signature || !raw || !safeStringEquals(digestHmac(decryptSecret(gateway.webhookKey), raw), signature)) {
+    if (!gateway || gateway.provider !== 'RAZORPAY' || !signature || !raw || !safeStringEquals(digestHmac(decryptSecret(gateway.webhookKey), raw), signature)) {
       throw new UnauthorizedException('Webhook signature is invalid.');
     }
     const event = JSON.parse(raw.toString('utf8')) as { event?: string; payload?: { payment?: { entity?: RazorpayPayment } } };
     const record = event.payload?.payment?.entity;
     if (event.event !== 'payment.captured' || !record?.id || !paymentIdPattern.test(record.id)) return { received: true };
     const order = await this.db.vendorWebsiteOrder.findFirst({ where: { gatewayId, providerOrderId: record.order_id } });
-    if (order && !order.bookingId) await this.confirm(order, await this.gateway(gateway).payment(record.id));
+    if (order && !order.bookingId) await this.confirm(order, await new RazorpayGateway({keyId: gateway.keyId, secret: decryptSecret(gateway.secret)}).payment(record.id));
     return { received: true };
+  }
+
+  private async reconcile(order: VendorWebsiteOrder & {gateway: VendorWebsiteGateway}) {
+    if (!order.providerOrderId || order.providerPaymentId) return;
+    const { items } = await gatewayFor(order.gateway).payments(order.providerOrderId);
+    const payment = items.find(item => ['captured', 'refunded'].includes(item.status));
+    if (payment) await this.confirm(order, payment);
+  }
+
+  async refresh(id: string, token?: string) {
+    const order = await this.authorized(id, token);
+    const claimed = await this.db.vendorWebsiteOrder.updateMany({ where: {
+      id, providerPaymentId: null, updatedAt: { lt: new Date(Date.now() - 5000) },
+    }, data: { updatedAt: new Date() } });
+    if (claimed.count) await this.reconcile(order);
+    return this.status(id, token);
+  }
+
+  async payuReturn(id: string, body: Record<string, unknown> | undefined) {
+    const gateway = await this.db.vendorWebsiteGateway.findUnique({ where: { id } });
+    if (!body || !gateway || gateway.provider !== 'PAYU') throw new NotFoundException();
+    const fields = Object.fromEntries(Object.entries(body).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    if (fields.key !== gateway.keyId || !fields.txnid || !fields.hash || !safeStringEquals(payuReturnHash(gateway, fields), fields.hash)) {
+      throw new UnauthorizedException('Invalid PayU response.');
+    }
+    const order = await this.db.vendorWebsiteOrder.findFirst({ where: { gatewayId: id, providerOrderId: fields.txnid }, include: { gateway: true } });
+    if (order) await this.reconcile(order);
+    return 'Return to your original booking tab to check the payment and booking status.';
   }
 
   private async confirm(order: VendorWebsiteOrder, payment: RazorpayPayment) {
     if (!['captured', 'refunded'].includes(payment.status) || payment.order_id !== order.providerOrderId || payment.amount !== order.amount ||
-        payment.currency !== order.currency || !paymentIdPattern.test(payment.id)) return;
+        payment.currency !== order.currency || !/^(?:pay_[a-zA-Z0-9]+|(?:cf|pu)_\d{1,30})$/.test(payment.id)) return;
     try {
       await this.db.$transaction(async tx => {
         const current = await this.lock(tx, order.id);
@@ -248,8 +291,7 @@ export class WebsiteCheckoutService {
         orderBy: { updatedAt: 'asc' }, take: 8, include: { gateway: true } });
       for (const order of openOrders) {
         try {
-          const payment = (await this.gateway(order.gateway).payments(order.providerOrderId!)).items.find(item => ['captured', 'refunded'].includes(item.status));
-          if (payment) await this.confirm(order, payment);
+          await this.reconcile(order);
         } catch { this.log.warn('Could not check website order ' + order.id); }
         await this.db.vendorWebsiteOrder.updateMany({ where: { id: order.id, status: 'AWAITING_PAYMENT' }, data: { updatedAt: new Date() } });
       }
@@ -257,12 +299,20 @@ export class WebsiteCheckoutService {
         orderBy: { expiresAt: 'asc' }, take: 10, include: { gateway: true } });
       for (const order of expired) {
         try {
-          if (order.providerOrderId) {
-            const payment = (await this.gateway(order.gateway).payments(order.providerOrderId)).items.find(item => ['captured', 'refunded'].includes(item.status));
-            if (payment) { await this.confirm(order, payment); continue; }
-          }
+          await this.reconcile(order);
         } catch { this.log.warn('Could not reconcile website order ' + order.id); }
         await this.closeUnpaid(order.id, 'EXPIRED');
+      }
+      // Hosted gateways can finish after a slot hold expires. Check for late captures and refund them.
+      const late = await this.db.vendorWebsiteOrder.findMany({ where: {
+        status: 'EXPIRED', providerOrderId: { not: null }, providerPaymentId: null,
+        gateway: { provider: { in: ['CASHFREE', 'PAYU'] } },
+        expiresAt: { gt: new Date(now.getTime() - 86400000) }, updatedAt: { lt: new Date(now.getTime() - 600000) },
+      }, orderBy: { updatedAt: 'asc' }, take: 8, include: { gateway: true } });
+      for (const order of late) {
+        try { await this.reconcile(order); }
+        catch { this.log.warn('Could not reconcile expired website order ' + order.id); }
+        await this.db.vendorWebsiteOrder.updateMany({ where: { id: order.id, status: 'EXPIRED' }, data: { updatedAt: new Date() } });
       }
       const stale = await this.db.vendorWebsiteOrder.findMany({ where: { status: 'REFUNDING',
         updatedAt: { lt: new Date(now.getTime() - 90_000) } }, take: 10, include: { gateway: true } });
@@ -278,11 +328,11 @@ export class WebsiteCheckoutService {
     const updated = await this.db.vendorWebsiteOrder.updateMany({ where: { id: order.id, status: order.status,
       updatedAt: order.updatedAt }, data: { status: 'REFUNDING', updatedAt: new Date() } });
     if (!updated.count) return;
-    const gateway = this.gateway(order.gateway);
+    const gateway = gatewayFor(order.gateway);
     try {
-      const prior = (await gateway.refunds(order.providerPaymentId)).items.find(row => row.receipt === order.id || row.id === order.providerRefundId);
+      const prior = (await gateway.refunds(order.providerOrderId!, order.providerPaymentId)).items.find(row => row.receipt === order.id || row.id === order.providerRefundId);
       // After an interrupted refund, reconcile by receipt. Issuing a second refund could duplicate an accepted request.
-      const refund = prior ?? (order.status === 'REFUND_REQUIRED' ? await gateway.refund(order.providerPaymentId, order.amount, order.id) : null);
+      const refund = prior ?? (order.status === 'REFUND_REQUIRED' ? await gateway.refund(order.providerOrderId!, order.providerPaymentId, order.amount, order.id) : null);
       const status = !refund || refund.status === 'failed' ? 'REFUND_REVIEW' : refund.status === 'processed' ? 'REFUNDED' : 'REFUNDING';
       await this.db.vendorWebsiteOrder.update({ where: { id: order.id }, data: { status, providerRefundId: refund?.id } });
     } catch {
