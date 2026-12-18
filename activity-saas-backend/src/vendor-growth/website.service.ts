@@ -14,7 +14,10 @@ import { growthTestOrigin, ProviderFailure, storefrontBase } from './growth-prov
 import { gatewayNames, type GatewayInput, websitePaymentGateway } from './website-payment-gateways';
 import { WebsitePriceParityService } from './website-price-parity.service';
 
+export const websiteSections = ['activities', 'about', 'contact', 'faq', 'policies'] as const;
+export type WebsiteSection = typeof websiteSections[number];
 export type SiteDraft = {
+  heroIntro?: string; heroProductId?: string | null; sectionOrder?: WebsiteSection[];
   slug: string; template: 'Adventure' | 'Classic' | 'Minimal'; colour: string;
   logo?: string; contact?: string; faq?: string; policies?: string; whatsapp?: boolean;
   phone?: string; google?: boolean; placeId?: string;
@@ -22,7 +25,11 @@ export type SiteDraft = {
 };
 const clean = (draft: SiteDraft): SiteDraft => ({ ...draft, slug: draft.slug.toLowerCase().trim(),
   title: draft.title.trim(), tagline: draft.tagline.trim(), about: draft.about.trim(), description: draft.description.trim(),
-  productIds: [...new Set(draft.productIds)] });
+  productIds: [...new Set(draft.productIds)],
+  ...(draft.heroIntro !== undefined && { heroIntro: draft.heroIntro.trim() }),
+  ...(draft.heroProductId !== undefined && { heroProductId: draft.heroProductId && draft.productIds.includes(draft.heroProductId) ? draft.heroProductId : null }),
+  ...(draft.sectionOrder && { sectionOrder: [...new Set([...draft.sectionOrder, ...websiteSections])] }),
+});
 const productScope = (tenantId: string, productIds?: string[]): Prisma.ProductWhereInput => ({
   tenantId, ...(productIds && { id: { in: productIds } }), status: 'LIVE', isTestData: false,
   outlet: { status: 'ACTIVE' }, currentRevision: { status: 'PUBLISHED' },
@@ -47,7 +54,7 @@ export class WebsiteService {
       this.db.vendorWebsite.findUnique({ where: { tenantId }, include: { gateways: { where: { active: true }, select: { id: true, keyId: true, provider: true, mode: true }, take: 1 } } }),
       this.db.product.findMany({ where: { ...productScope(tenantId), status: { in: ['LIVE', 'SUSPENDED'] } },
         select: { id: true, status: true, reviews: { ...publishedReviews, select: { rating: true } },
-          currentRevision: { select: { productName: true, media: { where: { kind: 'IMAGE', archivedAt: null,
+          currentRevision: { select: { productName: true, cityName: true, shortDescription: true, media: { where: { kind: 'IMAGE', archivedAt: null,
             fileAsset: { visibility: 'PUBLIC', archivedAt: null } }, orderBy: { rank: 'asc' }, take: 1, select: { fileAssetId: true } } } } },
         orderBy: { createdAt: 'desc' }, take: 300 }),
       this.db.vendorProfile.findUnique({ where: { tenantId }, select: { displayName: true, legalBusinessName: true, operatingCity: true, verificationStatus: true } }),
@@ -82,6 +89,7 @@ export class WebsiteService {
         ...(owner && gateway.provider === 'RAZORPAY' && { webhookUrl: storefrontBase() + '/api/storefront/razorpay/' + gateway.id + '/webhook' }) } : null,
       canManage: owner, livePaymentsEnabled: process.env.VENDOR_WEBSITE_ALLOW_LIVE_PAYMENTS === 'true',
       products: products.map(product => ({ id: product.id, name: product.currentRevision!.productName,
+        city: product.currentRevision!.cityName, summary: product.currentRevision!.shortDescription,
         paused: product.status === 'SUSPENDED', price: prices.get(product.id), imageId: product.currentRevision!.media[0]?.fileAssetId,
         rating: product.reviews.length ? (product.reviews.reduce((sum, r) => sum + r.rating, 0) / product.reviews.length).toFixed(1) : null })), orders,
     };
@@ -188,10 +196,11 @@ export class WebsiteService {
     const prices = await this.parity.startingPrices(this.db, products.map(product => product.id));
     const { logo, contact, faq, policies, whatsapp, phone, google, placeId } = site.content;
     return { slug, name: site.tenant.name, title: site.content.title, logo, contact, faq, policies,
+      heroIntro: site.content.heroIntro, heroProductId: site.content.heroProductId, sectionOrder: site.content.sectionOrder,
       phone: whatsapp ? phone : undefined, placeId: google ? placeId : undefined,
       embedKey: google ? process.env.GOOGLE_MAPS_EMBED_PUBLIC_KEY : undefined, template: site.content.template, colour: site.content.colour,
       tagline: site.content.tagline, about: site.content.about, description: site.content.description,
-      payments: this.paymentMode(site.gateways[0]), provider: site.gateways[0]?.provider, products: products.map(product => ({
+      payments: this.paymentMode(site.gateways[0]), provider: site.gateways[0]?.provider, products: products.sort((a, b) => site.content.productIds.indexOf(a.id) - site.content.productIds.indexOf(b.id)).map(product => ({
         id: product.id, name: product.currentRevision!.productName, city: product.currentRevision!.cityName,
         reviews: product.reviews, price: prices.get(product.id), summary: product.currentRevision!.shortDescription, imageId: product.currentRevision!.media[0]?.fileAssetId ?? null,
       })) };

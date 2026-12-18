@@ -1,13 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import './midnight-website.css';
-import { API_BASE, api, ApiError } from '../api';
+import { api, ApiError } from '../api';
 import { Badge, ErrorBox, Loading, Panel, money } from '../components/Ui';
 import PartnerSocialPage from './PartnerSocial';
+import StorefrontLayout, { orderedStorefrontSections, storefrontSectionLabels,
+  type StorefrontActivity, type StorefrontContent, type StorefrontSection } from './StorefrontLayout';
 
 const templates = ['Adventure', 'Classic', 'Minimal'] as const;
 const colours = [['#0d5e55', 'Teal'], ['#1f4fa3', 'Blue'], ['#b8471f', 'Rust'], ['#6b3fa0', 'Purple'], ['#222222', 'Charcoal']] as const;
 export type WorkspaceProps = { workspace: string; readOnly: boolean };
 type Draft = {
+  heroIntro?: string; heroProductId?: string | null; sectionOrder?: StorefrontSection[];
   logo?: string; contact?: string; faq?: string; policies?: string; whatsapp?: boolean;
   phone?: string; google?: boolean; placeId?: string; slug: string; template: typeof templates[number]; colour: string; tagline: string; about: string; title: string; description: string; productIds: string[] };
 type Website = {
@@ -101,7 +104,7 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
   const [address, setAddress] = useState<{slug: string; available: boolean}>();
   const [addressError, setAddressError] = useState('');
   const [alternatives, setAlternatives] = useState(false);
-  const [preview, setPreview] = useState(false);
+  const [preview, setPreview] = useState<'desktop' | 'mobile' | null>(null);
   const [google, setGoogle] = useState<GoogleInfo | null>();
   useEffect(() => {
     if (!site?.canManage || !draft?.slug || readOnly) return;
@@ -153,7 +156,10 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
   if (!site || !draft) return error ? <ErrorBox error={error} /> : <Loading text="Loading your website…" />;
   const editable = site.canManage && !readOnly;
   const selected = new Set(draft.productIds);
-  const visible = site.products.filter(item => selected.has(item.id) && !item.paused);
+  const visible = site.products.filter(item => selected.has(item.id) && !item.paused)
+    .sort((a,b) => draft.productIds.indexOf(a.id) - draft.productIds.indexOf(b.id));
+  const heroChoices = visible.filter(item => item.imageId);
+  const sectionOrder = orderedStorefrontSections(draft.sectionOrder);
   const locked = !editable || busy;
   const domain = custom ?? site.domain ?? '';
   const slug = draft.slug || 'your-name';
@@ -169,24 +175,46 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
   const stale = draft.productIds.filter(id => !visible.some(item => item.id === id));
   const taken = address?.slug === draft.slug && !address.available;
   function change<K extends keyof Draft>(key: K, value: Draft[K]) { setDraft(previous => previous && ({ ...previous, [key]: value })); }
-  function field(key: 'tagline'|'title'|'description'|'about'|'contact'|'faq'|'policies'|'phone'|'placeId', label: string, max: number, rows?: number) {
+  function field(key: 'tagline'|'title'|'description'|'heroIntro'|'about'|'contact'|'faq'|'policies'|'phone'|'placeId', label: string, max: number, rows?: number) {
     const props = {value: draft?.[key] || '', maxLength: max, disabled: locked};
     return <label className="mw-field">{label}{rows ?
       <textarea {...props} rows={rows} onChange={event => change(key,event.target.value)} /> :
       <input {...props} onChange={event => change(key,event.target.value)} />}</label>;
   }
-  const sample = <WebsitePreview draft={draft} items={visible} name={site.name} google={google} url={url || ''} />;
+  function moveSection(index: number, offset: number) {
+    const next = [...sectionOrder];
+    const to = index + offset;
+    if (to < 0 || to >= next.length) return;
+    [next[index], next[to]] = [next[to], next[index]];
+    change('sectionOrder', next);
+  }
+  const previewSite: StorefrontContent = {
+    ...draft, name: site.name, products: visible,
+    phone: draft.whatsapp ? draft.phone : undefined,
+    placeId: draft.google ? draft.placeId : undefined,
+  };
+  const canBook = site.gateway?.mode === 'TEST' || (site.gateway?.mode === 'LIVE' && site.livePaymentsEnabled);
+  const sample = <StorefrontLayout site={previewSite} google={google} canBook={canBook} preview />;
   return <div className="midnight-web">
     <header className="partner-page-header"><div><h1>My website</h1><p>Your own booking website, built from your live products. <b>0% commission</b> on bookings made here.</p></div>
       <div className="mw-actions">
         {editable && <button className="btn" disabled={busy} onClick={() => save(false)}>Save draft</button>}
-        {site.url && site.publishedAt ? <a className="btn" href={site.url} target="_blank" rel="noreferrer">View site</a> :
-          <button className="btn" onClick={() => setPreview(true)}>View site</button>}
+        <button type="button" className="btn" onClick={() => setPreview('desktop')}>Preview</button>
+        {site.url && site.publishedAt && <a className="btn" href={site.url} target="_blank" rel="noreferrer">View site</a>}
         {editable && <button className="btn primary" disabled={busy || !site.verified || !draft.slug || taken || !visible.length || !!stale.length} onClick={() => save(true)}>{site.publishedAt ? 'Publish changes' : 'Publish website'}</button>}
       </div>
     </header>
-    {preview && <dialog className="mw-dialog" ref={node => {if(node && !node.open) node.showModal();}} onCancel={() => setPreview(false)}>
-      <div className="mw-row"><b>Draft preview</b><button className="btn small" onClick={() => setPreview(false)}>Close</button></div>{sample}
+    {preview && <dialog className="mw-dialog" aria-label="Website draft preview"
+      ref={node => { if (node && !node.open) node.showModal(); }} onClose={() => setPreview(null)}>
+      <div className="mw-preview-toolbar">
+        <b>Draft preview</b>
+        <div className="mw-actions" role="group" aria-label="Preview width">
+          <button className="btn small" aria-pressed={preview === 'desktop'} onClick={() => setPreview('desktop')}>Desktop</button>
+          <button className="btn small" aria-pressed={preview === 'mobile'} onClick={() => setPreview('mobile')}>Mobile</button>
+        </div>
+        <button className="btn small" onClick={() => setPreview(null)}>Close</button>
+      </div>
+      <div className={'mw-preview-device ' + preview}>{sample}</div>
     </dialog>}
     {!site.verified && <p className="mw-info">Complete business verification before publishing.</p>}
     {!!stale.length && <p className="mw-info">Some selected activities are no longer live. <button className="mw-link" disabled={locked} onClick={() => change('productIds',visible.map(item => item.id))}>Remove unavailable activities</button></p>}
@@ -223,7 +251,15 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
             <label className="btn small mw-upload">Upload logo<input type="file" disabled={locked} accept="image/png,image/jpeg,image/webp" onChange={event => {void upload(event.target.files?.[0]); event.target.value='';}} /></label>
             {draft.logo ? <button className="mw-link" disabled={locked} onClick={() => change('logo','')}>Remove logo</button> : <small> · or we use your name in your brand colour</small>}</div>
         </div>
-        {field('tagline','Tagline',90)}
+        {field('tagline','Hero heading',90)}
+        {field('heroIntro','Hero introduction',200,2)}
+        {draft.template !== 'Classic' && <label className="mw-field">Hero photo
+          <select value={heroChoices.some(item => item.id === draft.heroProductId) ? draft.heroProductId || '' : ''}
+            disabled={locked || !heroChoices.length} onChange={event => change('heroProductId',event.target.value || null)}>
+            <option value="">First selected activity with a photo</option>
+            {heroChoices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>}
       </section>
       <section className="mw-box"><h2>2 · Web address</h2>
         <label className="mw-label" htmlFor="mw-slug">Free Voya address</label>
@@ -283,7 +319,19 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
         <div className="mw-info">Price rule: your website price can't be lower than the price agents and MakeMyTrip see. It can be the same, and website-only add-ons or free extras are fine.</div>
       </section>
       <section className="mw-box"><h2>5 · Pages, contact &amp; Google</h2>
-        <div className="mw-row"><span>Home · Activities · About · Contact · FAQ · Policies</span><span className="mw-state on">Auto-filled</span></div>
+        <details className="mw-section-tools">
+          <summary>Page section order</summary>
+          <p><small>The navigation follows this order. Empty About and Contact sections stay hidden.</small></p>
+          <ol aria-label="Website section order">{sectionOrder.map((section,index) => <li className="mw-row" key={section}>
+            <span>{storefrontSectionLabels[section]}</span>
+            <div className="mw-actions">
+              <button className="btn small" aria-label={'Move ' + storefrontSectionLabels[section] + ' up'}
+                disabled={locked || index === 0} onClick={() => moveSection(index,-1)}>↑</button>
+              <button className="btn small" aria-label={'Move ' + storefrontSectionLabels[section] + ' down'}
+                disabled={locked || index === sectionOrder.length - 1} onClick={() => moveSection(index,1)}>↓</button>
+            </div>
+          </li>)}</ol>
+        </details>
         <div className="mw-row"><span>About us<small>From your business profile. Edit anytime.</small></span><button className="btn small" aria-expanded={pages} onClick={() => setPages(!pages)}>{pages ? 'Done' : 'Edit'}</button></div>
         {pages && <div>{field('about','About us',1000,4)}{field('contact','Public contact details',160)}{field('faq','FAQ',1500,4)}{field('policies','Policies',1500,4)}</div>}
         <label className="mw-row"><span>WhatsApp chat button<small>{draft.phone || 'Add a public contact number'}</small></span><input type="checkbox" aria-label="WhatsApp button" disabled={locked} checked={!!draft.whatsapp} onChange={event => change('whatsapp',event.target.checked)}/></label>
@@ -295,7 +343,12 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
         <small>Max 160 characters. {site.ai ? 'AI' : 'Catalogue'} suggestion · <button disabled={locked} className="mw-link" onClick={() => void suggest()}>use it</button></small>
       </section>
     </div>
-    <div className="mw-stack mw-sticky">{sample}
+    <div className="mw-stack mw-sticky">
+      <section className="mw-preview-shell" aria-label="Website preview">
+        <div className="mw-preview-toolbar"><span>Draft preview</span><button className="btn small" onClick={() => setPreview('desktop')}>Expand preview</button></div>
+        <div className="mw-url">{url}</div>
+        <div className="mw-preview-mini" inert>{sample}</div>
+      </section>
       <section className="mw-box"><h2>Where visitors come from</h2>
         {!top && <small>Traffic sources will appear after the first visit.</small>}
         {stats?.sources.map(source => <div className="mw-source" key={source.name}><span>{source.name}</span><div><i style={{width:source.percent+'%'}}/></div><span>{source.percent}%</span></div>)}
@@ -313,29 +366,5 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
 
 export { PartnerSocialPage };
 type GoogleInfo = {name?: string; rating?: number; count?: number; url?: string};
-type Item = {id: string; name: string; paused: boolean; price?: number; rating?: string; imageId?: string};
-const priceLabel = (item:Item) => item.price != null ? 'From ' + money(item.price) : 'Check availability';
-function WebsitePreview({draft, items, url, name, google}: {draft:Draft; items:Item[]; url:string; name:string; google?:GoogleInfo|null}) {
-  const big = draft.template === 'Adventure';
-  const colour = draft.colour;
-  const photo = (item?: Item) => item?.imageId ? <img alt="" src={API_BASE + '/files/public/' + item.imageId + '/content'} /> : null;
-  return <section className={'mw-box mw-preview ' + draft.template} aria-label="Website preview">
-    <div className="mw-url">🔒 {url}</div>
-    <div className="mw-head" style={big ? {background:colour,color:'white'} : {color:colour}}>
-      {draft.logo ? <img src={draft.logo} alt={name}/> : <b>{name}</b>}<span>Activities · About · Contact</span>
-    </div>
-    <div className="mw-hero" style={big ? {background:colour} : {}}>
-      {big && photo(items.find(item => item.imageId))}<b>{draft.tagline}</b>
-    </div>
-    <div className="mw-list">{items.map(item =>
-      <div className="mw-card" key={item.id}>
-        <div style={{background:colour + '25'}}>{photo(item)}</div>
-        <div><b>{item.name}</b><small>{priceLabel(item)}{item.rating && ' · ★ ' + item.rating}</small>
-          <span style={{background:colour}}>Book now</span></div>
-      </div>)}
-      {!items.length && <small>Tick products to show them.</small>}
-    </div>
-    {draft.google && draft.placeId && <div className="mw-google">{google?.rating ? '★ ' + google.rating + ' on Google · ' + google.count + ' reviews' : 'Google reviews & map'}</div>}
-    {draft.whatsapp && draft.phone && <div className="mw-wa"><span>💬 WhatsApp us</span></div>}
-  </section>;
-}
+type Item = StorefrontActivity & { paused: boolean };
+const priceLabel = (item: Item) => item.price != null ? 'From ' + money(item.price) : 'Check availability';
