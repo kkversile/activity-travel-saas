@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../../updates/updateBlockers';
 import { itineraryErrors, itineraryPayload } from './vendorItinerary';
 import { defaultVendorGuestQuestions, normalizeVendorGuestQuestions } from '../../../../activity-saas-backend/src/common/guest-question-presets';
 import { normaliseGuestEligibility } from '../../../../activity-saas-backend/src/common/guest-eligibility';
@@ -285,6 +286,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const clonePending = cloneSetup?.availabilityStatus === 'PENDING';
   const clonedDraftId = cloneSetup ? snapshot.product?.id : undefined;
   const [cloneBusy, setCloneBusy] = useState(false);
+  useAppUpdateBlock(busy || pricingBusy || cloneBusy ? 'busy' : dirty ? 'editing' : false);
   const cloneAction = useRef(false);
   const cloneGuard = clonePending || cloneSetup?.availabilityStatus === 'NEEDS_REVIEW' || Boolean(cloneSetup?.reviewRequired.length);
   useEffect(() => {

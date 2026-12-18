@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../updates/updateBlockers';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { Badge, ErrorBox, Panel } from '../components/Ui';
@@ -10,6 +11,7 @@ export default function AdminReview() {
   const [items, setItems] = useState<Review[]>([]); const [selected, setSelected] = useState<Review | null>(null); const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [reviewing, setReviewing] = useState<Review | null>(null);
+  useAppUpdateBlock(reviewing ? 'editing' : false);
   const [notice, setNotice] = useState('');
   const load = () => { setLoading(true); return api.request<Review[]>('/admin/product-revisions/review').then(setItems).catch((e) => setError((e as Error).message)).finally(() => setLoading(false)); };
   useEffect(() => { void load(); }, []);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { VendorOnboardingApplication } from '../api';
 import AdminVendorCommercialTerms, { type CommercialEditState } from './AdminVendorCommercialTerms';
+import { useAppUpdateBlock } from '../updates/updateBlockers';
 
 export type VendorReviewDecision = 'APPROVED' | 'CHANGES_REQUESTED' | 'REJECTED';
 
@@ -127,6 +128,7 @@ function DocumentStatus({ application, type, label, actions, compact = false }: 
 }
 
 export default function AdminOnboardingReviewModal({ application, tenantId, vendorName, reviewCode, reviewRequester, reviewAgeMinutes, onCommercialSaved, onClose, onReview, onReopen, busy = false, readOnly = false, initialSection, reviewActions, documentActions }: Props) {
+  useAppUpdateBlock('quiet');
   const sectionIndex = { documents: 2, agreement: 6, decision: 7 };
   const [step, setStep] = useState(initialSection ? sectionIndex[initialSection] : reviewActions ? 2 : 0);
   const [fullApplication, setFullApplication] = useState(false);

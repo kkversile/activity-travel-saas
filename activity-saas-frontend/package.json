@@ -13,8 +13,8 @@
   },
   "dependencies": {
     "@types/leaflet": "^1.9.22",
-    "heic-to": "1.6.7",
     "leaflet": "^1.9.4",
+    "libheif-js": "1.23.7",
     "pdf-lib": "1.17.1",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",

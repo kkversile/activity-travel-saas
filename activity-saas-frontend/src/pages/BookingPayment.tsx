@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../updates/updateBlockers';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { money, Panel } from '../components/Ui';
@@ -23,6 +24,7 @@ export function Checkout({
   const [open, setOpen] = useState(false);
   const [method, setMethod] = useState(attempt?.method ?? 'UPI');
   const pending = attempt?.state === 'PENDING';
+  useAppUpdateBlock(open || busy || pending ? 'quiet' : false);
   return (
     <section className="booking-pay" aria-label="Booking payment">
       <div className="bp-row">

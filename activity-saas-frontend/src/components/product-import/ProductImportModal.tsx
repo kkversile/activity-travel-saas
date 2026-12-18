@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../../updates/updateBlockers';
 import { useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { api, ApiError } from '../../api';
@@ -74,6 +75,7 @@ export default function ProductImportModal({ onClose, onComplete, allowRateUpdat
   const [importMode, setImportMode] = useState<'CREATE_NEW' | 'UPDATE_RATES'>('CREATE_NEW');
   const [fileName, setFileName] = useState('');
   const [busy, setBusy] = useState(false);
+  useAppUpdateBlock(busy ? 'busy' : fileName ? 'editing' : false);
   const [operation, setOperation] = useState('Working…');
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');

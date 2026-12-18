@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../updates/updateBlockers';
 import { Fragment, useEffect, useRef, useState, type PointerEvent } from "react";
 import { api, type VendorOnboardingApplication } from "../api";
 import { Badge, ErrorBox, Loading, Panel } from "../components/Ui";
@@ -592,6 +593,7 @@ export default function Onboarding({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  useAppUpdateBlock(busy ? 'busy' : hasUnsavedChanges ? 'editing' : false);
   const [lastSaved, setLastSaved] = useState("");
   const [showValidation, setShowValidation] = useState(false);
   const [selectedUpload, setSelectedUpload] = useState("");

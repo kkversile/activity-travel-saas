@@ -697,12 +697,14 @@ describe('ExperienceWizardModal readiness mapping', () => {
     const file = new File(['photo'], 'local.jpg', { type: 'image/jpeg' });
     fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [file] } });
     await screen.findByText('0 uploaded · 1 to review.');
+    await waitFor(() => expect(button()).toBeEnabled());
     fireEvent.click(button());
     expect(await screen.findByRole('alert')).toHaveTextContent('upload or dismiss');
     expect(screen.getByText('local.jpg')).toBeVisible();
     expect(screen.getByRole('button', { name: /Details & photos/ })).toHaveAttribute('aria-current', 'step');
     expect(apiRequest).not.toHaveBeenCalledWith(expect.stringMatching(/media\/upload|photos\/import/), expect.anything());
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => expect(button()).toBeEnabled());
     fireEvent.click(button());
     expect(await screen.findByRole('alert')).toHaveTextContent('Confirm usage rights');
   });

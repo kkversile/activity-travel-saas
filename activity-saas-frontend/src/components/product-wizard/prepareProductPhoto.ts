@@ -2,12 +2,12 @@ import {
   PRODUCT_PHOTO_UPLOAD_MINIMUM,
   PRODUCT_PHOTO_UPLOAD_MAX_BYTES,
 } from '../../../../activity-saas-backend/src/common/product-photo';
+import { assertPhotoSourceDimensions } from './photoSourceDimensions';
+import type { HeicResult } from './heicDecoder.worker';
 
 export const PRODUCT_PHOTO_SOURCE_MAX_MB = 30;
 export const PRODUCT_PHOTO_ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif';
 const TARGET_LONG_EDGE = 2560;
-const MAX_SOURCE_PIXELS = 60_000_000;
-const MAX_SOURCE_EDGE = 12_000;
 const TARGET_BYTES = 2 * 1024 * 1024;
 const EXTENSIONS: Readonly<Record<string, string>> = {
   'image/jpeg': '.jpg',
@@ -25,13 +25,26 @@ function loadPhoto(url: string): Promise<HTMLImageElement | null> {
 }
 
 async function decodeHeic(source: File): Promise<ImageBitmap> {
-  const { heicTo } = await import('heic-to/csp').catch(() => {
-    throw new Error('HEIC conversion could not load. Check your connection and try again.');
-  });
+  const loadError = 'HEIC conversion could not load. Check your connection and try again.';
+  let worker: Worker | undefined;
   try {
-    return await heicTo({ blob: source, type: 'bitmap' });
-  } catch {
-    throw new Error('This HEIC photo could not be read. Try another original photo.');
+    try {
+      worker = new Worker(new URL('./heicDecoder.worker.ts', import.meta.url), { type: 'module' });
+    } catch {
+      throw new Error(loadError);
+    }
+    const decoder = worker;
+    return await new Promise<ImageBitmap>((resolve, reject) => {
+      decoder.onmessage = ({ data }: MessageEvent<HeicResult>) => {
+        if ('error' in data) reject(new Error(data.error));
+        else resolve(data.bitmap);
+      };
+      decoder.onerror = () => reject(new Error(loadError));
+      decoder.onmessageerror = () => reject(new Error(loadError));
+      decoder.postMessage(source);
+    });
+  } finally {
+    worker?.terminate();
   }
 }
 
@@ -100,10 +113,7 @@ export async function prepareProductPhoto(source: File, crop?: PhotoCrop) {
     const image = nativeImage ?? (bitmap = await decodeHeic(source));
     const naturalWidth = nativeImage?.naturalWidth ?? image.width;
     const naturalHeight = nativeImage?.naturalHeight ?? image.height;
-    const longEdge = Math.max(naturalWidth, naturalHeight);
-    if (longEdge > MAX_SOURCE_EDGE || naturalWidth * naturalHeight > MAX_SOURCE_PIXELS) {
-      throw new Error('This photo is too large to process. Choose one under 60 megapixels and 12,000 px on each side.');
-    }
+    assertPhotoSourceDimensions(naturalWidth, naturalHeight);
 
     const frame = photoFrame(naturalWidth, naturalHeight, crop);
     const { width, height } = frame;
