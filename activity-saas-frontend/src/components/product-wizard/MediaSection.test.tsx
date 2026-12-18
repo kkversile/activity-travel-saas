@@ -24,6 +24,93 @@ function renderMedia() {
 }
 describe('Activity photo upload', () => {
   const centered = { x: 50, y: 50, zoom: 1 };
+
+  it('resizes a crop directly from its bottom-right corner', () => {
+    const crop = photoTools.adjustPhotoCrop(
+      6000,
+      4000,
+      centered,
+      'se',
+      -3000,
+      -2000
+    );
+
+    expect(crop.zoom).toBe(2);
+
+    expect(
+      photoTools.photoFrame(6000, 4000, crop)
+    ).toMatchObject({
+      x: 0,
+      y: 0,
+      w: 3000,
+      h: 2000,
+    });
+  });
+
+  it('moves the selected crop directly on the photograph', () => {
+    const start = { x: 0, y: 0, zoom: 2 };
+
+    const crop = photoTools.adjustPhotoCrop(
+      6000,
+      4000,
+      start,
+      'move',
+      1500,
+      500
+    );
+
+    expect(crop).toEqual({
+      x: 50,
+      y: 25,
+      zoom: 2,
+    });
+
+    expect(
+      photoTools.photoFrame(6000, 4000, crop)
+    ).toMatchObject({
+      x: 1500,
+      y: 500,
+      w: 3000,
+      h: 2000,
+    });
+  });
+
+  it('prevents dragging the crop beyond image boundaries', () => {
+    const crop = photoTools.adjustPhotoCrop(
+      6000,
+      4000,
+      { x: 50, y: 50, zoom: 2 },
+      'move',
+      99999,
+      -99999
+    );
+
+    expect(crop).toMatchObject({
+      x: 100,
+      y: 0,
+      zoom: 2,
+    });
+  });
+
+  it('prevents direct resizing below the minimum resolution', () => {
+    const crop = photoTools.adjustPhotoCrop(
+      6000,
+      4000,
+      centered,
+      'se',
+      -99999,
+      -99999
+    );
+
+    const frame = photoTools.photoFrame(
+      6000,
+      4000,
+      crop
+    );
+
+    expect(frame.width).toBeGreaterThanOrEqual(900);
+    expect(frame.height).toBeGreaterThanOrEqual(600);
+  });
   it('crops excess width from a large landscape photo', () => {
     expect(photoTools.photoFrame(4000, 2000, centered)).toMatchObject({ w: 3000, h: 2000, x: 500, y: 0 });
   });
@@ -61,7 +148,16 @@ describe('Activity photo upload', () => {
     }));
     const request = vi.spyOn(api, 'request').mockResolvedValue({} as never);
     render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={vi.fn()} onError={vi.fn()} />);
-    fireEvent.drop(screen.getByRole('button', { name: 'Choose photos' }), { dataTransfer: { files: [source] } });
+fireEvent.click(
+  screen.getByRole('checkbox', {
+    name: 'Preview and crop before uploading',
+  })
+);
+
+fireEvent.drop(
+  screen.getByRole('button', { name: 'Choose photos' }),
+  { dataTransfer: { files: [source] } }
+);
     fireEvent.click(await screen.findByText('Crop'));
     fireEvent.change(screen.getByRole('slider', { name: 'Horizontal position' }), { target: { value: '80' } });
     expect(request).not.toHaveBeenCalled();
@@ -70,7 +166,128 @@ describe('Activity photo upload', () => {
     expect(prepare).toHaveBeenLastCalledWith(source, { ...centered, x: 80 });
     expect((request.mock.calls[0][1]?.body as FormData).get('file')).toBe(crop);
   });
-  it('defaults to crop review on mobile and uses the adjusted preview frame for upload', async () => {
+it('supports direct resizing and dragging before uploading the crop', async () => {
+  const source = new File(
+    ['source'],
+    'landscape.jpg',
+    { type: 'image/jpeg' }
+  );
+
+  const croppedFile = new File(
+    ['cropped'],
+    'cropped.jpg',
+    { type: 'image/jpeg' }
+  );
+
+  const prepare = vi.spyOn(
+    photoTools,
+    'prepareProductPhoto'
+  ).mockImplementation(async (file, crop) => ({
+    file: crop ? croppedFile : file,
+    naturalWidth: 6000,
+    naturalHeight: 4000,
+    width: 2560,
+    height: 1707,
+    enlarged: false,
+  }));
+
+  const request = vi.spyOn(api, 'request')
+    .mockResolvedValue({} as never);
+
+  render(
+    <MediaSection
+      revision={revision}
+      locked={false}
+      editorV2
+      onRefresh={vi.fn()}
+      onError={vi.fn()}
+    />
+  );
+
+  fireEvent.change(
+    screen.getByLabelText('Photo files'),
+    { target: { files: [source] } }
+  );
+
+  fireEvent.click(await screen.findByText('Crop'));
+
+  const stage = screen.getByRole('group', {
+    name: 'Direct crop editor',
+  });
+
+  vi.spyOn(stage, 'getBoundingClientRect')
+    .mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 600,
+      bottom: 400,
+      width: 600,
+      height: 400,
+      toJSON: () => ({}),
+    });
+
+  Object.defineProperty(stage, 'setPointerCapture', {
+    configurable: true,
+    value: vi.fn(),
+  });
+
+  function pointer(
+    target: Element,
+    type: string,
+    x: number,
+    y: number
+  ) {
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      clientX: x,
+      clientY: y,
+      button: 0,
+    });
+
+    Object.defineProperty(event, 'pointerId', {
+      value: 1,
+    });
+
+    fireEvent(target, event);
+  }
+
+  const handle = screen.getByTestId('crop-handle-se');
+
+  pointer(handle, 'pointerdown', 600, 400);
+  pointer(stage, 'pointermove', 300, 200);
+  pointer(stage, 'pointerup', 300, 200);
+
+  const selection = screen.getByTestId('crop-selection');
+
+  expect(selection).toHaveStyle({
+    width: '50%',
+    height: '50%',
+  });
+
+  pointer(selection, 'pointerdown', 150, 100);
+  pointer(stage, 'pointermove', 300, 150);
+  pointer(stage, 'pointerup', 300, 150);
+
+  expect(request).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByText('Crop & upload'));
+
+  await screen.findByText('1 uploaded.');
+
+  expect(prepare).toHaveBeenLastCalledWith(
+    source,
+    { x: 50, y: 25, zoom: 2 }
+  );
+
+  expect(
+    (request.mock.calls[0][1]?.body as FormData).get('file')
+  ).toBe(croppedFile);
+});
+
+it('defaults to crop review on mobile and uses the adjusted preview frame for upload', async () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true }));
     imageDimensions(6000, 4000);
     const drawImage = vi.fn();
@@ -133,7 +350,15 @@ describe('Activity photo upload', () => {
     render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={refresh} onError={vi.fn()} onUploadBusyChange={onUploadBusyChange} />);
 
     const picker = screen.getByRole('button', { name: 'Choose photos' });
-    expect(screen.getByRole('checkbox', { name: 'Preview and crop before uploading' })).not.toBeChecked();
+const reviewCheckbox = screen.getByRole('checkbox', {
+  name: 'Preview and crop before uploading',
+});
+
+expect(reviewCheckbox).toBeChecked();
+
+fireEvent.click(reviewCheckbox);
+
+expect(reviewCheckbox).not.toBeChecked();
     expect(picker).toHaveAccessibleDescription(/first photo is the cover/);
     fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [
       new File(['photo'], 'cover.heic', { type: 'image/heic' }),
@@ -165,7 +390,16 @@ describe('Activity photo upload', () => {
 
     const picker = screen.getByRole('button', { name: 'Choose photos' });
     expect(picker).toHaveAccessibleDescription(/900 × 600 px.*1500 × 1000 px.*continue without a cover photo/);
-    fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [small, cover] } });
+fireEvent.click(
+  screen.getByRole('checkbox', {
+    name: 'Preview and crop before uploading',
+  })
+);
+
+fireEvent.change(
+  screen.getByLabelText('Photo files'),
+  { target: { files: [small, cover] } }
+);
     expect(await screen.findByText(/600 × 400 px/)).toBeVisible();
     expect(screen.getByLabelText('Replace')).toBeInTheDocument();
     await waitFor(() => expect(picker).toBeEnabled());

@@ -96,6 +96,126 @@ export function photoFrame(width: number, height: number, crop?: PhotoCrop) {
   };
 }
 
+export type CropHandle =
+  | 'move'
+  | 'n'
+  | 'ne'
+  | 'e'
+  | 'se'
+  | 's'
+  | 'sw'
+  | 'w'
+  | 'nw';
+
+export function adjustPhotoCrop(
+  width: number,
+  height: number,
+  start: PhotoCrop,
+  handle: CropHandle,
+  dx: number,
+  dy: number,
+): PhotoCrop {
+  const frame = photoFrame(width, height, start);
+
+  const base = photoFrame(width, height, {
+    x: 50,
+    y: 50,
+    zoom: 1
+  });
+
+  const clamp = (value: number, min: number, max: number) =>
+    Math.min(max, Math.max(min, value));
+
+  let { x, y, w, h } = frame;
+
+  if (handle === 'move') {
+    x = clamp(x + dx, 0, width - w);
+    y = clamp(y + dy, 0, height - h);
+  } else {
+    const ratio = base.w / base.h;
+
+    const horizontal = handle.includes('e')
+      ? 1
+      : handle.includes('w') ? -1 : 0;
+
+    const vertical = handle.includes('s')
+      ? 1
+      : handle.includes('n') ? -1 : 0;
+
+    const anchorX =
+      x + (horizontal === 1 ? 0 : horizontal === -1 ? w : w / 2);
+
+    const anchorY =
+      y + (vertical === 1 ? 0 : vertical === -1 ? h : h / 2);
+
+    const availableW = horizontal === 1
+      ? width - anchorX
+      : horizontal === -1
+        ? anchorX
+        : 2 * Math.min(anchorX, width - anchorX);
+
+    const availableH = vertical === 1
+      ? height - anchorY
+      : vertical === -1
+        ? anchorY
+        : 2 * Math.min(anchorY, height - anchorY);
+
+    const deltaW = horizontal * dx;
+    const deltaH = vertical * dy * ratio;
+
+    const delta = Math.abs(deltaW) >= Math.abs(deltaH)
+      ? deltaW
+      : deltaH;
+
+    const minWidth =
+      base.w / maxPhotoZoom(width, height);
+
+    const maxWidth = Math.min(
+      base.w,
+      availableW,
+      availableH * ratio
+    );
+
+    w = clamp(
+      w + delta,
+      minWidth,
+      Math.max(minWidth, maxWidth)
+    );
+
+    h = w / ratio;
+
+    x = clamp(
+      anchorX -
+        (horizontal === 1 ? 0 : horizontal === -1 ? w : w / 2),
+      0,
+      width - w
+    );
+
+    y = clamp(
+      anchorY -
+        (vertical === 1 ? 0 : vertical === -1 ? h : h / 2),
+      0,
+      height - h
+    );
+  }
+
+  return {
+    x: width - w > 1e-6
+      ? clamp(x / (width - w) * 100, 0, 100)
+      : 50,
+
+    y: height - h > 1e-6
+      ? clamp(y / (height - h) * 100, 0, 100)
+      : 50,
+
+    zoom: clamp(
+      base.w / w,
+      1,
+      maxPhotoZoom(width, height)
+    ),
+  };
+}
+
 export async function prepareProductPhoto(source: File, crop?: PhotoCrop) {
   const heic = /^image\/(?:heic|heif)(?:-sequence)?$/i.test(source.type) || /\.(?:heic|heif)$/i.test(source.name);
   if (!heic && !Object.hasOwn(EXTENSIONS, source.type)) {
