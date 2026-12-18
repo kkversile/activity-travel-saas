@@ -1,0 +1,30 @@
+{
+  email {$VOYA_WEBSITE_ACME_EMAIL}
+  on_demand_tls {
+    ask http://127.0.0.1:4417/api/storefront/domain
+  }
+}
+
+https:// {
+  tls {
+    on_demand
+  }
+  @home path /
+  handle @home {
+    rewrite * /api/storefront/page?domain={host}
+    reverse_proxy 127.0.0.1:4417
+  }
+  @public path /voya/api/storefront/sites/* /voya/api/storefront/checkout/* /voya/api/files/public/*
+  handle @public {
+    uri strip_prefix /voya
+    reverse_proxy 127.0.0.1:4417
+  }
+  @assets path /voya/assets/* /voya/release.txt
+  handle @assets {
+    root * /srv/voya-new/web
+    file_server
+  }
+  handle {
+    respond 404
+  }
+}

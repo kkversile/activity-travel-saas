@@ -1,0 +1,27 @@
+.storefront.web-guest {
+  background:#f6f8f7;color:#172b28;min-height:100vh;font:16px/1.55 "IBM Plex Sans",sans-serif;overflow-wrap:anywhere;
+  & > * {max-width:1080px;margin-inline:auto}
+  & .guest-head {overflow:hidden;background:white;border-radius:16px;border:1px solid #dae5e2}
+  & nav {display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:14px 22px}
+  & nav a {text-decoration:none;font-weight:500}
+  & nav a:hover {text-decoration:underline}
+  & a {color:var(--site-brand)}
+  & nav a:first-child {margin-right:auto;font-size:19px;font-weight:700}
+  & nav img {max-height:60px;max-width:180px;display:block}
+  & .guest-hero {position:relative;isolation:isolate;display:grid;align-items:end;padding:clamp(20px,4vw,48px);color:var(--site-brand);border-top:1px solid #dae5e2}
+  & .guest-hero img {position:absolute;inset:0;z-index:-2;width:100%;height:100%;object-fit:cover}
+  & h1 {font:700 clamp(28px,4vw,50px)/1.1 "IBM Plex Sans",sans-serif;letter-spacing:-.025em;max-width:26ch;margin:0}
+  &.storefront-adventure .guest-head {background:var(--site-brand);color:white}
+  &.storefront-adventure nav a {color:white}
+  &.storefront-adventure .guest-hero {min-height:clamp(160px,28vw,340px);color:white;border:0}
+  &.storefront-adventure .guest-hero:has(img)::before {content:"";position:absolute;inset:0;background:linear-gradient(transparent,#000a);z-index:-1}
+  & button,.guest-chat {background:var(--site-brand);border-color:var(--site-brand);color:white}
+  & .guest-chat {display:inline-block;padding:8px 16px;border-radius:24px;text-decoration:none}
+  & .guest-pages {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:20px}
+  & .guest-pages section {white-space:pre-wrap;padding:20px;background:white;border:1px solid #dae5e2;border-radius:14px}
+  & .guest-pages h2 {margin:0;color:var(--site-brand)}
+  & iframe {width:100%;border:0;min-height:260px}
+  &.storefront-classic .storefront-products {grid-template-columns:minmax(0,1fr)}
+  & .storefront-card:has(.storefront-form) {grid-column:1/-1}
+  @media(max-width:700px){ & .guest-pages,& .storefront-products {grid-template-columns:minmax(0,1fr)} & nav a:first-child{width:100%} }
+}
