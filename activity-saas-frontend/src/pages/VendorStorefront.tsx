@@ -1,6 +1,5 @@
-import './website-guest.css';
+import StorefrontLayout, { type StorefrontActivity, type StorefrontContent } from './StorefrontLayout';
 import { useAppUpdateBlock } from '../updates/updateBlockers';
-import { GuestFeedback, type Feedback } from './GuestFeedback';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
 import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
@@ -9,12 +8,11 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { API_BASE } from '../api';
 import { ErrorBox, Loading, money } from '../components/Ui';
 
-type Product = { price?: number; reviews?: Feedback[]; id: string; name: string; city?: string; summary?: string; imageId?: string };
+type Product = StorefrontActivity;
 type Google = { name?: string; rating?: number; count?: number; url?: string };
 type Provider = 'RAZORPAY' | 'CASHFREE' | 'PAYU';
 const paymentNames: Record<Provider, string> = { RAZORPAY: 'Razorpay', CASHFREE: 'Cashfree', PAYU: 'PayU' };
-type Site = { provider?: Provider; title?: string; logo?: string; phone?: string; placeId?: string; embedKey?: string;
-  contact?: string; faq?: string; policies?: string; name: string; tagline: string; about: string; description: string; template: string; colour: string; payments: 'TEST' | 'LIVE' | null; products: Product[] };
+type Site = StorefrontContent & { provider?: Provider; payments: 'TEST' | 'LIVE' | null; title?: string };
 type Slot = { id: string; ratePlanId: string; title: string; time?: string; timezone: string; available: number; unit: string; travellers: string[]; ticketAgeBands?: TicketAgeBand[]; groupPricing?: boolean; minPax: number; maxPax: number };
 type Question = { code: string; label: string; type: 'TEXT' | 'NUMBER' | 'BOOLEAN' | 'SELECT'; required: boolean; options?: string[]; appliesPerTraveller: boolean };
 type Quote = { amount: number; pickup?: PickupOffer; pickupOption?: PickupOption; pickupPostalCode?: string; pickupIssue?: string; pickupFee?: string; ticketMrp?: string; ticketAmount?: string; currency: string; context: string; policy: Policy[]; requiresPickup: boolean; questions: Question[];
@@ -416,46 +414,10 @@ export default function VendorStorefront({ slug }: { slug: string }) {
     }
   }, [site]);
   if (!site) return <main className="storefront">{error ? <ErrorBox error={error} /> : <Loading text="Loading activities…" />}</main>;
-  const hero = site.template === 'Adventure' && site.products.find(item => item.imageId)?.imageId;
-  const mapUrl = site.placeId && ('https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(site.name) + '&query_place_id=' + encodeURIComponent(site.placeId));
-  const chat = site.phone && 'https://wa.me/' + site.phone.replace(/\D/g, '');
-  return <main id="home" className={'storefront web-guest storefront-' + site.template.toLowerCase()}
-    style={{ '--site-brand': site.colour } as React.CSSProperties}>
-    <header className="guest-head">
-      <nav aria-label="Website"><a href="#home">{site.logo ? <img src={site.logo} alt={site.name}/> : site.name}</a>
-        {['Activities','About','Contact','FAQ','Policies'].map(label => <a key={label} href={'#'+label.toLowerCase()}>{label}</a>)}</nav>
-      <div className="guest-hero">{hero && <img src={API_BASE + '/files/public/' + hero + '/content'} alt=""/>}
-        <h1>{site.tagline || site.name}</h1>
-      </div>
-    </header>
-    <h2 id="activities">Activities</h2>
-    {site.payments === 'TEST' && <p className="storefront-notice">Test checkout. Payments use {paymentNames[site.provider ?? 'RAZORPAY']} test mode.</p>}
-    {!site.payments && <p className="storefront-notice">Online payment is currently unavailable.</p>}
-    <div className="storefront-products">
-      {!site.products.length && <p>No activities are available right now.</p>}
-      {site.products.map(item => <article key={item.id} id={`activity-${item.id}`} className="storefront-card">
-        {item.imageId && site.template !== 'Classic' && <img src={API_BASE + '/files/public/' + item.imageId + '/content'} alt="" loading="lazy" />}
-        <div className="storefront-card-content"><h2>{item.name}</h2>{item.city && <p className="muted">{item.city}</p>}{item.summary && <p>{item.summary}</p>}
-          {item.price != null && <p><b>From {money(item.price)}</b></p>}
-          <GuestFeedback reviews={item.reviews} />
-          {site.payments && <button type="button" aria-expanded={selected === item.id} onClick={() => setSelected(value => value === item.id ? '' : item.id)}>{selected === item.id ? 'Close booking' : 'Book now'}</button>}
-          {selected === item.id && <Checkout key={slug + item.id} slug={slug} site={site} product={item} />}
-        </div>
-      </article>)}
-    </div>
-    <div className="guest-pages">
-      <section id="about"><h2>About</h2><p>{site.about || site.name}</p></section>
-      <section id="contact"><h2>Contact</h2><p>{site.contact || site.name}</p>
-        {chat && <a className="guest-chat" href={chat} rel="noreferrer" target="_blank">WhatsApp us</a>}
-        {!chat && !site.contact && <p>Use the private link in your booking confirmation for booking support.</p>}
-        {mapUrl && <p><a href={mapUrl} target="_blank" rel="noreferrer">
-          {google?.rating ? '★ ' + google.rating + ' on Google · ' + google.count + ' reviews' : 'View reviews and map on Google Maps'}</a></p>}
-        {site.placeId && site.embedKey && <iframe title="Google Maps" loading="lazy" referrerPolicy="strict-origin-when-cross-origin"
-          src={'https://www.google.com/maps/embed/v1/place?key=' + encodeURIComponent(site.embedKey) + '&q=place_id:' + encodeURIComponent(site.placeId)}/>}
-      </section>
-      <section id="faq"><h2>FAQ</h2><p>{site.faq || 'How do I check availability? Choose an activity and a date to see available departures. You can review the final amount before payment.'}</p></section>
-      <section id="policies"><h2>Policies</h2>{site.policies && <p>{site.policies}</p>}
-        <p>Check the cancellation policy for your selected departure before payment. Your booking confirmation includes a link to manage the booking.</p></section>
-    </div>
+  return <main>
+    <StorefrontLayout site={site} google={google} canBook={!!site.payments} activeId={selected}
+      testGateway={site.payments === 'TEST' ? paymentNames[site.provider ?? 'RAZORPAY'] : undefined}
+      onSelect={id => setSelected(value => value === id ? '' : id)}
+      renderCheckout={item => <Checkout key={slug + item.id} slug={slug} site={site} product={item} />} />
   </main>;
 }

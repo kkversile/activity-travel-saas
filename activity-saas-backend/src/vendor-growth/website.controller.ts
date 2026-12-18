@@ -1,6 +1,6 @@
 import { Body, Controller, Get, NotFoundException, Headers, Header, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, RawBodyRequest, Req, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
-import { ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, MinLength } from 'class-validator';
 import type { Request } from 'express';
 import { readFile } from 'node:fs/promises';
 
@@ -19,7 +19,7 @@ import { CurrentUser } from '../common/current-user.decorator';
 import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { WebsiteFeatures } from './website-features';
-import { WebsiteService, websiteOwner, type SiteDraft } from './website.service';
+import { WebsiteService, websiteOwner, websiteSections, type WebsiteSection, type SiteDraft } from './website.service';
 import { WebsiteCheckoutService } from './website-checkout.service';
 import { WebsiteManageService } from './website-manage.service';
 import { ReportBookingIssue } from './support.controller';
@@ -33,6 +33,10 @@ class SiteInput implements SiteDraft {
   @IsString() @MaxLength(60) title!: string;
   @IsString() @MaxLength(160) description!: string;
   @IsArray() @ArrayMaxSize(100) @IsUUID('4', { each: true }) productIds!: string[];
+  @IsOptional() @IsString() @MaxLength(200) heroIntro?: string;
+  @IsOptional() @IsUUID('4') heroProductId?: string | null;
+  @IsOptional() @IsArray() @ArrayMaxSize(websiteSections.length) @ArrayUnique()
+  @IsIn(websiteSections, { each: true }) sectionOrder?: WebsiteSection[];
   @IsOptional() @IsString() @MaxLength(750000) logo?: string;
   @IsOptional() @IsString() @MaxLength(160) contact?: string;
   @IsOptional() @IsString() @MaxLength(1500) faq?: string;
