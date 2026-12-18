@@ -14,7 +14,7 @@ import { RazorpayGateway, type RazorpayPayment, digestHmac, safeStringEquals } f
 import { WebsiteService } from './website.service';
 import { WebsiteManageLinksService } from './website-manage-links.service';
 
-import { gatewayFor, merchantPhone, payuCheckout, payuReturnHash } from './website-payment-gateways';
+import { gatewayFor, matchesRefundReference, merchantPhone, payuCheckout, payuReturnHash } from './website-payment-gateways';
 
 type GuestOrder = { dto: BookingPreviewDto; name: string; email: string; productId: string; context: string; paymentPhone?: string };
 type CheckoutInput = BookingPreviewDto & {
@@ -330,7 +330,8 @@ export class WebsiteCheckoutService {
     if (!updated.count) return;
     const gateway = gatewayFor(order.gateway);
     try {
-      const prior = (await gateway.refunds(order.providerOrderId!, order.providerPaymentId)).items.find(row => row.receipt === order.id || row.id === order.providerRefundId);
+      const prior = (await gateway.refunds(order.providerOrderId!, order.providerPaymentId)).items.find(row =>
+        matchesRefundReference(order.gateway.provider, order.id, row.receipt) || row.id === order.providerRefundId);
       // After an interrupted refund, reconcile by receipt. Issuing a second refund could duplicate an accepted request.
       const refund = prior ?? (order.status === 'REFUND_REQUIRED' ? await gateway.refund(order.providerOrderId!, order.providerPaymentId, order.amount, order.id) : null);
       const status = !refund || refund.status === 'failed' ? 'REFUND_REVIEW' : refund.status === 'processed' ? 'REFUNDED' : 'REFUNDING';

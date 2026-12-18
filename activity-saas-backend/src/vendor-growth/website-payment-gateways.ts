@@ -15,6 +15,18 @@ const paise = (amount: number | string) => Math.round(Number(amount) * 100);
 const rupees = (amount: number) => (amount / 100).toFixed(2);
 const digest = (fields: string[]) => createHash('sha512').update(fields.join('|')).digest('hex');
 
+function gatewayRefundReference(provider: VendorWebsiteGateway['provider'], reference: string) {
+  if (provider === 'PAYU') return createHash('sha256').update(reference).digest('hex').slice(0, 23);
+  if (provider === 'CASHFREE') return reference.replace(/-/g, '');
+  return reference;
+}
+
+export function matchesRefundReference(provider: VendorWebsiteGateway['provider'], reference: string, receipt?: string) {
+  return receipt === reference || receipt === gatewayRefundReference(provider, reference);
+}
+
+const cashfreeRefundFailed = (status: string) => ['FAILED', 'CANCELLED', 'CANCELED', 'REJECTED'].includes(status);
+
 export function merchantPhone(customer: PaymentCustomer) {
   const raw = (customer.phone || '').replace(/\D/g, '');
   const phone = raw.length === 12 && raw.startsWith('91') ? raw.slice(2) : raw;
@@ -69,12 +81,12 @@ class CashfreeGateway implements WebsiteGateway {
     return { items: captured.map(row => ({
       id: 'cf_' + row.cf_payment_id, order_id: orderId, status: 'captured', amount: paise(row.payment_amount), currency: row.payment_currency,
       amount_refunded: refunds.filter(refund => String(refund.cf_payment_id) === String(row.cf_payment_id) &&
-        !['FAILED','CANCELLED','CANCELED'].includes(refund.refund_status)).reduce((sum, refund) => sum + paise(refund.refund_amount), 0),
+        !cashfreeRefundFailed(refund.refund_status)).reduce((sum, refund) => sum + paise(refund.refund_amount), 0),
     })) };
   }
 
   private projection(row: CashfreeRefund): RazorpayRefund {
-    const status = row.refund_status === 'SUCCESS' ? 'processed' : ['FAILED','CANCELLED','CANCELED'].includes(row.refund_status) ? 'failed' : 'pending';
+    const status = row.refund_status === 'SUCCESS' ? 'processed' : cashfreeRefundFailed(row.refund_status) ? 'failed' : 'pending';
     return { id: String(row.cf_refund_id), status, receipt: row.refund_id, amount: paise(row.refund_amount) };
   }
 
@@ -85,7 +97,10 @@ class CashfreeGateway implements WebsiteGateway {
 
   async refund(orderId: string, paymentId: string, amount: number, reference: string) {
     const row = await this.call<CashfreeRefund>('/orders/' + encodeURIComponent(orderId) + '/refunds',
-      { refund_amount: Number(rupees(amount)), refund_id: reference }, reference);
+      {
+        refund_amount: Number(rupees(amount)), refund_id: gatewayRefundReference('CASHFREE', reference),
+        ...(this.credentials.mode === 'TEST' && { refund_note: 'SUCCESS' }),
+      }, reference);
     if ('cf_' + row.cf_payment_id !== paymentId) throw new ProviderFailure(0, 'Cashfree refund payment reference did not match.', true);
     return this.projection(row);
   }
@@ -163,10 +178,11 @@ class PayuGateway implements WebsiteGateway {
   }
 
   async refund(_orderId: string, paymentId: string, amount: number, reference: string) {
+    const token = gatewayRefundReference('PAYU', reference);
     const row = await this.call<{status: number | string; request_id?: string}>('cancel_refund_transaction', paymentId.slice(3),
-      { var2: reference, var3: rupees(amount) });
-    return { id: row.request_id ? String(row.request_id) : reference, status: Number(row.status) === 1 ? 'pending' : 'failed',
-      receipt: reference, amount };
+      { var2: token, var3: rupees(amount) });
+    return { id: row.request_id ? String(row.request_id) : token, status: Number(row.status) === 1 ? 'pending' : 'failed',
+      receipt: token, amount };
   }
 }
 

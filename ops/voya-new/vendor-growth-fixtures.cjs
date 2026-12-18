@@ -53,7 +53,9 @@ const program = createServer(async (req, res) => {
       if (operation === 'payments') return response(200, row.payments);
       if (operation === 'refunds') {
         if (req.method === 'GET') return response(200, row.refunds);
-        assert.equal(req.headers['x-idempotency-key'], body.refund_id);
+        assert.match(req.headers['x-idempotency-key'], /^[0-9a-f-]{36}$/);
+        assert.equal(req.headers['x-idempotency-key'].replace(/-/g, ''), body.refund_id);
+        assert.equal(body.refund_note, 'SUCCESS');
         assert(!row.refunds.some(refund => refund.refund_id === body.refund_id));
         const refund = { ...body, cf_refund_id: merchantId(), cf_payment_id: row.payments[0].cf_payment_id, refund_status: 'SUCCESS' };
         row.refunds.push(refund);
@@ -69,6 +71,7 @@ const program = createServer(async (req, res) => {
       if (body.command === 'check_action_status') return response(200, { status: 1,
         transaction_details: { [body.var1]: Object.fromEntries(row.refunds.map(refund => [refund.request_id, refund])) } });
       if (body.command === 'cancel_refund_transaction') {
+        assert.match(body.var2, /^[a-zA-Z0-9]{1,23}$/);
         assert(!row.refunds.some(refund => refund.token === body.var2));
         const request_id = merchantId();
         row.refunds.push({ request_id, token: body.var2, amt: body.var3, action: 'refund', status: 'success' });

@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { CancellationService } from '../bookings/cancellation.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProviderFailure } from './growth-providers';
-import { gatewayFor } from './website-payment-gateways';
+import { gatewayFor, matchesRefundReference } from './website-payment-gateways';
 
 const refundInclude = { booking: { include: { websiteOrder: { include: { gateway: true } } } } } as const;
 
@@ -39,7 +39,8 @@ export class WebsiteRefundWorker {
     const reference = refund.id;
     const gateway = gatewayFor(order.gateway);
     await this.db.refund.updateMany({ where: { id: refund.id, status: 'PENDING' }, data: { updatedAt: new Date() } });
-    const existing = (await gateway.refunds(order.providerOrderId!, paymentId)).items.find(row => row.receipt === reference);
+    const existing = (await gateway.refunds(order.providerOrderId!, paymentId)).items.find(row =>
+      matchesRefundReference(order.gateway.provider, reference, row.receipt));
     let response = existing;
     if (!response && !refund.websiteAttemptedAt) {
       const payment = (await gateway.payments(order.providerOrderId!)).items.find(row => row.id === paymentId);
@@ -60,7 +61,7 @@ export class WebsiteRefundWorker {
         return;
       }
     }
-    if (response && (response.receipt !== reference || response.amount !== amount || response.status === 'failed')) {
+    if (response && (!matchesRefundReference(order.gateway.provider, reference, response.receipt) || response.amount !== amount || response.status === 'failed')) {
       await this.cancellations.resolveWebsiteRefund(refund.id, 'Review the gateway refund and amount in the merchant account.', true);
     } else if (response?.status === 'processed') {
       await this.cancellations.resolveWebsiteRefund(refund.id, response.id, false);
