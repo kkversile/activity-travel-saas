@@ -4408,6 +4408,10 @@ model VendorWebsite {
   tenantId    String @id
   tenant      Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   slug        String? @unique
+  domain      String? @unique
+  domainToken String?
+  verifiedAt  DateTime?
+  visits      WebsiteVisit[]
   draft       Json
   published   Json?
   publishedAt DateTime?
@@ -4417,10 +4421,23 @@ model VendorWebsite {
   orders      VendorWebsiteOrder[]
 }
 
+model WebsiteVisit {
+  tenantId String
+  website  VendorWebsite @relation(fields: [tenantId], references: [tenantId], onDelete: Cascade)
+  visitor  String
+  source   String
+  seenAt   DateTime @default(now())
+
+  @@id([tenantId, visitor])
+  @@index([tenantId, seenAt])
+}
+
 model VendorWebsiteGateway {
   id           String @id @default(uuid())
   tenantId     String
   website      VendorWebsite @relation(fields: [tenantId], references: [tenantId], onDelete: Restrict)
+  provider     String @default("RAZORPAY")
+  mode         String?
   keyId        String
   secret       String
   webhookKey   String
@@ -4444,6 +4461,7 @@ model VendorWebsiteOrder {
   amount            Int
   currency          String
   holdId            String @unique
+  paymentSession    String?
   providerOrderId   String? @unique
   providerPaymentId String? @unique
   providerRefundId  String? @unique

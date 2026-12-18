@@ -1,3 +1,4 @@
+import { safeLogo, siteRoot, validSlug, WebsiteFeatures } from './website-features';
 import { publishedReviews } from '../vendor-reviews/published-reviews';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -9,11 +10,14 @@ import { ageAssignedTicketBands } from '../common/vendor-editor-rules';
 import { groupGuestRule, vendorGroupPricing } from '../common/vendor-group-pricing';
 import { calculatedAvailable } from '../inventory/inventory.types';
 import { PrismaService } from '../prisma/prisma.service';
-import { RazorpayGateway, storefrontBase } from './growth-providers';
+import { growthTestOrigin, ProviderFailure, storefrontBase } from './growth-providers';
+import { gatewayNames, type GatewayInput, websitePaymentGateway } from './website-payment-gateways';
 import { WebsitePriceParityService } from './website-price-parity.service';
 
 export type SiteDraft = {
   slug: string; template: 'Adventure' | 'Classic' | 'Minimal'; colour: string;
+  logo?: string; contact?: string; faq?: string; policies?: string; whatsapp?: boolean;
+  phone?: string; google?: boolean; placeId?: string;
   title: string; tagline: string; about: string; description: string; productIds: string[];
 };
 const clean = (draft: SiteDraft): SiteDraft => ({ ...draft, slug: draft.slug.toLowerCase().trim(),
@@ -34,16 +38,20 @@ export function websiteOwner(actor: AuthUser) {
 @Injectable()
 export class WebsiteService {
   constructor(private readonly db: PrismaService, private readonly audit: AuditService,
-    private readonly parity: WebsitePriceParityService) {}
+    private readonly parity: WebsitePriceParityService, private readonly features: WebsiteFeatures) {}
   private url(slug: string | null) { return slug ? storefrontBase() + '/site/' + slug : null; }
 
   async settings(actor: AuthUser) {
     const tenantId = requireTenant(actor);
-    const [site, products, profile] = await Promise.all([
-      this.db.vendorWebsite.findUnique({ where: { tenantId }, include: { gateways: { where: { active: true }, select: { id: true, keyId: true }, take: 1 } } }),
-      this.db.product.findMany({ where: productScope(tenantId), select: { id: true, currentRevision: { select: { productName: true } } },
+    const [site, products, profile, outlet] = await Promise.all([
+      this.db.vendorWebsite.findUnique({ where: { tenantId }, include: { gateways: { where: { active: true }, select: { id: true, keyId: true, provider: true, mode: true }, take: 1 } } }),
+      this.db.product.findMany({ where: { ...productScope(tenantId), status: { in: ['LIVE', 'SUSPENDED'] } },
+        select: { id: true, status: true, reviews: { ...publishedReviews, select: { rating: true } },
+          currentRevision: { select: { productName: true, media: { where: { kind: 'IMAGE', archivedAt: null,
+            fileAsset: { visibility: 'PUBLIC', archivedAt: null } }, orderBy: { rank: 'asc' }, take: 1, select: { fileAssetId: true } } } } },
         orderBy: { createdAt: 'desc' }, take: 300 }),
-      this.db.vendorProfile.findUnique({ where: { tenantId }, select: { displayName: true, legalBusinessName: true, verificationStatus: true } }),
+      this.db.vendorProfile.findUnique({ where: { tenantId }, select: { displayName: true, legalBusinessName: true, operatingCity: true, verificationStatus: true } }),
+      this.db.vendorOutlet.findFirst({ where: { tenantId, isDefault: true, status: 'ACTIVE' }, select: { contactPhone: true } }),
     ]);
     const owner = actor.organizationRole === 'OWNER' && !actor.isImpersonating && !actor.mustChangePassword;
     const gateway = site?.gateways[0];
@@ -52,21 +60,41 @@ export class WebsiteService {
         booking: { select: { bookingCode: true, status: true,
           cancellation: { select: { financialState: true, refundEntitlement: true } } } },
         providerPaymentId: true, providerRefundId: true } }) : [];
+    const [prices, stats] = await Promise.all([
+      this.parity.startingPrices(this.db, products.filter(p => p.status === 'LIVE').map(p => p.id)),
+      owner && site ? this.features.stats(tenantId) : null,
+    ]);
+    const name = profile?.displayName || profile?.legalBusinessName || 'Your business';
+    const root = siteRoot();
+    const verified = !!site?.verifiedAt && site.verifiedAt.getTime() > Date.now() - 86400000;
+    const host = root && site?.slug ? (verified && site.domain || site.slug + '.' + root) : null;
+    const draft = (site?.draft as SiteDraft | undefined) ?? { slug: '', template: 'Adventure', colour: '#0d5e55',
+      title: name.slice(0, 60), tagline: '', about: name + (profile?.operatingCity ? ' · ' + profile.operatingCity : ''),
+      description: '', productIds: [] };
     return {
-      draft: site?.draft ?? { slug: '', template: 'Adventure', colour: '#0d5e55', title: '', tagline: '', about: '', description: '', productIds: [] },
-      version: site?.version ?? 0, publishedAt: site?.publishedAt ?? null, url: this.url(site?.slug ?? null), verified: profile?.verificationStatus === 'VERIFIED',
-      name: profile?.displayName || profile?.legalBusinessName || 'Your business',
-      gateway: gateway ? { mode: gateway.keyId.startsWith('rzp_live_') ? 'LIVE' : 'TEST',
-        ...(owner && { webhookUrl: storefrontBase() + '/api/storefront/razorpay/' + gateway.id + '/webhook' }) } : null,
+      draft: { ...(owner && { phone: outlet?.contactPhone || '' }), ...draft },
+      root, stats, domain: site?.domain, domainToken: owner ? site?.domainToken : undefined, domainVerified: verified,
+      ai: Boolean(growthTestOrigin() || process.env.GROQ_API_KEY && process.env.VENDOR_WEBSITE_AI_ENABLED === 'true'),
+      googleAvailable: Boolean(growthTestOrigin() || process.env.GOOGLE_PLACES_API_KEY),
+      version: site?.version ?? 0, publishedAt: site?.publishedAt ?? null, url: host ? 'https://' + host : this.url(site?.slug ?? null), verified: profile?.verificationStatus === 'VERIFIED',
+      name,
+      gateway: gateway ? { provider: gateway.provider, last4: gateway.keyId.slice(-4), mode: this.gatewayMode(gateway),
+        ...(owner && gateway.provider === 'RAZORPAY' && { webhookUrl: storefrontBase() + '/api/storefront/razorpay/' + gateway.id + '/webhook' }) } : null,
       canManage: owner, livePaymentsEnabled: process.env.VENDOR_WEBSITE_ALLOW_LIVE_PAYMENTS === 'true',
-      products: products.map(product => ({ id: product.id, name: product.currentRevision!.productName })), orders,
+      products: products.map(product => ({ id: product.id, name: product.currentRevision!.productName,
+        paused: product.status === 'SUSPENDED', price: prices.get(product.id), imageId: product.currentRevision!.media[0]?.fileAssetId,
+        rating: product.reviews.length ? (product.reviews.reduce((sum, r) => sum + r.rating, 0) / product.reviews.length).toFixed(1) : null })), orders,
     };
   }
 
   async save(actor: AuthUser, draft: SiteDraft, expectedVersion: number, publish: boolean) {
     const tenantId = websiteOwner(actor);
     const value = clean(draft);
-    if (value.slug && !/^[a-z0-9](?:[a-z0-9-]{1,46}[a-z0-9])$/.test(value.slug)) throw new BadRequestException('Use 3–48 lowercase letters, numbers or hyphens for the site address.');
+    if (value.logo) value.logo = await safeLogo(value.logo);
+    if (publish && value.whatsapp && !/^[1-9][0-9]{7,14}$/.test((value.phone || '').replace(/\D/g, '')))
+      throw new BadRequestException('Enter a WhatsApp number including the country code.');
+    if (publish && value.google && !value.placeId) throw new BadRequestException('Enter your Google Place ID for the reviews and map.');
+    if (value.slug && !validSlug(value.slug)) throw new BadRequestException('Use 3–48 lowercase letters, numbers or hyphens for the site address.');
     if (publish && (!value.slug || !value.productIds.length)) throw new BadRequestException('Choose a site address and at least one live product.');
     try {
       await this.db.$transaction(async tx => {
@@ -105,18 +133,28 @@ export class WebsiteService {
     return this.settings(actor);
   }
 
-  async connectGateway(actor: AuthUser, input: { keyId: string; secret: string; webhookSecret: string }) {
+  async connectGateway(actor: AuthUser, input: GatewayInput) {
     const tenantId = websiteOwner(actor);
-    if (input.keyId.startsWith('rzp_live_') && process.env.VENDOR_WEBSITE_ALLOW_LIVE_PAYMENTS !== 'true') {
-      throw new ConflictException('Live Razorpay payments are disabled in this environment.');
+    const provider = input.provider ?? 'RAZORPAY';
+    const mode = provider === 'RAZORPAY' ? this.gatewayMode({ provider, keyId: input.keyId, mode: null }) : input.mode;
+    if (!mode) throw new BadRequestException('Choose test or live mode.');
+    if (provider === 'RAZORPAY' && (!/^rzp_(test|live)_[0-9a-zA-Z]{4,80}$/.test(input.keyId) || (input.webhookSecret?.length ?? 0) < 16))
+      throw new BadRequestException('Enter a Razorpay key ID and a webhook secret of at least 16 characters.');
+    if (mode === 'LIVE' && process.env.VENDOR_WEBSITE_ALLOW_LIVE_PAYMENTS !== 'true') {
+      throw new ConflictException('Live website payments are disabled in this environment.');
     }
-    await new RazorpayGateway({ keyId: input.keyId, secret: input.secret }).verifyConnection();
+    try {
+      await websitePaymentGateway({ provider, mode, keyId: input.keyId, secret: input.secret }).verifyConnection();
+    } catch (error) {
+      if (error instanceof ProviderFailure) throw new BadRequestException(gatewayNames[provider] + ' could not verify the account. Check the credentials and environment.');
+      throw error;
+    }
     await this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "Tenant" WHERE "id" = ${tenantId} FOR UPDATE`;
       if (!await tx.vendorWebsite.findUnique({ where: { tenantId }, select: { tenantId: true } })) throw new ConflictException('Save the website draft before connecting payments.');
       await tx.vendorWebsiteGateway.updateMany({ where: { tenantId, active: true }, data: { active: false } });
-      await tx.vendorWebsiteGateway.create({ data: { tenantId, keyId: input.keyId,
-        secret: encryptSecret(input.secret), webhookKey: encryptSecret(input.webhookSecret) } });
+      await tx.vendorWebsiteGateway.create({ data: { tenantId, provider, mode, keyId: input.keyId,
+        secret: encryptSecret(input.secret), webhookKey: encryptSecret(input.webhookSecret || '') } });
       await this.audit.write(tx, { actor, tenantId, action: 'VENDOR_WEBSITE_GATEWAY_CONNECTED', entityType: 'VendorWebsite', entityId: tenantId });
     });
     return this.settings(actor);
@@ -147,18 +185,26 @@ export class WebsiteService {
         media: { where: { archivedAt: null, kind: 'IMAGE', fileAsset: { visibility: 'PUBLIC' } }, orderBy: { rank: 'asc' }, take: 1,
           select: { fileAssetId: true } } } },
     } });
-    return { slug, name: site.content.title || site.tenant.name, template: site.content.template, colour: site.content.colour,
+    const prices = await this.parity.startingPrices(this.db, products.map(product => product.id));
+    const { logo, contact, faq, policies, whatsapp, phone, google, placeId } = site.content;
+    return { slug, name: site.tenant.name, title: site.content.title, logo, contact, faq, policies,
+      phone: whatsapp ? phone : undefined, placeId: google ? placeId : undefined,
+      embedKey: google ? process.env.GOOGLE_MAPS_EMBED_PUBLIC_KEY : undefined, template: site.content.template, colour: site.content.colour,
       tagline: site.content.tagline, about: site.content.about, description: site.content.description,
-      payments: this.paymentMode(site.gateways[0]), products: products.map(product => ({
+      payments: this.paymentMode(site.gateways[0]), provider: site.gateways[0]?.provider, products: products.map(product => ({
         id: product.id, name: product.currentRevision!.productName, city: product.currentRevision!.cityName,
-        reviews: product.reviews, summary: product.currentRevision!.shortDescription, imageId: product.currentRevision!.media[0]?.fileAssetId ?? null,
+        reviews: product.reviews, price: prices.get(product.id), summary: product.currentRevision!.shortDescription, imageId: product.currentRevision!.media[0]?.fileAssetId ?? null,
       })) };
   }
 
-  paymentMode(gateway?: { keyId: string }) {
+  private gatewayMode(gateway: { keyId: string; mode: string | null; provider: string }) {
+    return gateway.provider === 'RAZORPAY' ? (gateway.keyId.startsWith('rzp_test_') ? 'TEST' : 'LIVE') : gateway.mode;
+  }
+
+  paymentMode(gateway?: { keyId: string; mode: string | null; provider: string }) {
     if (!gateway) return null;
-    if (gateway.keyId.startsWith('rzp_test_')) return 'TEST';
-    return process.env.VENDOR_WEBSITE_ALLOW_LIVE_PAYMENTS === 'true' ? 'LIVE' : null;
+    const mode = this.gatewayMode(gateway);
+    return mode === 'TEST' || (mode === 'LIVE' && process.env.VENDOR_WEBSITE_ALLOW_LIVE_PAYMENTS === 'true') ? mode : null;
   }
 
   async departures(slug: string, productId: string, day: string) {

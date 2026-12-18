@@ -4,7 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
-import { json, type Request } from 'express';
+import { json, urlencoded, type Request } from 'express';
 import { AppModule } from './app.module';
 import { photoSearchDrain } from './activity-ai/photo-search-drain';
 import { CorrelationIdMiddleware } from './common/correlation-id.middleware';
@@ -274,6 +274,7 @@ async function bootstrap() {
       (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer);
     }
   } }));
+  app.use('/api/storefront/payu/:id/return', urlencoded({ extended: false, limit: '16kb', parameterLimit: 80 }));
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   const lookups = photoSearchDrain();
   app.use(['/api/activity-ai/photos/search', '/api/activity-ai/photos/web-search'], lookups.track);

@@ -19,7 +19,7 @@ export default defineConfig(({ mode, command }) => {
     server: {
       port: 3307,
       proxy: {
-        '/voya-new/api': { target: 'http://127.0.0.1:4407', rewrite: path => path.replace(/^\/voya-new/, '') },
+        '/voya-new/api': { target: env.VOYA_LOCAL_API || 'http://127.0.0.1:4407', rewrite: path => path.replace(/^\/voya-new/, '') },
       },
     },
     preview: {

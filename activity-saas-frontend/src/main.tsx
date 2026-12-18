@@ -1,6 +1,7 @@
-import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react';
+import { Component, StrictMode, Suspense, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { VendorStorefront } from './lazyPages';
 import './styles.css';
 import './login.css';
 import 'leaflet/dist/leaflet.css';
@@ -20,8 +21,10 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
   render() { return this.state.error ? <AppRenderFailure error={this.state.error} /> : this.props.children; }
 }
 
+const storefront = document.querySelector<HTMLMetaElement>('meta[name="voya-storefront"]')?.content;
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <AppUpdateProvider><AppErrorBoundary><App /></AppErrorBoundary></AppUpdateProvider>
+    <AppUpdateProvider><AppErrorBoundary>{storefront ? <Suspense fallback={null}><VendorStorefront slug={storefront} /></Suspense> : <App />}</AppErrorBoundary></AppUpdateProvider>
   </StrictMode>,
 );

@@ -16,6 +16,7 @@ import { SocialProviders } from './social-providers';
 import { SocialService } from './social.service';
 import { SocialAutopilotService } from './social-autopilot.service';
 import { PublicWebsiteController, VendorWebsiteController, WebsiteManageController } from './website.controller';
+import { WebsiteFeatures } from './website-features';
 import { WebsiteService } from './website.service';
 import { WebsitePriceParityService } from './website-price-parity.service';
 import { WebsiteManageLinksService } from './website-manage-links.service';
@@ -26,6 +27,6 @@ import { WebsiteCheckoutService } from './website-checkout.service';
 @Module({
   imports: [PrismaModule, AuthModule, AuditModule, BookingsModule, CommercialModule, EligibilityModule, InventoryModule, StorageModule, VendorOutletsModule],
   controllers: [VendorSupportController, AgentSupportController, AdminSupportController, VendorSocialController, SocialCallbackController, VendorWebsiteController, PublicWebsiteController, WebsiteManageController],
-  providers: [GroqProvider, SupportService, SocialService, SocialAutopilotService, SocialProviders, WebsiteService, WebsiteCheckoutService, WebsiteRefundWorker, WebsiteManageLinksService, WebsiteManageService, WebsitePriceParityService],
+  providers: [GroqProvider, WebsiteFeatures, SupportService, SocialService, SocialAutopilotService, SocialProviders, WebsiteService, WebsiteCheckoutService, WebsiteRefundWorker, WebsiteManageLinksService, WebsiteManageService, WebsitePriceParityService],
 })
 export class VendorGrowthModule {}

@@ -49,13 +49,23 @@ export class WebsitePriceParityService {
   constructor(private readonly commercial: CommercialService, private readonly cutoff: CutoffService) {}
 
   async assertPublishable(client: Prisma.TransactionClient, productIds: string[]) {
+    await this.evaluate(client, productIds, false);
+  }
+
+  async startingPrices(client: Prisma.TransactionClient, productIds: string[]) {
+    return this.evaluate(client, productIds, true);
+  }
+
+  private async evaluate(client: Prisma.TransactionClient, productIds: string[], preview: boolean) {
+    const prices = new Map<string, number>();
+    if (!productIds.length) return prices;
     const now = new Date();
     const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
     const plans = await client.ratePlan.findMany({
       where: { variant: { status: 'ACTIVE', archivedAt: null, productId: { in: productIds } },
         status: 'ACTIVE', currency: 'INR', validTo: { gt: day },
         commercialVersions: { some: { status: 'ACTIVE', bookingMode: 'INSTANT', OR: [{ effectiveTo: null }, { effectiveTo: { gt: day } }] } },
-        channelMappings: { some: { status: 'ACTIVE', channel: { active: true } } },
+        ...(preview ? {} : { channelMappings: { some: { status: 'ACTIVE', channel: { active: true } } } }),
       },
       orderBy: { id: 'asc' },
       include: { travellerRules: { orderBy: { type: 'asc' } },
@@ -72,7 +82,7 @@ export class WebsitePriceParityService {
     for (const plan of plans) {
       const { productId, product } = plan.variant;
       const channels = await this.commercial.websiteBenchmarkChannels(client, productId, plan.variantId, plan.id);
-      if (!channels.length) continue;
+      if (!preview && !channels.length) continue;
       const revision = product.currentRevision;
       const minAge = guestEligibilityOf(revision?.sourcePayload)?.minAge ?? 0;
       const group = vendorGroupPricing(plan);
@@ -96,7 +106,7 @@ export class WebsitePriceParityService {
             return representativeParties({ ...partyPlan, ...limits }, schedule.capacityUnit === 'PERSON' ? available : 24)
               .map(travellers => ({ travellers, units }));
           });
-          for (const { travellers, units } of parties) {
+          for (const { travellers, units } of preview ? parties.slice(0, 1) : parties) {
             const input = { ratePlanId: plan.id, serviceDate: date, activityStartsAt: session.startsAt,
               slotCode: session.slotTemplate?.slotCode ?? session.sessionKey, scheduleTemplateId: schedule.id,
               units, travellers, channel: 'VOYA_WEB', agentFacingRequired: false, openDated: false };
@@ -108,6 +118,11 @@ export class WebsitePriceParityService {
               const website = visitorCategory ? await this.commercial.evaluateInternal(selection, client, read) : base;
               if (!website.ready || website.bookingMode !== 'INSTANT' || website.currency !== 'INR') continue;
               const rates = await this.commercial.websiteBenchmarkRates(client, selection, website.currency, channels, read);
+              if (preview) {
+                const amount = Math.max(Number(website.finalAmount), ...rates.map(rate => Number(rate.price)));
+                prices.set(productId, Math.min(prices.get(productId) ?? Infinity, amount));
+                break departures;
+              }
               const higher = rates.filter(rate => new Prisma.Decimal(rate.price).gt(website.finalAmount));
               if (!higher.length) continue;
               for (const rate of higher) conflicts.push({
@@ -126,5 +141,6 @@ export class WebsitePriceParityService {
     if (conflicts.length) throw new ConflictException({ code: 'WEBSITE_PRICE_PARITY',
       message: 'The website price is lower than a published channel rate. Adjust the affected rates or remove the activity from this website, then publish again.',
       details: conflicts });
+    return prices;
   }
 }
