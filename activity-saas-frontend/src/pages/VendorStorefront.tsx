@@ -2,6 +2,7 @@ import StorefrontLayout, { type StorefrontActivity, type StorefrontContent } fro
 import { useAppUpdateBlock } from '../updates/updateBlockers';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
+import type { ActivityRefundPolicy } from '../../../activity-saas-backend/src/common/activity-refund-policy';
 import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
 import { ticketForAge, type TicketAgeBand } from '../../../activity-saas-backend/src/common/vendor-editor-rules';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -18,8 +19,7 @@ type Question = { code: string; label: string; type: 'TEXT' | 'NUMBER' | 'BOOLEA
 type Quote = { amount: number; pickup?: PickupOffer; pickupOption?: PickupOption; pickupPostalCode?: string; pickupIssue?: string; pickupFee?: string; ticketMrp?: string; ticketAmount?: string; currency: string; context: string; policy: Policy[]; requiresPickup: boolean; questions: Question[];
   guestEligibility?: { minAge?: number; maxAge?: number; healthRestrictions?: string[] };
   guestIssues?: { code: string; message: string }[]; addOns: { id: string; name: string; price: string; maxQuantity?: number }[] };
-type Policy = { preset?: string; rules?: { noticeMinutes: number; refundPct: number }[]; finalRefundPct?: number;
-  minDaysBefore?: number; maxDaysBefore?: number | null; chargeType?: string; chargeValue?: string };
+type Policy = ActivityRefundPolicy | { minDaysBefore?: number; maxDaysBefore?: number | null; chargeType?: string; chargeValue?: string };
 type Guest = { reviewWhatsApp?: boolean; travellerType: string; fullName: string; age: string; phone: string; heightCm: string; weightKg: string; canSwim: string; answers: Record<string, unknown> };
 type Order = { id: string; statusToken: string; status: string; amount: number; currency: string; keyId?: string; providerOrderId?: string;
   provider?: Provider; mode?: 'TEST' | 'LIVE'; paymentSession?: string; payu?: { url: string; fields: Record<string, string> };
@@ -94,8 +94,11 @@ function QuestionField({ question, value, onChange }: { question: Question; valu
 
 function PolicyText({ policy }: { policy: Policy }) {
   if ('finalRefundPct' in policy) return <div>
-    {policy.rules?.map(rule => <div key={rule.noticeMinutes}>{rule.refundPct}% refund with at least {rule.noticeMinutes} minutes’ notice.</div>)}
-    <div>{policy.finalRefundPct}% refund with less notice or for a no-show.</div>
+    {policy.rules.map(rule => <div key={rule.unit + ':' + rule.value}>
+      {rule.refundPct}% refund with at least {rule.value} {rule.value === 1 ? rule.unit.slice(0, -1) : rule.unit} before the activity.
+    </div>)}
+    <div>{policy.rules.length ? `${policy.finalRefundPct}% refund with less notice or for a no-show.` :
+      `${policy.finalRefundPct}% refund on cancellation or no-show.`}</div>
   </div>;
   return <div>{policy.minDaysBefore ?? 0}{policy.maxDaysBefore != null ? '–' + policy.maxDaysBefore : '+'} days before the activity · cancellation charge {policy.chargeType === 'PERCENTAGE' ? policy.chargeValue + '%' : money(Number(policy.chargeValue), 'INR')}</div>;
 }
