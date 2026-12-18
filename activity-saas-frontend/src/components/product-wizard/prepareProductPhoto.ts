@@ -96,123 +96,50 @@ export function photoFrame(width: number, height: number, crop?: PhotoCrop) {
   };
 }
 
-export type CropHandle =
-  | 'move'
-  | 'n'
-  | 'ne'
-  | 'e'
-  | 'se'
-  | 's'
-  | 'sw'
-  | 'w'
-  | 'nw';
+export type CropHandle = 'move' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
 
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
+
+// dx and dy are measured in original image pixels from the start of the drag.
 export function adjustPhotoCrop(
-  width: number,
-  height: number,
-  start: PhotoCrop,
-  handle: CropHandle,
-  dx: number,
-  dy: number,
+  width: number, height: number, start: PhotoCrop, handle: CropHandle, dx: number, dy: number,
 ): PhotoCrop {
-  const frame = photoFrame(width, height, start);
-
-  const base = photoFrame(width, height, {
-    x: 50,
-    y: 50,
-    zoom: 1
-  });
-
-  const clamp = (value: number, min: number, max: number) =>
-    Math.min(max, Math.max(min, value));
-
-  let { x, y, w, h } = frame;
+  let { x, y, w, h } = photoFrame(width, height, start);
+  const maxZoom = maxPhotoZoom(width, height);
+  const ratio = PRODUCT_PHOTO_UPLOAD_MINIMUM.width / PRODUCT_PHOTO_UPLOAD_MINIMUM.height;
+  const baseWidth = Math.min(width, height * ratio);
 
   if (handle === 'move') {
-    x = clamp(x + dx, 0, width - w);
-    y = clamp(y + dy, 0, height - h);
+    x += dx;
+    y += dy;
   } else {
-    const ratio = base.w / base.h;
+    if (maxZoom <= 1) return start;
+    const horizontal = handle.includes('e') ? 1 : handle.includes('w') ? -1 : 0;
+    const vertical = handle.includes('s') ? 1 : handle.includes('n') ? -1 : 0;
+    // Fix the opposite corner, or the midpoint of the opposite edge.
+    const anchorX = x + (1 - horizontal) * w / 2;
+    const anchorY = y + (1 - vertical) * h / 2;
+    const available = (anchor: number, size: number, direction: number) =>
+      direction > 0 ? size - anchor : direction < 0 ? anchor : 2 * Math.min(anchor, size - anchor);
+    const maxWidth = Math.min(available(anchorX, width, horizontal), available(anchorY, height, vertical) * ratio);
 
-    const horizontal = handle.includes('e')
-      ? 1
-      : handle.includes('w') ? -1 : 0;
-
-    const vertical = handle.includes('s')
-      ? 1
-      : handle.includes('n') ? -1 : 0;
-
-    const anchorX =
-      x + (horizontal === 1 ? 0 : horizontal === -1 ? w : w / 2);
-
-    const anchorY =
-      y + (vertical === 1 ? 0 : vertical === -1 ? h : h / 2);
-
-    const availableW = horizontal === 1
-      ? width - anchorX
-      : horizontal === -1
-        ? anchorX
-        : 2 * Math.min(anchorX, width - anchorX);
-
-    const availableH = vertical === 1
-      ? height - anchorY
-      : vertical === -1
-        ? anchorY
-        : 2 * Math.min(anchorY, height - anchorY);
-
-    const deltaW = horizontal * dx;
-    const deltaH = vertical * dy * ratio;
-
-    const delta = Math.abs(deltaW) >= Math.abs(deltaH)
-      ? deltaW
-      : deltaH;
-
-    const minWidth =
-      base.w / maxPhotoZoom(width, height);
-
-    const maxWidth = Math.min(
-      base.w,
-      availableW,
-      availableH * ratio
-    );
-
-    w = clamp(
-      w + delta,
-      minWidth,
-      Math.max(minWidth, maxWidth)
-    );
-
+    // Project the pointer onto the fixed-aspect diagonal. Switching dominant
+    // axes mid-drag would jump between growing and shrinking the selection.
+    const delta = horizontal && vertical
+      ? (horizontal * dx * ratio + vertical * dy) * ratio / (ratio * ratio + 1)
+      : horizontal * dx + vertical * dy * ratio;
+    w = clamp(w + delta, baseWidth / maxZoom, maxWidth);
     h = w / ratio;
-
-    x = clamp(
-      anchorX -
-        (horizontal === 1 ? 0 : horizontal === -1 ? w : w / 2),
-      0,
-      width - w
-    );
-
-    y = clamp(
-      anchorY -
-        (vertical === 1 ? 0 : vertical === -1 ? h : h / 2),
-      0,
-      height - h
-    );
+    x = anchorX - (1 - horizontal) * w / 2;
+    y = anchorY - (1 - vertical) * h / 2;
   }
 
   return {
-    x: width - w > 1e-6
-      ? clamp(x / (width - w) * 100, 0, 100)
-      : 50,
-
-    y: height - h > 1e-6
-      ? clamp(y / (height - h) * 100, 0, 100)
-      : 50,
-
-    zoom: clamp(
-      base.w / w,
-      1,
-      maxPhotoZoom(width, height)
-    ),
+    x: width - w > 1e-6 ? clamp(x / (width - w) * 100, 0, 100) : 50,
+    y: height - h > 1e-6 ? clamp(y / (height - h) * 100, 0, 100) : 50,
+    zoom: clamp(baseWidth / w, 1, maxZoom),
   };
 }
 
