@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../updates/updateBlockers';
 import { ReviewLink, type PrivateLink } from './GuestFeedback';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { API_BASE } from '../api';
@@ -47,6 +48,7 @@ export default function ManageBooking() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [issue, setIssue] = useState({ subject: '', body: '' });
+  useAppUpdateBlock(busy ? 'quiet' : cancellation || departures || weatherRefund || issue.subject || issue.body ? 'editing' : false);
   const [receipt, setReceipt] = useState<{ code: string; alreadyOpen: boolean }>();
   useEffect(() => {
     document.title = 'Manage booking | Voya';

@@ -14,7 +14,7 @@ export function demoBuildEnvironment(contents, inherited = process.env) {
   ])];
   const missing = required.filter((key) => !configured[key]?.trim());
   if (missing.length) throw new Error(`Demo build configuration is incomplete: ${missing.join(', ')}`);
-  return { ...inherited, ...Object.fromEntries(Object.entries(configured).filter(([key]) => key.startsWith('VITE_'))), NODE_ENV: 'production' };
+  return { ...inherited, ...Object.fromEntries(Object.entries(configured).filter(([key]) => key.startsWith('VITE_'))), NODE_ENV: 'production', VOYA_HOSTED_BUILD: '1' };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

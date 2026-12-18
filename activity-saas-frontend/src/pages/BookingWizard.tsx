@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../updates/updateBlockers';
 import { amendmentSummary } from '../../../activity-saas-backend/src/common/amendment-terms';
 import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
 import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
@@ -46,6 +47,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
   const [visitorCategory, setVisitorCategory] = useState('');
   const [visitorBands, setVisitorBands] = useState<string[]>([]);
   const [attempt,setAttempt]=useState<Attempt>();
+  useAppUpdateBlock(!created || busy ? 'quiet' : false);
   const [checkoutOptions, setCheckoutOptions] = useState<{ requiresPickup?: boolean; pickup?: PickupOffer; questions?: Question[] }>({});
   const [pickupOption, setPickupOption] = useState<PickupOption | ''>('');
   const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '', postalCode: '' });

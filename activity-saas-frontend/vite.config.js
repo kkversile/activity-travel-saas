@@ -1,11 +1,24 @@
+var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
+    if (pack || arguments.length === 2) for (var i = 0, l = from.length, ar; i < l; i++) {
+        if (ar || !(i in from)) {
+            if (!ar) ar = Array.prototype.slice.call(from, 0, i);
+            ar[i] = from[i];
+        }
+    }
+    return to.concat(ar || Array.prototype.slice.call(from));
+};
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+import { buildRelease, releaseMetadata } from './scripts/vite-release.mjs';
 export default defineConfig(function (_a) {
-    var mode = _a.mode;
+    var mode = _a.mode, command = _a.command;
     var env = loadEnv(mode, '.', '');
+    var base = env.VITE_BASE_PATH || '/voya-new/';
+    var release = buildRelease({ command: command, base: base, revision: env.VOYA_RELEASE_ID, hosted: env.VOYA_HOSTED_BUILD === '1' });
     return {
-        base: env.VITE_BASE_PATH || '/voya-new/',
-        plugins: [react()],
+        base: base,
+        define: { 'import.meta.env.VITE_VOYA_RELEASE_ID': JSON.stringify(release !== null && release !== void 0 ? release : '') },
+        plugins: __spreadArray([react()], (release ? [releaseMetadata(release)] : []), true),
         build: {
             manifest: true,
             rollupOptions: { output: { manualChunks: function (id) {

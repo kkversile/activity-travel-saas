@@ -41,8 +41,8 @@ services:
 
   web:
     build:
-      context: ./activity-saas-frontend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: activity-saas-frontend/Dockerfile
     depends_on:
       api:
         condition: service_healthy

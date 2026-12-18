@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../../updates/updateBlockers';
 import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_UPLOAD_MINIMUM } from '../../../../activity-saas-backend/src/common/product-photo';
 import SuggestedPhotos from './SuggestedPhotos';
 import IllustrationPicker from './IllustrationPicker';
@@ -179,6 +180,7 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
   // Resolve local reviews and failed uploads before allowing the online selection to save.
   const hasPendingUploads = batch.length > 0;
+  useAppUpdateBlock(busy || validating ? 'busy' : hasPendingUploads || file ? 'editing' : false);
   useEffect(() => {
     if (!hasPendingUploads || !onRegisterPhotoSave) return;
     onRegisterPhotoSave(async () => {

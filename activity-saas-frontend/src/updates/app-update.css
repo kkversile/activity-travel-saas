@@ -1,0 +1,15 @@
+.voya-app-update {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1.25rem;
+  padding: max(.75rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    .75rem max(1rem, env(safe-area-inset-left));
+  background: var(--voya-surface);
+  color: var(--voya-text);
+  border-bottom: 1px solid var(--voya-border);
+}
+.voya-app-update p { margin: .25rem 0 0; }
+.voya-app-update-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.voya-app-update-actions button { min-height: 44px; }

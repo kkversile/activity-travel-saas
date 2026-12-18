@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { API_BASE } from '../api';
+import { useAppUpdateBlock } from '../updates/updateBlockers';
 import './guest-reviews.css';
 
 type Invitation = { vendor: string; product: string; reference: string; serviceDate: string; topics: string[];
@@ -35,6 +36,8 @@ export default function GuestReview() {
   const [form, setForm] = useState<Form>({ displayName: '', rating: 0, comment: '', topics: [], photos: [] });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const editing = !info?.submitted && Boolean(form.rating || form.displayName || form.comment || form.topics.length || form.photos.length);
+  useAppUpdateBlock(busy ? 'busy' : editing ? 'editing' : false);
 
   useEffect(() => {
     document.title = 'Review your experience | Voya';

@@ -1,3 +1,5 @@
+import { whileUpdateBlocked } from './updates/updateBlockers';
+
 // Only a public session id is shared across tabs. The refresh credential is HttpOnly.
 const marker = 'voya.portal.session';
 const partner = 'voya-new_partner_session_token';
@@ -81,10 +83,10 @@ export class BrowserSession {
   }
 
   private post(action: string, id: string) {
-    return fetch(this.base + '/auth/' + action, {
+    return whileUpdateBlocked(() => fetch(this.base + '/auth/' + action, {
       method: 'POST', credentials: 'include', cache: 'no-store',
       headers: { 'X-Voya-Session': 'browser', 'X-Voya-Session-Id': id },
-    });
+    }), 'quiet');
   }
 
   private async finishLogout() {

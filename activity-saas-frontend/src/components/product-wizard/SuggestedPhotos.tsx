@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../../updates/updateBlockers';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { WEB_RIGHTS, MAX_SUGGESTED_PHOTOS, hasOpenLicense, photoMatches, type PhotoSelection, type SuggestedPhoto, type WebPhotoResults, type PhotoReference } from '../../../../activity-saas-backend/src/common/suggested-photos';
@@ -49,6 +50,7 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
   const [confirmed, setConfirmed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  useAppUpdateBlock(saving ? 'busy' : manual && chosen.length > 0 ? 'editing' : false);
   const [error, setError] = useState('');
   const [importError, setImportError] = useState('');
   const [notice, setNotice] = useState('');

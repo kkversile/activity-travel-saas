@@ -1,23 +1,15 @@
 import { LoginExpired, sessionEvent } from './browserSession';
 import { SessionDialogs } from './components/SessionDialogs';
-import { CheckInDesk } from './pages/CheckInDesk';
+import { useAppUpdateBlock } from './updates/updateBlockers';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import './release-v2.css';
-import { Dashboard, Onboarding, Products, Inventory, Bookings, Payouts, Performance, AdminDashboard, AdminVendors, AdminProducts, AdminProductCreatePanel, AdminExperienceMatching, AdminReview, AdminCommercial, AdminEligibility, AdminBookings, AdminRefunds, FulfilmentCentre, AdminFulfilment, AdminSettlements, AdminQuality, AdminDemand, Opportunities, AdminDistribution, AdminUsers, AdminAgents, AdminBuyBox, AdminSettings, AdminAuditLog, AdminPromotions, AdminApprovals, AdminDeveloperNotes, VendorBuyBox, AgentProductView, AgentBookings, DeveloperNotesPage, PartnerAddProductPage, PartnerBookingsPage, PartnerBulkUploadPage, PartnerDashboard, PartnerEditProductPage, PartnerOnboardingPage, PartnerPaymentsPage, PartnerProductsPage, PartnerPromotionsPage, PartnerAgreementPage, PartnerReportsPage, PartnerSettingsPage, AgentDashboardPage, AgentFinancePage, AgentReportsPage, AgentSettingsPage, AgentMarketplace } from './lazyPages';
 import { Loading } from './components/Ui';
 import { api, type User, type VendorOutlet, type VendorOutletList, type VendorProfile } from './api';
-import AdminPermissionMatrix from './components/AdminPermissionMatrix';
-import { staffRoles } from './components/staffRoles';
-import AdminTopbar from './layouts/AdminTopbar';
-import type { AdminAlertNavigation, QueueSummary } from './layouts/adminAlerts';
-import { adminNavigation, adminNavigationCountLabels, adminNavigationCountsChanged, type AdminNavigationCounts } from './layouts/adminNavigation';
 import VendorShell from './layouts/VendorShell';
 import { useReviewRevision } from './useReviewRevision';
 import { partnerHubCountsFromDashboard, partnerHubNavigation } from './layouts/vendorNavigation';
 import ImpersonationBanner from './components/ImpersonationBanner';
 import ChangePasswordDialog from './components/ChangePasswordDialog';
-import type { AgentSearchContext, AgentSearchState } from './pages/AgentMarketplace';
-import AgentShell, { type AgentNavKey } from './layouts/AgentShell';
 import AuthIntroduction, { PartnerEntryFooter, PartnerEntryGuide } from './components/PartnerIntroduction';
 import ActivityExplorer from './components/ActivityExplorer';
 import FeaturedExperiences from './components/FeaturedExperiences';
@@ -34,35 +26,32 @@ import './layouts/console-theme.css';
 import './layouts/admin-reference.css';
 import './layouts/vendor-reference.css';
 import './layouts/vendor-growth.css';
-import { AdminSupport, AdminVendorVerification, AdminPricingRulesView, PartnerSupportPreview, PartnerAvailabilityPage, PartnerHelpPage, PartnerReviewsPage, PartnerWebsitePage, PartnerSocialPage, VendorStorefront, PartnerSupportPage, ManageBooking } from './lazyPages';
+import { appPath, routePath } from './appRoutes';
+import {
+  Bookings, Dashboard, DeveloperNotesPage, FulfilmentCentre, Inventory, ManageBooking, Onboarding,
+  Opportunities, PartnerAddProductPage, PartnerAgreementPage, PartnerAvailabilityPage,
+  PartnerBookingsPage, PartnerBulkUploadPage, PartnerDashboard, PartnerEditProductPage,
+  PartnerHelpPage, PartnerOnboardingPage, PartnerPaymentsPage, PartnerProductsPage,
+  PartnerPromotionsPage, PartnerReportsPage, PartnerReviewsPage, PartnerSettingsPage,
+  PartnerSocialPage, PartnerSupportPreview, PartnerWebsitePage, Payouts, Performance,
+  Products, VendorBuyBox, VendorStorefront,
+} from './lazyPages';
+
+export { adminPageForRole, agentCanBook, agentPageFromPath, type AdminPage } from './appRoutes';
+
+const AdminApp = lazy(() => import('./AdminApp'));
+const AgentApp = lazy(() => import('./AgentApp'));
+const CheckInDesk = lazy(() => import('./pages/CheckInDesk').then(module => ({ default: module.CheckInDesk })));
 
 const demoCredentials = { vendor: { email: import.meta.env.VITE_DEMO_VENDOR_EMAIL || '', password: import.meta.env.VITE_DEMO_VENDOR_PASSWORD || '' }, superAdmin: { email: import.meta.env.VITE_DEMO_SUPER_ADMIN_EMAIL || '', password: import.meta.env.VITE_DEMO_SUPER_ADMIN_PASSWORD || '' }, admin: { email: import.meta.env.VITE_DEMO_ADMIN_EMAIL || '', password: import.meta.env.VITE_DEMO_ADMIN_PASSWORD || '' }, agent: { email: import.meta.env.VITE_DEMO_AGENT_EMAIL || '', password: import.meta.env.VITE_DEMO_AGENT_PASSWORD || '' } } as const;
 const pages = { dashboard: { title: 'Overview', sub: 'Welcome back', component: Dashboard }, onboarding: { title: 'Onboarding', sub: 'Complete verification to unlock full catalogue access', component: Onboarding }, products: { title: 'Products', sub: 'Manage products, revisions, options and rate plans', component: Products }, availability: { title: 'Inventory', sub: 'Manage schedules, capacity, blackouts and operational resources', component: Inventory }, bookings: { title: 'Bookings', sub: 'Confirm, track and fulfil incoming reservations', component: Bookings }, fulfilment: { title: 'Fulfilment', sub: 'Service-day operations, evidence and vouchers', component: FulfilmentCentre }, payouts: { title: 'Payouts', sub: 'Track earnings and settlement cycles', component: Payouts }, performance: { title: 'Performance', sub: 'SLA, ratings and operational quality', component: Performance }, opportunities: { title: 'Opportunities', sub: 'Respond to targeted supply opportunities', component: Opportunities }, buybox: { title: 'Buy Box', sub: 'Bid for recommended marketplace placement', component: VendorBuyBox } } as const;
 export const vendorNavigation = Object.entries(pages).map(([key, value]) => ({ key: key as VendorPage, label: key === 'products' ? 'Products' : key === 'buybox' ? 'Buy Box' : key[0].toUpperCase() + key.slice(1), ...value }));
 type PartnerPage = 'agreement' | 'add-product' | 'edit-product' | 'bulk-upload' | 'promotions' | 'reviews' | 'website' | 'social' | 'help' | 'reports' | 'settings' | 'developer-notes';
 type VendorPage = keyof typeof pages | PartnerPage;
-type AgentPage = AgentNavKey;
-const agentPaths: Record<AgentPage, string> = { dashboard: '/agent/dashboard', marketplace: '/agent/marketplace', bookings: '/agent/bookings', payments: '/agent/payments', reports: '/agent/reports', settings: '/agent/settings', support: '/agent/support' };
-export function agentPageFromPath(pathname: string): AgentPage { const path = routePath(pathname); return (Object.entries(agentPaths).find(([, value]) => value === path)?.[0] as AgentPage | undefined) || 'marketplace'; }
-export function agentCanBook(role: User['organizationRole']): boolean { return role === 'OWNER' || role === 'CATALOGUE' || role === 'OPERATIONS'; }
-const AdminCatalogue = lazy(() => import('./pages/AdminCatalogue'));
-const AdminReports = lazy(() => import('./pages/AdminReports'));
-const AdminLocations = lazy(() => import('./AdminLocations'));
-export type AdminPage = 'reports' | 'catalogue' | 'locations' | 'dashboard' | 'users' | 'approvals' | 'agents' | 'vendors' | 'products' | 'matching' | 'review' | 'commercial' | 'eligibility' | 'bookings' | 'refunds' | 'fulfilment' | 'settlements' | 'quality' | 'demand' | 'distribution' | 'buybox' | 'settings' | 'audit' | 'promotions' | 'support' | 'guestReviews' | 'developer';
 const vendorPaths: Record<VendorPage, string> = { dashboard: '/vendor/dashboard', onboarding: '/vendor/onboarding', products: '/vendor/products', 'add-product': '/vendor/products/new', 'edit-product': '/vendor/products/:productId/edit', 'bulk-upload': '/vendor/bulk-upload', promotions: '/vendor/promotions', reviews: '/vendor/reviews', website: '/vendor/website', social: '/vendor/social', help: '/vendor/help', reports: '/vendor/reports', agreement: '/vendor/agreement', settings: '/vendor/settings', 'developer-notes': '/vendor/developer-notes', availability: '/vendor/availability', bookings: '/vendor/bookings', fulfilment: '/vendor/fulfilment', payouts: '/vendor/payouts', performance: '/vendor/performance', opportunities: '/vendor/opportunities', buybox: '/vendor/buy-box' };
-const APP_BASE_PATH = import.meta.env.BASE_URL === '/' ? '' : import.meta.env.BASE_URL.replace(/\/$/, '');
-function appPath(path: string) { return `${APP_BASE_PATH}${path}`; }
-function routePath(pathname: string) { return APP_BASE_PATH && (pathname === APP_BASE_PATH || pathname.startsWith(`${APP_BASE_PATH}/`)) ? pathname.slice(APP_BASE_PATH.length) || '/' : pathname; }
 function vendorPageFromPath(pathname: string): VendorPage { const normalized = routePath(pathname); if (/^\/vendor\/products\/[^/]+\/edit$/.test(normalized)) return 'edit-product'; const found = (Object.entries(vendorPaths) as Array<[VendorPage, string]>).find(([key, path]) => key !== 'edit-product' && normalized === path); return found?.[0] || 'dashboard'; }
 function vendorProductIdFromPath(pathname: string): string | null { const match = routePath(pathname).match(/^\/vendor\/products\/([^/]+)\/edit$/); return match ? decodeURIComponent(match[1]) : null; }
-const adminPaths: Record<AdminPage, string> = { reports: '/admin/reports', dashboard: '/admin/dashboard', catalogue: '/admin/catalogue', locations: '/admin/locations', users: '/admin/users', approvals: '/admin/approvals', agents: '/admin/agents', vendors: '/admin/vendors', products: '/admin/products', matching: '/admin/experience-matching', review: '/admin/product-review', commercial: '/admin/commercial', eligibility: '/admin/eligibility', bookings: '/admin/bookings', refunds: '/admin/refunds', fulfilment: '/admin/fulfilment', settlements: '/admin/settlements', quality: '/admin/quality', demand: '/admin/demand', distribution: '/admin/distribution', buybox: '/admin/buy-box', settings: '/admin/settings', audit: '/admin/audit-log', promotions: '/admin/promotions', support: '/admin/support', guestReviews: '/admin/guest-reviews', developer: '/admin/developer-notes' };
-const legacySignupRoute = '/admin/registration-offer-types';
-const legacySignupPath = () => routePath(window.location.pathname) === legacySignupRoute;
-function adminPageFromPath(pathname: string): AdminPage { const normalized = routePath(pathname); if (normalized === legacySignupRoute) return 'catalogue'; const found = (Object.entries(adminPaths) as Array<[AdminPage, string]>).find(([, path]) => normalized === path); return found?.[0] || 'dashboard'; }
-export function adminPageForRole(pathname: string, role: User['role']): AdminPage { const requested = adminPageFromPath(pathname); return (requested === 'users' || requested === 'settings') && role !== 'SUPER_ADMIN' ? 'dashboard' : requested; }
-
 const GuestReview = lazy(() => import('./pages/GuestReview'));
-const AdminGuestReviews = lazy(() => import('./pages/AdminGuestReviews'));
 
 export default function App() {
   if (/^\/guest-review\/?$/.test(routePath(window.location.pathname))) {
@@ -248,9 +237,9 @@ function PartnerApp() {
     <Suspense fallback={<Loading />}><PartnerSupportPreview /></Suspense>
   </div>;
   let app: ReactNode;
-  if (user.role === 'SUPER_ADMIN' || user.role === 'ADMIN') app = <AdminApp user={user} logout={logout} />;
-  else if (user.role==='VENDOR' && user.organizationRole==='CHECK_IN') app = <CheckInDesk logout={logout} readOnly={!!user.isImpersonating} change={()=>setChangePasswordOpen(true)} />;
-  else if (user.role === 'TRAVEL_AGENT') app = <AgentApp user={user} logout={logout} onChangePassword={() => setChangePasswordOpen(true)} />;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ADMIN') app = <Suspense fallback={<Loading />}><AdminApp user={user} logout={logout} /></Suspense>;
+  else if (user.role==='VENDOR' && user.organizationRole==='CHECK_IN') app = <Suspense fallback={<Loading />}><CheckInDesk logout={logout} readOnly={!!user.isImpersonating} change={()=>setChangePasswordOpen(true)} /></Suspense>;
+  else if (user.role === 'TRAVEL_AGENT') app = <Suspense fallback={<Loading />}><AgentApp user={user} logout={logout} onChangePassword={() => setChangePasswordOpen(true)} /></Suspense>;
   else {
     const legacyPage = pages[page as keyof typeof pages] || pages.products;
     const vendorName = profile?.displayName || profile?.legalBusinessName || user.fullName || 'Vendor';
@@ -297,300 +286,6 @@ function PartnerApp() {
   }
   const passwordDialog = user && changePasswordOpen ? <ChangePasswordDialog key={`${user.id || user.sub || user.email}-${Boolean(user.mustChangePassword)}`} theme={user.role === 'VENDOR' ? 'vendor' : 'console'} required={Boolean(user.mustChangePassword)} onClose={() => setChangePasswordOpen(false)} onChanged={logout} /> : null;
   return user.isImpersonating ? <><ImpersonationBanner user={user} onEnded={onPartnerSessionEnded} />{app}{passwordDialog}</> : <>{app}{passwordDialog}<SessionDialogs/></>;
-}
-
-type AdminNavigationOptions = Omit<AdminAlertNavigation, 'section' | 'tab'> & {
-  action?: 'create'; section?: AdminAlertNavigation['section'] | 'groups' | 'selection-weights';
-  cancellationId?: string; tab?: AdminAlertNavigation['tab'] | 'pending' | 'review' | 'reconciliation';
-};
-
-function AdminApp({ user, logout }: { user: User; logout: () => void }) {
-  const canManageUsers = user.role === 'SUPER_ADMIN';
-  const financeStaff = user.staffRole === 'FINANCE';
-  const canManageSignup = canManageUsers || !user.staffRole;
-  const canUseSupport = canManageUsers || ['SUPPLY', 'OPERATIONS', 'FINANCE', 'AGENT_MANAGER'].includes(user.staffRole || '');
-  const rolePages: Record<string, AdminPage[]> = {
-    QC: ['catalogue', 'locations', 'products', 'matching'], SUPPLY: ['catalogue', 'locations', 'vendors', 'products', 'matching', 'bookings', 'support'], OPERATIONS: ['bookings', 'products', 'support', 'vendors', 'agents'],
-    FINANCE: ['settlements', 'audit', 'agents', 'bookings', 'vendors'], REVENUE: ['commercial', 'distribution', 'products', 'promotions', 'agents'], AGENT_MANAGER: ['agents', 'bookings', 'promotions', 'support'],
-  };
-  const contextualRolePages: Record<string, Partial<Record<AdminPage, AdminPage>>> = {
-    SUPPLY: { commercial: 'vendors' },
-    OPERATIONS: { refunds: 'bookings', fulfilment: 'bookings' },
-    REVENUE: { vendors: 'commercial', matching: 'commercial' },
-    FINANCE: { promotions: 'settlements', refunds: 'settlements', support: 'settlements' },
-  };
-  const contextualPages = contextualRolePages[user.staffRole || ''] ?? {};
-  const allowed = user.staffRole ? ['dashboard', 'approvals', 'reports', ...(rolePages[user.staffRole] || [])] : undefined;
-  const safePage = (requested: AdminPage): AdminPage => requested === 'support' && !canUseSupport ? 'approvals' : allowed && !allowed.includes(requested) && !contextualPages[requested] ? 'approvals' :
-    (requested === 'users' || requested === 'settings') && !canManageUsers ? 'dashboard' : requested;
-  const canOpenVendorOnDashboard = safePage('vendors') === 'vendors' && user.staffRole !== 'REVENUE';
-  const [dashboardSearch, setDashboardSearch] = useState(window.location.search);
-  const dashboardParams = new URLSearchParams(dashboardSearch);
-  const dashboardVendorId = dashboardParams.get('vendorId');
-  const [linkedPageSearch, setLinkedPageSearch] = useState(window.location.search);
-  const [page, setPage] = useState<AdminPage>(() => safePage(adminPageForRole(window.location.pathname, user.role))); const [queueSummary, setQueueSummary] = useState<QueueSummary | null>(null);
-  const [navigationCounts, setNavigationCounts] = useState<{ scope: string; counts: AdminNavigationCounts }>();
-  const navigationScope = `${user.id || user.sub}:${user.role}:${user.staffRole || ''}`;
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
-  const mobileDrawer = useRef<HTMLDialogElement>(null);
-  const roleLabel = staffRoles.find(([key]) => key === user.staffRole)?.[1] ?? (canManageUsers ? 'Super Admin' : 'Admin');
-  const title = page === 'dashboard' ? 'Marketplace overview' : page === 'approvals' ? 'Work queue' : page === 'guestReviews' ? 'Guest reviews' : page === 'support' ? (financeStaff ? 'Payment support' : 'Support & disputes') : page === 'products' ? 'Products' : page === 'matching' ? 'Product matching' : page === 'commercial' ? 'Pricing & margins' : page === 'settlements' ? 'Finance' : page === 'agents' ? 'Travel agents' : page === 'users' ? 'Staff & roles' : page === 'audit' ? 'Audit log' : page === 'settings' ? 'Settings' : page === 'developer' ? 'Developer notes' : page[0].toUpperCase() + page.slice(1);
-  useEffect(() => {
-    function syncPage() {
-      const { pathname } = window.location;
-      const requested = adminPageFromPath(pathname);
-      const next = safePage(adminPageForRole(pathname, user.role));
-      if (legacySignupPath() && next === 'catalogue' && canManageSignup) {
-        window.history.replaceState({}, '', appPath(adminPaths.catalogue) + '?tab=vendor-sign-up');
-      } else if (legacySignupPath() || !routePath(pathname).startsWith('/admin/') || next !== requested) {
-        window.history.replaceState({}, '', appPath(adminPaths[next]));
-      }
-      setPage(next);
-      setMobileMenuOpen(false);
-      setMobileSearchOpen(false);
-      setDashboardSearch(next === 'dashboard' ? window.location.search : '');
-      setLinkedPageSearch(next === 'refunds' || next === 'support' ? window.location.search : '');
-    }
-    syncPage();
-    window.addEventListener('popstate', syncPage);
-    return () => window.removeEventListener('popstate', syncPage);
-  }, [user.role, user.staffRole]);
-  const dashboardOpen = page === 'dashboard';
-  useEffect(() => {
-    let pending: AbortController | undefined;
-    function refreshApprovals() {
-      pending?.abort();
-      const request = new AbortController();
-      pending = request;
-      api.request<QueueSummary>('/admin/work-queue/summary', { signal: request.signal })
-        .then(summary => { if (!request.signal.aborted) setQueueSummary(summary); })
-        .catch(() => {});
-    }
-    if (!dashboardOpen) refreshApprovals();
-    const timer = window.setInterval(() => { if (!document.hidden) refreshApprovals(); }, 60000);
-    window.addEventListener('focus', refreshApprovals);
-    window.addEventListener('voya:approvals-changed', refreshApprovals);
-    return () => {
-      pending?.abort();
-      window.clearInterval(timer);
-      window.removeEventListener('focus', refreshApprovals);
-      window.removeEventListener('voya:approvals-changed', refreshApprovals);
-    };
-  }, [navigationScope, dashboardOpen]);
-  useEffect(() => {
-    let pending: AbortController | undefined;
-    function refreshCounts() {
-      pending?.abort();
-      const controller = new AbortController();
-      pending = controller;
-      api.request<AdminNavigationCounts>('/admin/navigation-counts', { signal: controller.signal })
-        .then(counts => { if (!controller.signal.aborted) setNavigationCounts({ scope: navigationScope, counts }); })
-        .catch(() => {});
-    }
-    refreshCounts();
-    const timer = window.setInterval(() => { if (!document.hidden) refreshCounts(); }, 60000);
-    window.addEventListener('focus', refreshCounts);
-    window.addEventListener(adminNavigationCountsChanged, refreshCounts);
-    return () => {
-      pending?.abort();
-      window.clearInterval(timer);
-      window.removeEventListener('focus', refreshCounts);
-      window.removeEventListener(adminNavigationCountsChanged, refreshCounts);
-    };
-  }, [page, navigationScope]);
-  useLayoutEffect(() => {
-    const drawer = mobileDrawer.current;
-    if (mobileMenuOpen && drawer && !drawer.open) drawer.showModal();
-    else if (!mobileMenuOpen && drawer?.open) drawer.close();
-  }, [mobileMenuOpen]);
-  useEffect(() => {
-    const mobile = window.matchMedia?.('(max-width: 900px)');
-    if (!mobile) return;
-    function closeOnDesktop(event: MediaQueryListEvent) {
-      if (event.matches) return;
-      setMobileMenuOpen(false);
-      setMobileSearchOpen(false);
-    }
-    mobile.addEventListener('change', closeOnDesktop);
-    return () => mobile.removeEventListener('change', closeOnDesktop);
-  }, []);
-  function pageHref(page: AdminPage, options?: AdminNavigationOptions) {
-    const params = new URLSearchParams();
-    if (options?.vendorId) params.set('vendorId', options.vendorId);
-    if (options?.action) params.set('action', options.action);
-    if (options?.q) params.set('q', options.q);
-    if (options?.section) params.set('section', options.section);
-    if (options?.issueKind) params.set('issueKind', options.issueKind);
-    if (options?.channelId) params.set('channelId', options.channelId);
-    if (options?.queueType) params.set('type', options.queueType);
-    if (options?.queueView) params.set('view', options.queueView);
-    if (options?.workItemId) params.set('workItemId', options.workItemId);
-    if (options?.bookingId) params.set('bookingId', options.bookingId);
-    if (options?.productId) params.set('productId', options.productId);
-    if (options?.agentId) params.set('agentId', options.agentId);
-    if (options?.payoutId) params.set('payoutId', options.payoutId);
-    if (options?.batchId) params.set('batchId', options.batchId);
-    if (options?.invoiceId) params.set('invoiceId', options.invoiceId);
-    if (options?.walletEntry) params.set('walletEntry', options.walletEntry);
-    if (options?.walletAgency) params.set('walletAgency', options.walletAgency);
-    if (options?.refundId) params.set('refundId', options.refundId);
-    if (options?.cancellationId) params.set('cancellationId', options.cancellationId);
-    if (options?.tab) params.set('tab', options.tab);
-    const query = params.size ? `?${params.toString()}` : '';
-    return `${appPath(adminPaths[page])}${query}`;
-  }
-  function navigate(next: AdminPage, options?: AdminNavigationOptions) {
-    const safe = safePage(next);
-    setPage(safe);
-    setMobileMenuOpen(false);
-    setMobileSearchOpen(false);
-    const nextPath = pageHref(safe, options);
-    if (window.location.pathname + window.location.search !== nextPath) {
-      window.history.pushState({}, '', nextPath);
-      window.dispatchEvent(new PopStateEvent('popstate'));
-    }
-  }
-  function openDashboardVendor(vendorId: string, section?: 'expiring-documents') {
-    if (!canOpenVendorOnDashboard) {
-      navigate('vendors', { vendorId, section });
-      return;
-    }
-    const url = new URL(window.location.href);
-    url.searchParams.set('vendorId', vendorId);
-    if (section) url.searchParams.set('section', section);
-    else if (url.searchParams.get('section') === 'expiring-documents') url.searchParams.delete('section');
-    if (url.search === window.location.search) return;
-    if (dashboardVendorId) window.history.replaceState(window.history.state, '', url);
-    else window.history.pushState({ ...window.history.state, dashboardVendorDrawer: true }, '', url);
-    setDashboardSearch(url.search);
-  }
-  function closeDashboardVendor() {
-    if (window.history.state?.dashboardVendorDrawer) {
-      window.history.back();
-      return;
-    }
-    const url = new URL(window.location.href);
-    url.searchParams.delete('vendorId');
-    if (url.searchParams.get('section') === 'expiring-documents') url.searchParams.delete('section');
-    window.history.replaceState(window.history.state, '', url);
-    setDashboardSearch(url.search);
-  }
-  const vendorActions = {
-    canManageAgreement: canManageUsers || user.staffRole === 'SUPPLY',
-    canManageNotes: canManageUsers || !user.staffRole || user.staffRole === 'SUPPLY' || user.staffRole === 'OPERATIONS',
-    canResetPassword: canManageUsers,
-    onOpenPricingRules: user.staffRole === 'SUPPLY' ? () => navigate('commercial') : undefined,
-    canImpersonate: canManageUsers || user.staffRole === 'SUPPLY' || user.staffRole === 'OPERATIONS',
-    canCreateVendor: canManageUsers || !user.staffRole || user.staffRole === 'SUPPLY',
-    canReviewVendor: canManageUsers || !user.staffRole || user.staffRole === 'SUPPLY',
-    canViewBookings: safePage('bookings') === 'bookings',
-    onViewProducts: safePage('products') === 'products' ? (vendorId: string) => navigate('products', { vendorId }) : undefined,
-    onCreateActivity: (vendorId: string) => navigate('products', { vendorId, action: 'create' }),
-  };
-  const visibleSections = adminNavigation
-    .map(section => ({ ...section, items: section.items.filter(([key]) => safePage(key) === key && !contextualPages[key]) }))
-    .filter(section => section.items.length > 0);
-  const serviceParents: Partial<Record<AdminPage, AdminPage>> = {
-    locations: 'catalogue', refunds: 'settlements', fulfilment: 'bookings',
-  };
-  const activeNavigation = contextualPages[page] ?? serviceParents[page] ?? page;
-  const scopedNavigationCounts = navigationCounts?.scope === navigationScope ? navigationCounts.counts : undefined;
-  const paymentSupportCount = scopedNavigationCounts?.support ?? 0;
-  const canEditProducts = canManageUsers || !user.staffRole || ['SUPPLY', 'QC'].includes(user.staffRole);
-  const canReviewProducts = canManageUsers || !user.staffRole || user.staffRole === 'QC';
-  const content = page === 'reports' ? <AdminReports /> : page === 'catalogue' ? <AdminCatalogue canEditMapping={user.role === 'SUPER_ADMIN' || !user.staffRole} canManageDestinations={canManageUsers} canManageSignup={canManageSignup} canOpenProducts={safePage('products') === 'products'} initialSignup={legacySignupPath() || new URLSearchParams(window.location.search).get('tab') === 'vendor-sign-up'} openLocations={safePage('locations') === 'locations' ? () => navigate('locations') : undefined} /> : page === 'locations' ? <AdminLocations /> : page === 'guestReviews' ? <AdminGuestReviews /> : page === 'support' ? <AdminSupport key={linkedPageSearch} canLogDispute={canManageUsers || user.staffRole === 'OPERATIONS'} currentUserId={user.id || user.sub} paymentOnly={financeStaff} /> : page === 'dashboard' ? <><AdminDashboard role={roleLabel} canNavigate={target => safePage(target) === target} canOpenVendorDirectory={canOpenVendorOnDashboard}
-    onNavigate={navigate} onOpenVendor={openDashboardVendor} onQueueLoaded={setQueueSummary} />
-    {canOpenVendorOnDashboard && dashboardVendorId && <Suspense fallback={<Loading text="Opening vendor…" />}>
-      <AdminVendors key={dashboardVendorId} {...vendorActions} dashboardDrawer={{ vendorId: dashboardVendorId,
-        showExpiringDocuments: dashboardParams.get('section') === 'expiring-documents', onClose: closeDashboardVendor }} />
-    </Suspense>}</> : page === 'approvals' ? <AdminApprovals onNavigate={navigate} currentUserId={user.id || user.sub} canManageStaff={canManageUsers} hideLegacyTerms={Boolean(user.staffRole)} /> : page === 'agents' ? <AdminAgents canResetPassword={canManageUsers} canManageGroups={user.role === 'SUPER_ADMIN' || !user.staffRole} canManage={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'AGENT_MANAGER'} canImpersonate={canManageUsers || user.staffRole === 'OPERATIONS' || user.staffRole === 'AGENT_MANAGER'} /> : page === 'vendors' ? (user.staffRole === 'REVENUE' ? <AdminVendorVerification /> : <AdminVendors {...vendorActions} />) : page === 'products' ? <AdminProducts canEdit={canEditProducts} canPause={canReviewProducts} canOpenDistribution={safePage('distribution') === 'distribution'} canOpenPricing={canManageUsers || !user.staffRole || user.staffRole === 'REVENUE'} canPublishDirectly={canManageUsers} canReview={canReviewProducts} canManageChannels={canManageUsers || !user.staffRole} createAction={canEditProducts && <AdminProductCreatePanel canPublishDirectly={canManageUsers} canManageMargins={canManageUsers || !user.staffRole} initialVendorId={new URLSearchParams(window.location.search).get('vendorId') || undefined} openOnLoad={new URLSearchParams(window.location.search).get('action') === 'create'} onCreated={() => window.dispatchEvent(new PopStateEvent('popstate'))} />} /> : page === 'matching' ? <AdminExperienceMatching canManageMasters={canReviewProducts} rulesOnly={user.role === 'ADMIN' && user.staffRole === 'REVENUE'} canReadAgents={user.role === 'SUPER_ADMIN' || !user.staffRole} canApprove={user.role === 'SUPER_ADMIN' || user.staffRole === 'QC'} /> : page === 'commercial' ? (user.staffRole === 'SUPPLY' ? <AdminPricingRulesView /> : <AdminCommercial onOpenVendorVerification={user.staffRole === 'REVENUE' ? () => navigate('vendors') : undefined} onOpenSelectionWeights={safePage('matching') === 'matching' ? () => navigate('matching', { section: 'selection-weights' }) : undefined} onManageAgentGroups={user.role === 'SUPER_ADMIN' || !user.staffRole ? () => navigate('agents', { section: 'groups' }) : undefined} canApprove={user.role === 'SUPER_ADMIN'} canManageGuardrails={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} />) : page === 'bookings' ? <AdminBookings canRetryVoucher={canManageUsers || !user.staffRole} canOperate={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'OPERATIONS'} canLogDispute={canManageUsers || user.staffRole === 'OPERATIONS'} canOpenRefunds={safePage('refunds') === 'refunds'} canOpenSupport={canUseSupport} /> : page === 'promotions' ? <AdminPromotions currentUserId={user.id || user.sub || ''} canOpenCouponQueue={user.staffRole !== 'FINANCE'} showVendorPromotions={user.staffRole !== 'AGENT_MANAGER' && user.staffRole !== 'FINANCE'} canEditVendorPromotions={user.role === 'SUPER_ADMIN' || !user.staffRole || ['SUPPLY', 'QC'].includes(user.staffRole)} canProposeCoupon={user.role === 'SUPER_ADMIN' || ['REVENUE', 'AGENT_MANAGER'].includes(user.staffRole || '')} canManageCoupon={user.role === 'SUPER_ADMIN'} /> : page === 'settlements' ? <><div className="admin-hero">
-      <div><h2>Payouts &amp; finance</h2><p className="muted">Vendor payouts, refunds, agent wallets and tax. Payout releases require a second approver.</p></div>
-      {financeStaff && <div className="status-actions">
-        <button type="button" className="btn" onClick={() => navigate('promotions')}>Voya coupons</button>
-        <button type="button" className="btn admin-payment-support" onClick={() => navigate('support')}
-          aria-description={paymentSupportCount > 0 ? `${paymentSupportCount} unresolved payment ${paymentSupportCount === 1 ? 'request' : 'requests'}` : undefined}>
-          Payment support{paymentSupportCount > 0 && <span className="admin-nav-count" aria-hidden="true">{paymentSupportCount}</span>}
-        </button>
-      </div>}
-    </div><AdminSettlements financeStaff={financeStaff} canConfigure={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} onOpenRefunds={() => navigate('refunds')} /></> : page === 'audit' ? <div className="admin-team-page"><AdminAuditLog canOpenTarget={target => safePage(target) === target && (target !== 'distribution' || !user.staffRole || canManageUsers)} />{!canManageUsers && <details><summary>Permission matrix</summary><AdminPermissionMatrix /></details>}</div> : page === 'settings' ? <AdminSettings /> : page === 'developer' ? <AdminDeveloperNotes /> : page === 'review' ? <AdminReview /> : page === 'refunds' ? <AdminRefunds key={linkedPageSearch} canOpenSupport={canUseSupport} canOpenBookings={safePage('bookings') === 'bookings'} canResolve={canManageUsers || !user.staffRole} canManageRefunds={canManageUsers || !user.staffRole || user.staffRole === 'FINANCE'} /> : page === 'fulfilment' ? <AdminFulfilment /> : page === 'quality' ? <AdminQuality /> : page === 'demand' ? <AdminDemand /> : page === 'distribution' ? <AdminDistribution managing={canManageUsers || !user.staffRole} canOpenProducts={safePage('products') === 'products'} canOpenSupport={safePage('support') === 'support'} /> : page === 'buybox' ? <AdminBuyBox /> : page === 'users' ? <AdminUsers /> : <AdminEligibility />;
-  const sidebar = (mobile: boolean) => <>
-    <div className="brand">
-      <div className="brand-mark" aria-hidden="true">V</div>
-      <div><b>Voya Admin</b><small>Marketplace console</small></div>
-      {mobile && <button type="button" className="admin-nav-drawer-close" aria-label="Close navigation menu" autoFocus
-        onClick={() => setMobileMenuOpen(false)}>×</button>}
-    </div>
-    <nav className="admin-nav" aria-label="Admin navigation">
-      {mobile && <button type="button" className="admin-nav-search" onClick={() => {
-        setMobileMenuOpen(false);
-        setMobileSearchOpen(true);
-      }}>Search by public ID</button>}
-      {visibleSections.map(section => (
-        <div className="admin-nav-section" key={section.label}>
-          <div className="admin-nav-label">{section.label}</div>
-          {section.items.map(([key, label, icon]) => {
-            const count = key === 'approvals' ? queueSummary?.total ?? 0
-              : scopedNavigationCounts?.[key] ?? 0;
-            const description = adminNavigationCountLabels[key]?.[count === 1 ? 0 : 1];
-            const active = activeNavigation === key;
-            return <button type="button" key={key} className={active ? 'active' : ''}
-              aria-description={count > 0 && description ? `${count} ${description}` : undefined}
-              aria-current={page === key ? 'page' : active ? 'location' : undefined} onClick={() => navigate(key)}>
-              <span aria-hidden="true">{icon}</span>{label}
-              {count > 0 && <span className="admin-nav-count" aria-hidden={Boolean(description)}>{count}</span>}
-            </button>;
-          })}
-        </div>
-      ))}
-    </nav>
-    <div className="sidebar-foot">
-      <div className="admin-user-avatar">{(user.fullName || user.email).slice(0, 2).toUpperCase()}</div>
-      <div className="admin-user-details"><b>{user.fullName || user.email}</b><small>{roleLabel}</small></div>
-      <button type="button" className="admin-signout" onClick={logout}>Sign out</button>
-    </div>
-  </>;
-  return (
-    <div className="admin-shell">
-      <aside className="admin-sidebar">{sidebar(false)}</aside>
-      <dialog id="admin-mobile-navigation" className="admin-sidebar admin-nav-drawer" ref={mobileDrawer} aria-label="Admin navigation menu"
-        onCancel={() => setMobileMenuOpen(false)} onClose={event => { if (!event.currentTarget.open) setMobileMenuOpen(false); }}
-        onClick={event => { if (event.target === event.currentTarget) setMobileMenuOpen(false); }}>
-        {mobileMenuOpen && <div className="admin-nav-drawer-body">{sidebar(true)}</div>}
-      </dialog>
-      <main className="admin-main">
-        <AdminTopbar key={navigationScope + page} title={title} role={roleLabel} name={user.fullName || user.email}
-          canOpen={key => safePage(key) === key} hrefFor={pageHref} navigate={navigate} logout={logout} queueSummary={queueSummary}
-          mobileMenuOpen={mobileMenuOpen} onOpenMenu={() => { setMobileSearchOpen(false); setMobileMenuOpen(true); }}
-          mobileSearchOpen={mobileSearchOpen} onCloseSearch={() => setMobileSearchOpen(false)} />
-        <div className="content"><Suspense fallback={<Loading />}>{content}</Suspense></div>
-      </main>
-    </div>
-  );
-}
-
-function AgentApp({ user, logout, onChangePassword }: { user: User; logout: () => void; onChangePassword: () => void }) {
-  const [productId, setProductId] = useState<string | null>(null); const [context, setContext] = useState<AgentSearchContext | null>(null); const [searchState, setSearchState] = useState<AgentSearchState>();
-  const [page, setPage] = useState<AgentPage>(() => agentPageFromPath(window.location.pathname)); const canBook = agentCanBook(user.organizationRole); const canFinance = user.organizationRole === 'OWNER' || user.organizationRole === 'FINANCE'; const canMarketplace = user.organizationRole !== 'FINANCE';
-  const allowed: AgentPage[] = ['dashboard', ...(canMarketplace ? ['marketplace' as const] : []), 'bookings', ...(canFinance ? ['payments' as const] : []), 'reports', 'settings', 'support'];
-  useEffect(() => {
-    let requested = agentPageFromPath(window.location.pathname); if (!allowed.includes(requested)) requested = 'dashboard';
-    if (!routePath(window.location.pathname).startsWith('/agent/')) window.history.replaceState({}, '', appPath(agentPaths[requested])); else if (agentPageFromPath(window.location.pathname) !== requested) window.history.replaceState({}, '', appPath(agentPaths[requested]));
-    setPage(requested);
-    const onPopState = () => { const next = agentPageFromPath(window.location.pathname); setPage(allowed.includes(next) ? next : 'dashboard'); setProductId(null); };
-    window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState);
-  }, [user.organizationRole]);
-  function navigate(next: AgentPage) { if (!allowed.includes(next)) return; setPage(next); setProductId(null); const nextPath = appPath(agentPaths[next]); if (window.location.pathname !== nextPath) window.history.pushState({}, '', nextPath); }
-  let content: ReactNode;
-  if (page === 'dashboard') content = <AgentDashboardPage user={user} onNavigate={(next) => navigate(next)} />;
-  else if (page === 'bookings') content = <AgentBookings canBook={canBook} />;
-  else if (page === 'payments') content = <AgentFinancePage />;
-  else if (page === 'support') content = <PartnerSupportPage agent />;
-  else if (page === 'reports') content = <AgentReportsPage />;
-  else if (page === 'settings') content = <AgentSettingsPage user={user} canManage={user.organizationRole === 'OWNER'} />;
-  else if (productId && context) content = <AgentProductView productId={productId} context={context} canBook={canBook} onBack={() => setProductId(null)} />;
-  else content = <AgentMarketplace initial={searchState} onStateChange={setSearchState} onView={(id, next) => { setProductId(id); setContext(next); }} />;
-  return <AgentShell user={user} activeKey={page} canFinance={canFinance} onNavigate={navigate} onSignOut={logout} onChangePassword={onChangePassword}><Suspense fallback={<Loading />}>{content}</Suspense></AgentShell>;
 }
 
 function AuthHeader({ mode, onSwitch, onSignIn }: { mode: 'login' | 'register'; onSwitch: () => void; onSignIn?: () => void }) {
@@ -653,6 +348,7 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+  useAppUpdateBlock(busy || staffChallenge ? 'quiet' : false);
 
   useLayoutEffect(() => {
     const dialog = signInDialog.current;
@@ -877,6 +573,7 @@ export function Register({ onRegistered, onBack, dialog, loadOfferTypes = true }
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  useAppUpdateBlock(busy || verifyingEmailLink || !dialog ? 'quiet' : false);
   const [teamInviteToken] = useState(() => dialog ? '' : new URLSearchParams(window.location.search).get('teamInvite') || '');
   const [invitePreview, setInvitePreview] = useState<{ email: string; mobileInvite?: boolean; fullName?: string; role: string; workspaceName: string; expiresAt: string } | null>(null);
   const [inviteLoading, setInviteLoading] = useState(Boolean(teamInviteToken));

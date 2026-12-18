@@ -85,7 +85,25 @@ install -o "$build_user" -g "$build_user" -m 0600 \
 (cd "$web" &&
   build npm ci --include=dev --no-audit --no-fund &&
   build npm run test:demo-build &&
-  build npm run build:demo -- "$work/source/demo-build.env")
+  build env VOYA_RELEASE_ID="$revision" npm run build:demo -- "$work/source/demo-build.env")
+# Stamp the legacy HTML on a deliberately deployed older archive so clients
+# with the update manager can also refresh into that rollback target.
+if [[ -f "$web/scripts/validate-demo-release.mjs" ]]; then
+  (cd "$web" && build node scripts/validate-demo-release.mjs dist "$revision")
+else
+  build python3 - "$web/dist" "$revision" <<'PYTHON'
+from pathlib import Path
+import sys
+
+dist, revision = Path(sys.argv[1]), sys.argv[2]
+index = dist / "index.html"
+html = index.read_text(encoding="utf-8")
+if html.count("</head>") != 1 or 'name="voya-release"' in html:
+    raise ValueError("Could not assign the legacy frontend release")
+index.write_text(html.replace("</head>", f'<meta name="voya-release" content="{revision}">\n</head>'), encoding="utf-8")
+(dist / "release.txt").write_text(revision + "\n", encoding="utf-8")
+PYTHON
+fi
 build test -s "$api/dist/main.js"
 build test -s "$web/dist/index.html"
 build grep -q '/voya/assets/' "$web/dist/index.html"
@@ -128,7 +146,7 @@ mv -fT "$live_web/.index.$revision" "$live_web/index.html"
 local_index="$(sha256sum < "$live_web/index.html")"
 public_index="$(curl -fsS --max-time 15 "$public_url/" | sha256sum)"
 test "$local_index" = "$public_index"
-printf '%s\n' "$revision" > "$live_web/.release.$revision"
+install -m 0644 "$web/dist/release.txt" "$live_web/.release.$revision"
 mv -fT "$live_web/.release.$revision" "$release_file"
 test "$(curl -fsS --max-time 15 "$public_url/release.txt")" = "$revision"
 echo "Published and verified $revision at $public_url/"

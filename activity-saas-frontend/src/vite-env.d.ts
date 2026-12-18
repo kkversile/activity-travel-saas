@@ -2,6 +2,7 @@ interface ImportMetaEnv {
   readonly VITE_APPROVED_PROFILE?: string;
   readonly BASE_URL: string;
   readonly VITE_API_BASE_URL?: string;
+  readonly VITE_VOYA_RELEASE_ID?: string;
   readonly VITE_DEMO_VENDOR_EMAIL?: string;
   readonly VITE_DEMO_VENDOR_PASSWORD?: string;
   readonly VITE_DEMO_SUPER_ADMIN_EMAIL?: string;
@@ -30,6 +31,11 @@ declare module '*.jpg' {
 }
 
 declare module '*.mp4' {
+  const source: string;
+  export default source;
+}
+
+declare module '*.wasm?url&no-inline' {
   const source: string;
   export default source;
 }
