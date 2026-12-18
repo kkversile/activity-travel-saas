@@ -74,7 +74,7 @@ export class WebsiteService {
     return {
       draft: { ...(owner && { phone: outlet?.contactPhone || '' }), ...draft },
       root, stats, domain: site?.domain, domainToken: owner ? site?.domainToken : undefined, domainVerified: verified,
-      ai: Boolean(growthTestOrigin() || process.env.GROQ_API_KEY && process.env.VENDOR_WEBSITE_AI_ENABLED === 'true'),
+      ai: this.features.aiAvailable(),
       googleAvailable: Boolean(growthTestOrigin() || process.env.GOOGLE_PLACES_API_KEY),
       version: site?.version ?? 0, publishedAt: site?.publishedAt ?? null, url: host ? 'https://' + host : this.url(site?.slug ?? null), verified: profile?.verificationStatus === 'VERIFIED',
       name,

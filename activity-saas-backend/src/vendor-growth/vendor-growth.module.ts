@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { GroqProvider } from '../activity-ai/providers/groq.provider';
+import { OpenAiProvider } from '../activity-ai/providers/openai.provider';
 import { AuditModule } from '../audit/audit.module';
 import { AuthModule } from '../auth/auth.module';
 import { BookingsModule } from '../bookings/bookings.module';
@@ -27,6 +28,6 @@ import { WebsiteCheckoutService } from './website-checkout.service';
 @Module({
   imports: [PrismaModule, AuthModule, AuditModule, BookingsModule, CommercialModule, EligibilityModule, InventoryModule, StorageModule, VendorOutletsModule],
   controllers: [VendorSupportController, AgentSupportController, AdminSupportController, VendorSocialController, SocialCallbackController, VendorWebsiteController, PublicWebsiteController, WebsiteManageController],
-  providers: [GroqProvider, WebsiteFeatures, SupportService, SocialService, SocialAutopilotService, SocialProviders, WebsiteService, WebsiteCheckoutService, WebsiteRefundWorker, WebsiteManageLinksService, WebsiteManageService, WebsitePriceParityService],
+  providers: [GroqProvider, OpenAiProvider, WebsiteFeatures, SupportService, SocialService, SocialAutopilotService, SocialProviders, WebsiteService, WebsiteCheckoutService, WebsiteRefundWorker, WebsiteManageLinksService, WebsiteManageService, WebsitePriceParityService],
 })
 export class VendorGrowthModule {}

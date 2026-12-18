@@ -128,6 +128,9 @@ Use `GOOGLE_PLACES_API_KEY` for server-side rating and review counts and
 `GOOGLE_MAPS_EMBED_PUBLIC_KEY` for embedded maps. Restrict the public key to
 the Maps Embed API and the published storefront origins. Set
 `VENDOR_WEBSITE_AI_ENABLED=true` with `GROQ_API_KEY` for SEO suggestions.
+Use `VENDOR_WEBSITE_AI_PROVIDER=openai` to use the portal's `OPENAI_API_KEY`
+and `OPENAI_MODEL`. The suggestion uses only the public business name, city
+and selected activity names.
 Without AI configuration, the editor uses a suggestion drawn from the verified
 business profile and selected activities.
 
