@@ -55,8 +55,8 @@ export function useAppUpdate(running = runningRelease, base = import.meta.env.BA
       pending = true;
       lastStarted = Date.now();
       try {
-        const { deployed, ready } = await readRelease();
-        if (signal.aborted) return;
+        const { deployed, pageUrl, ready } = await readRelease();
+        if (signal.aborted || pageUrl !== window.location.href) return;
         setAvailable(ready && deployed !== release ? deployed : undefined);
         failures = ready ? 0 : failures + 1;
       } catch {
@@ -74,6 +74,12 @@ export function useAppUpdate(running = runningRelease, base = import.meta.env.BA
         schedule();
       }
     };
+    const onHistoryNavigation = () => {
+      // Back and Forward change the route without waking the document.
+      // Let a check for the previous route finish before checking the restored URL.
+      if (releaseRequest) void releaseRequest.then(check, check);
+      else void check();
+    };
     const onLoadError = (event: Event) => {
       const error = (event as Event & { payload?: Error }).payload;
       if (error instanceof Error &&
@@ -84,6 +90,7 @@ export function useAppUpdate(running = runningRelease, base = import.meta.env.BA
     };
     void check();
     for (const event of wakeEvents) window.addEventListener(event, wake);
+    window.addEventListener('popstate', onHistoryNavigation);
     window.addEventListener('vite:preloadError', onLoadError);
     document.addEventListener('visibilitychange', wake);
     return () => {
@@ -91,6 +98,7 @@ export function useAppUpdate(running = runningRelease, base = import.meta.env.BA
       window.clearTimeout(nextCheck);
       window.clearTimeout(timer.current);
       for (const event of wakeEvents) window.removeEventListener(event, wake);
+      window.removeEventListener('popstate', onHistoryNavigation);
       window.removeEventListener('vite:preloadError', onLoadError);
       document.removeEventListener('visibilitychange', wake);
     };

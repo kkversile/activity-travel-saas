@@ -96,6 +96,45 @@ describe('application release tracking', () => {
     expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
+  it('shows the update when browser Back returns from Products to the draft within the wake debounce window', async () => {
+    const draft = '/voya/vendor/products/one/edit';
+    history.replaceState(null, '', draft);
+    render(<AppUpdateProvider><main>Draft editor</main></AppUpdateProvider>);
+    await flush();
+    expect(screen.queryByText('New version available')).not.toBeInTheDocument();
+
+    history.pushState(null, '', '/voya/vendor/products');
+    serveRelease(b);
+    await advance(100);
+    history.replaceState(null, '', draft);
+    await wake('popstate');
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(window.location.href);
+    expect(screen.getByText('New version available')).toBeVisible();
+  });
+
+  it('checks the restored route after an existing release request for Products settles', async () => {
+    const draft = '/voya/vendor/products/one/edit';
+    history.replaceState(null, '', '/voya/vendor/products');
+    let productsMarker!: (response: Response) => void;
+    serveRelease(b);
+    fetchMock.mockImplementationOnce(() => new Promise(resolve => { productsMarker = resolve; }));
+    const { result, unmount } = renderHook(() => useAppUpdate(a, '/voya/'));
+
+    history.replaceState(null, '', draft);
+    await wake('popstate');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => { productsMarker(marker(a)); });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(window.location.href);
+    expect(result.current.available).toBe(b);
+    unmount();
+    await wake('popstate');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it('backs off from invalid markers, failed fetches and timeouts without offering a refresh', async () => {
     vi.mocked(Object.getOwnPropertyDescriptor(navigator, 'onLine')!.get!).mockReturnValue(false);
     const hook = renderHook(() => useAppUpdate(a));
