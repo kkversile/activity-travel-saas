@@ -1,7 +1,7 @@
 import { TimePicker } from '../components/TimePicker';
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
-import { ErrorBox, Panel } from '../components/Ui';
+import { ErrorBox, Loading } from '../components/Ui';
 
 const path = '/vendor/social/autopilot';
 type Settings = { enabled: boolean; automatic: boolean; frequency: 3 | 5 | 7; time: string; tone: string; aiCaptions?: boolean;
@@ -46,13 +46,17 @@ export default function PartnerSocialAutopilot({ accounts, editable, onChanged }
     });
   }
   const changed = JSON.stringify(settings) !== JSON.stringify(saved);
-  return <Panel title="Autopilot settings">
+  return <div>
     {error && <ErrorBox error={error} />}
     {notice && <p role="status" className="alert success">{notice}</p>}
+    {!settings && !error && <Loading text="Loading autopilot settings…" />}
     {settings && <form onSubmit={save} className="partner-growth-fields">
       <p className="muted">Plan a week of posts from live activities. Autopilot checks stock again before sending and uses your catalogue media.</p>
       <fieldset disabled={!editable || busy} className="partner-growth-fields">
-        <label className="partner-social-channel"><input type="checkbox" checked={settings.enabled} onChange={event => update({ enabled: event.target.checked })} /> Enable autopilot</label>
+        <div className="ms-autopilot-grid">
+        <section className="ms-box ms-autopilot-card partner-growth-fields">
+          <h2>How often &amp; how</h2>
+          <label className="partner-social-channel"><input type="checkbox" checked={settings.enabled} onChange={event => update({ enabled: event.target.checked })} /> Enable autopilot</label>
         <div className="partner-post-time">
           <label>Posts per week<select value={settings.frequency} onChange={event => update({ frequency: Number(event.target.value) as Settings['frequency'] })}>
             <option value={3}>3 posts</option><option value={5}>5 posts</option><option value={7}>7 posts</option>
@@ -61,10 +65,13 @@ export default function PartnerSocialAutopilot({ accounts, editable, onChanged }
           <label>Approval<select value={String(settings.automatic)} onChange={event => update({ automatic: event.target.value === 'true', ...(event.target.value === 'true' && { aiCaptions: false }) })}>
             <option value="false">I approve each post</option><option value="true">Post automatically</option>
           </select></label>
+        </div>
+        </section>
+        <section className="ms-box ms-autopilot-card partner-growth-fields">
+          <h2>What we post</h2>
           <label>Tone<select value={settings.tone} onChange={event => update({ tone: event.target.value })}>
             <option value="FRIENDLY">Friendly</option><option value="ADVENTUROUS">Adventurous</option><option value="PREMIUM">Premium</option><option value="SIMPLE">Simple</option>
           </select></label>
-        </div>
         <fieldset className="partner-growth-fields"><legend>Promote these activities</legend>
           {data.products.length ? data.products.map(product => <label key={product.id} className="partner-social-channel">
             <input type="checkbox" checked={settings.productIds.includes(product.id)} onChange={() => update({ productIds: toggle(settings.productIds, product.id) })} />{product.name}
@@ -80,6 +87,8 @@ export default function PartnerSocialAutopilot({ accounts, editable, onChanged }
           disabled={!data.aiAvailable || settings.automatic} onChange={event => update({ aiCaptions: event.target.checked })} />
           Suggest AI captions for review{!data.aiAvailable ? ' · Setup required' : ''}</label>
         {settings.automatic && settings.enabled && <p className="muted">New autopilot posts will be sent at the scheduled time without individual approval.</p>}
+        </section>
+        </div>
         <div className="partner-page-actions">
           <button type="submit" className="btn primary" disabled={!changed || (settings.enabled && (!settings.productIds.length || !settings.connectionIds.length))}>Save autopilot</button>
           <button type="button" className="btn" disabled={changed || !saved?.enabled} onClick={() => void run(async () => {
@@ -90,5 +99,5 @@ export default function PartnerSocialAutopilot({ accounts, editable, onChanged }
         </div>
       </fieldset>
     </form>}
-  </Panel>;
+  </div>;
 }

@@ -56,6 +56,11 @@ export class VendorSocialController {
   @Get('oauth-selection') choices(@CurrentUser() user: AuthUser, @Query('state') state: string) { return this.social.choices(user, state || ''); }
   @Post('connections') connect(@CurrentUser() user: AuthUser, @Body() body: Selection) { return this.social.finish(user, body.state, body.externalId); }
   @Post('connections/:id/disconnect') disconnect(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) { return this.social.disconnect(user, id); }
+  @Get('attachments/:id/content') @Header('Cache-Control', 'private, no-store')
+  async attachment(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Query('postId', new ParseUUIDPipe({ version: '4', optional: true })) postId?: string) {
+    const asset = await this.social.attachment(user, id, postId);
+    return new StreamableFile(asset.data, { type: asset.mimeType });
+  }
   @Post('attachments')
   @UseInterceptors(FileInterceptor('file', { limits: { files: 1, fileSize: 25 * 1024 * 1024 } }))
   upload(@CurrentUser() user: AuthUser, @UploadedFile() file?: { buffer: Buffer }) { return this.social.upload(user, file); }

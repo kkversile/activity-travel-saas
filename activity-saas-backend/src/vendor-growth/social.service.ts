@@ -29,11 +29,18 @@ export class SocialService {
 
   async overview(actor: AuthUser) {
     const tenantId = requireTenant(actor);
-    const [connections, posts] = await Promise.all([
+    const [connections, posts, media, results] = await Promise.all([
       this.db.vendorSocialConnection.findMany({ where: { tenantId, active: true }, select: connected, orderBy: { name: 'asc' } }),
       this.db.vendorSocialPost.findMany({ where: { tenantId }, include: postInclude, orderBy: { updatedAt: 'desc' }, take: 150 }),
+      this.db.fileAsset.findMany({ where: { tenantId, entityType: 'VendorSocialMedia', archivedAt: null },
+        select: { id: true, mimeType: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 60 }),
+      this.db.vendorSocialDelivery.groupBy({ by: ['status'], where: { post: { tenantId },
+        OR: [{ postedAt: { gte: new Date(Date.now() - 30 * 86400_000) } },
+          { postedAt: null, post: { scheduledAt: { gte: new Date(Date.now() - 30 * 86400_000), lte: new Date() } } }] },
+        _count: { _all: true } }),
     ]);
-    return { connections, posts, providers: providers.map(provider => ({ provider, configured: this.api.configured(provider) })),
+    return { connections, posts, media, results: results.map(row => ({ status: row.status, count: row._count._all })),
+      providers: providers.map(provider => ({ provider, configured: this.api.configured(provider) })),
       canManage: actor.organizationRole === 'OWNER' && !actor.isImpersonating && !actor.mustChangePassword };
   }
 
@@ -135,6 +142,15 @@ export class SocialService {
     return id ? client.fileAsset.findFirst({ where: { id, tenantId, archivedAt: null,
       OR: [{ entityType: 'VendorSocialMedia' }, ...(productId ? [{ visibility: 'PUBLIC' as const,
         productMedia: { some: { archivedAt: null, revision: { productId, status: 'PUBLISHED' as const } } } }] : [])] } }) : null;
+  }
+
+  async attachment(actor: AuthUser, id: string, postId?: string) {
+    const tenantId = requireTenant(actor);
+    const post = postId ? await this.db.vendorSocialPost.findFirst({ where: { id: postId, tenantId, mediaUrl: id },
+      select: { autopilotProductId: true } }) : null;
+    const asset = await this.media(this.db, tenantId, id, post?.autopilotProductId);
+    if (!asset) throw new NotFoundException('Social media attachment not found.');
+    return { data: await this.storage.read(asset.storageKey), mimeType: asset.mimeType };
   }
 
   async save(actor: AuthUser, draft: Draft, id?: string) {
