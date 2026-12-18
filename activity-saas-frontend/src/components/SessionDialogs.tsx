@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../updates/updateBlockers';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { securityEvent } from '../browserSession';
@@ -26,6 +27,7 @@ export function SessionDialogs() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  useAppUpdateBlock(proof || devices || busy ? 'quiet' : false);
 
   async function load() {
     setError('');

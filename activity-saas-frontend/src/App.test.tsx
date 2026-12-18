@@ -38,6 +38,26 @@ describe('account navigation', () => {
     expect(login).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['/admin/developer-notes', 'SUPER_ADMIN', 'OWNER', 'Developer notes'],
+    ['/agent/settings', 'TRAVEL_AGENT', 'OWNER', 'Business profile & team'],
+    ['/vendor/bookings', 'VENDOR', 'CHECK_IN', 'Today’s guest list'],
+  ] as const)('loads the appropriate authenticated workspace at %s', async (path, role, organizationRole, heading) => {
+    window.history.replaceState({}, '', path + '?keep=1#details');
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    api.setToken('fixture-token');
+    vi.spyOn(api, 'canResume', 'get').mockReturnValue(true);
+    vi.spyOn(api, 'request').mockImplementation(async url => {
+      if (url === '/auth/me') return { id: 'workspace-user', email: 'vendor@fixtures.invalid', role, organizationRole } as never;
+      throw new Error('No workspace data in this fixture');
+    });
+
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: heading, level: 1 })).toBeInTheDocument();
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe(path + '?keep=1#details');
+  });
+
   it('opens one registration popup from the hero and fixed header without changing the page', async () => {
     window.history.replaceState({}, '', '/#activity-safaris');
     const scroll = vi.fn();

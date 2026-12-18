@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../updates/updateBlockers';
 import { amendmentSummary } from '../../../activity-saas-backend/src/common/amendment-terms';
 import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
 import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
@@ -46,6 +47,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
   const [visitorCategory, setVisitorCategory] = useState('');
   const [visitorBands, setVisitorBands] = useState<string[]>([]);
   const [attempt,setAttempt]=useState<Attempt>();
+  useAppUpdateBlock(!created || busy ? 'quiet' : false);
   const [checkoutOptions, setCheckoutOptions] = useState<{ requiresPickup?: boolean; pickup?: PickupOffer; questions?: Question[] }>({});
   const [pickupOption, setPickupOption] = useState<PickupOption | ''>('');
   const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '', postalCode: '' });
@@ -139,7 +141,8 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
       const code = e instanceof ApiError ? e.code : null;
       setError(e instanceof Error ? e.message : String(e));
       if (code && ['CANCELLATION_POLICY_CHANGED', 'PRICE_CHANGED', 'BOOKING_CONTEXT_CHANGED',
-        'EXPERIENCE_SELECTION_CONTEXT_CHANGED', 'MARKETPLACE_SELECTION_LOCK_EXPIRED'].includes(code)) {
+        'EXPERIENCE_SELECTION_CONTEXT_CHANGED', 'MARKETPLACE_SELECTION_LOCK_EXPIRED',
+        'OPEN_DATED_DAILY_TICKET_SALES_LIMIT_REACHED'].includes(code)) {
         await runPreview();
       }
     } finally {
@@ -214,6 +217,9 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
       {preview && (
         <div className="rate-card booking-review">
           <b>{preview.eligible ? 'Ready to book' : 'Cannot book yet'}</b>
+          {preview.openDatedTicketsLeft > 0 && (
+            <div>{preview.openDatedTicketsLeft} open-dated {preview.openDatedTicketsLeft === 1 ? 'ticket' : 'tickets'} left to buy today.</div>
+          )}
           {preview.price?.addOns?.length > 0 && preview.price.ticketAmount != null &&
             <div>Tickets {money(preview.price.ticketAmount, preview.price.currency)}</div>}
           <BookingAddOnLines items={preview.price?.addOns} currency={preview.price?.currency} />

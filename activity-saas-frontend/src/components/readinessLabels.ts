@@ -1,4 +1,6 @@
 const readinessReasonLabels: Record<string, string> = {
+  OPEN_DATED_DAILY_TICKET_SALES_LIMIT_REQUIRED: 'Enter tickets sold per day in Rate plans & pricing',
+  OPEN_DATED_DAILY_VISITOR_LIMIT_REQUIRED: 'Enter the most visitors in one day in Rate plans & pricing',
   NO_ACTIVE_COMMERCIAL_VERSION: 'Pricing not activated',
   LEGACY_COMMERCIAL_REVIEW_REQUIRED: 'Existing pricing needs review',
   OPEN_DATED_VALIDITY_EXCEEDED: 'Open-dated validity window exceeded',

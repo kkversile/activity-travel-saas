@@ -23,31 +23,106 @@ function renderMedia() {
   return { input, refresh };
 }
 describe('Activity photo upload', () => {
-  it('fits common wide originals without stretching and crops from the selected edge', () => {
-    const frame = photoTools.photoFrame(1599, 899);
-    expect(frame).toMatchObject({ width: 1779, height: 1000, enlarged: true });
-    expect(photoTools.photoFrame(1599, 899, 100)).toMatchObject({ x: 250.5, width: 1500, height: 1000 });
+  const centered = { x: 50, y: 50, zoom: 1 };
+  it('crops excess width from a large landscape photo', () => {
+    expect(photoTools.photoFrame(4000, 2000, centered)).toMatchObject({ w: 3000, h: 2000, x: 500, y: 0 });
+  });
+  it('crops excess height from a large portrait photo', () => {
+    const frame = photoTools.photoFrame(2000, 4000, centered);
+    expect(frame.w).toBe(2000);
+    expect(frame.h).toBeCloseTo(1333.33, 2);
+    expect(frame.y).toBeCloseTo(1333.33, 2);
+  });
+  it('allows zoom cropping for a 3:2 photo', () => {
+    expect(photoTools.photoFrame(6000, 4000, { ...centered, zoom: 2 }))
+      .toMatchObject({ w: 3000, h: 2000, x: 1500, y: 1000 });
+  });
+  it('limits zoom to preserve source resolution before resizing', () => {
+    expect(photoTools.photoFrame(3000, 2000, { ...centered, zoom: 10 }))
+      .toMatchObject({ w: 900, h: 600, width: 900, height: 600 });
+  });
+  it('clamps each position independently within the image', () => {
+    expect(photoTools.photoFrame(4000, 2000, { x: 150, y: -30, zoom: 2 }))
+      .toMatchObject({ x: 2500, y: 0, w: 1500, h: 1000 });
+  });
+  it('accepts the reported 1072 × 619 photo without enlarging it', () => {
+    expect(photoTools.photoFrame(1072, 619)).toMatchObject({ width: 1072, height: 619, enlarged: false });
+    expect(photoTools.photoFrame(1072, 619, { ...centered, x: 100 }))
+      .toMatchObject({ x: 143.5, width: 929, height: 619, enlarged: false });
+    expect(photoTools.photoFrame(850, 540)).toMatchObject({ width: 944, height: 600, enlarged: true });
     expect(photoTools.photoFrame(4000, 3000)).toMatchObject({ width: 2560, height: 1920 });
-    expect(() => photoTools.photoFrame(600, 400)).toThrow(/larger original/);
+    expect(() => photoTools.photoFrame(600, 400)).toThrow(/900 × 600 px after adjustment\. Choose a larger original/);
   });
   it('asks for review before enlarging a dropped photo and uploads only the approved crop', async () => {
     const source = new File(['source'], 'wide.jpg', { type: 'image/jpeg' });
     const crop = new File(['crop'], 'crop.jpg', { type: 'image/jpeg' });
     const prepare = vi.spyOn(photoTools, 'prepareProductPhoto').mockImplementation(async (file, position) => ({
-      file: position == null ? file : crop, naturalWidth: 1599, naturalHeight: 899, width: 1779, height: 1000, enlarged: true,
+      file: position == null ? file : crop, naturalWidth: 850, naturalHeight: 540, width: 944, height: 600, enlarged: true,
     }));
     const request = vi.spyOn(api, 'request').mockResolvedValue({} as never);
     render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={vi.fn()} onError={vi.fn()} />);
     fireEvent.drop(screen.getByRole('button', { name: 'Choose photos' }), { dataTransfer: { files: [source] } });
     fireEvent.click(await screen.findByText('Crop'));
-    fireEvent.change(screen.getByRole('slider'), { target: { value: '80' } });
+    fireEvent.change(screen.getByRole('slider', { name: 'Horizontal position' }), { target: { value: '80' } });
     expect(request).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Crop & upload'));
     await screen.findByText('1 uploaded.');
-    expect(prepare).toHaveBeenLastCalledWith(source, 80);
+    expect(prepare).toHaveBeenLastCalledWith(source, { ...centered, x: 80 });
     expect((request.mock.calls[0][1]?.body as FormData).get('file')).toBe(crop);
   });
+  it('defaults to crop review on mobile and uses the adjusted preview frame for upload', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    imageDimensions(6000, 4000);
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(callback => {
+      callback(new Blob(['encoded'], { type: 'image/jpeg' }));
+    });
+    const request = vi.spyOn(api, 'request').mockResolvedValue({} as never);
+    render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={vi.fn()} onError={vi.fn()} />);
+    expect(screen.getByRole('checkbox', { name: 'Preview and crop before uploading' })).toBeChecked();
+    const source = new File(['source'], 'landscape.jpg', { type: 'image/jpeg' });
+    fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [source] } });
+    fireEvent.click(await screen.findByText('Crop'));
+    const preview = screen.getByAltText('Photo preview');
+    const adjust = (name: RegExp, value: string) =>
+      fireEvent.change(screen.getByRole('slider', { name }), { target: { value } });
+    adjust(/Zoom/, '2');
+    expect(preview).toHaveStyle({ width: '200%', height: '200%', left: '-50%', top: '-50%' });
+    adjust(/Horizontal/, '75');
+    expect(preview).toHaveStyle({ left: '-75%', top: '-50%' });
+    adjust(/Vertical/, '25');
+    expect(preview).toHaveStyle({ left: '-75%', top: '-25%' });
+    fireEvent.click(screen.getByText('Reset crop'));
+    expect(preview).toHaveStyle({ width: '100%', height: '100%', left: '0%', top: '0%' });
+    adjust(/Zoom/, '2');
+    expect(preview).toHaveStyle({ left: '-50%', top: '-50%' });
+    adjust(/Horizontal/, '75');
+    adjust(/Vertical/, '25');
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Crop & upload'));
+    await screen.findByText('1 uploaded.');
+    expect(drawImage).toHaveBeenLastCalledWith(expect.anything(), 2250, 500, 3000, 2000, 0, 0, 2560, 1707);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('lets mobile vendors turn off crop review and upload a qualifying photo immediately', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const photo = new File(['photo'], 'original.jpg', { type: 'image/jpeg' });
+    vi.spyOn(photoTools, 'prepareProductPhoto').mockResolvedValue({
+      file: photo, naturalWidth: 1800, naturalHeight: 1200, width: 1800, height: 1200, enlarged: false,
+    });
+    const request = vi.spyOn(api, 'request').mockResolvedValue({} as never);
+    render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={vi.fn()} onError={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Preview and crop before uploading' }));
+    fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [photo] } });
+    await screen.findByText('1 uploaded.');
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it('uploads a selection immediately and retries only the failed photo with the same upload ID', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
     vi.spyOn(photoTools, 'prepareProductPhoto').mockImplementation(async file => ({
       file, naturalWidth: 1800, naturalHeight: 1200, width: 1800, height: 1200, enlarged: false,
     }));
@@ -58,6 +133,7 @@ describe('Activity photo upload', () => {
     render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={refresh} onError={vi.fn()} onUploadBusyChange={onUploadBusyChange} />);
 
     const picker = screen.getByRole('button', { name: 'Choose photos' });
+    expect(screen.getByRole('checkbox', { name: 'Preview and crop before uploading' })).not.toBeChecked();
     expect(picker).toHaveAccessibleDescription(/first photo is the cover/);
     fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [
       new File(['photo'], 'cover.heic', { type: 'image/heic' }),
@@ -88,7 +164,7 @@ describe('Activity photo upload', () => {
     render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={refresh} onError={vi.fn()} />);
 
     const picker = screen.getByRole('button', { name: 'Choose photos' });
-    expect(picker).toHaveAccessibleDescription(/1500 × 1000 px.*continue without a cover photo/);
+    expect(picker).toHaveAccessibleDescription(/900 × 600 px.*1500 × 1000 px.*continue without a cover photo/);
     fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [small, cover] } });
     expect(await screen.findByText(/600 × 400 px/)).toBeVisible();
     expect(screen.getByLabelText('Replace')).toBeInTheDocument();

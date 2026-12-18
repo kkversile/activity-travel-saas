@@ -378,8 +378,10 @@ describe('Admin vendor list', () => {
     expect(overview.getByText(/12% commission awaiting Revenue approval/)).toBeVisible();
     expect(request).not.toHaveBeenCalledWith('/admin/vendors/vendor-1');
 
-    fireEvent.click(overview.getByRole('button', { name: 'Close commercial terms' }));
-    fireEvent.click(overview.getByRole('button', { name: 'Propose change' }));
+    const closeTerms = overview.getByRole('button', { name: 'Close commercial terms' });
+    await waitFor(() => expect(closeTerms).toBeEnabled());
+    fireEvent.click(closeTerms);
+    fireEvent.click(await overview.findByRole('button', { name: 'Propose change' }));
     expect(await overview.findByRole('link', { name: 'Open approval request' })).toHaveAttribute('href', approval.getAttribute('href'));
     fireEvent.click(overview.getByRole('button', { name: 'Manage vendor' }));
     await screen.findByRole('heading', { name: 'Commercial changes' });

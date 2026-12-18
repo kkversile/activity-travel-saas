@@ -1,4 +1,5 @@
 import { BrowserSession } from './browserSession';
+import { whileUpdateBlocked } from './updates/updateBlockers';
 export type StaffChallenge = { id: string; step: 'verify' | 'enroll' };
 export type User = {
   staffRole?: string | null;
@@ -285,6 +286,12 @@ class ApiClient extends BrowserSession {
   }
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const read = /^(GET|HEAD|OPTIONS)$/i.test(init.method || 'GET');
+    const request = () => this.sendRequest<T>(path, init);
+    return read ? request() : whileUpdateBlocked(request);
+  }
+
+  private async sendRequest<T>(path: string, init: RequestInit): Promise<T> {
     const bodyIsFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
     const signIn = ['/auth/login', '/auth/staff/verify', '/auth/vendor/login/verify',
       '/auth/vendor/login/verify-link', '/auth/vendor/password', '/auth/register'].includes(path);

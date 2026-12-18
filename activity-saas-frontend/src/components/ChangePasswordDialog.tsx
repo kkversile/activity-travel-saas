@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api';
+import { useAppUpdateBlock } from '../updates/updateBlockers';
 
 export default function ChangePasswordDialog({ onClose, required = false, onChanged, theme }: { onClose: () => void; required?: boolean; onChanged?: () => void; theme?: 'vendor' | 'console' }) {
   const [currentPassword, setCurrentPassword] = useState('');
@@ -9,6 +10,7 @@ export default function ChangePasswordDialog({ onClose, required = false, onChan
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  useAppUpdateBlock('quiet');
 
   async function submit(event: FormEvent) {
     event.preventDefault();

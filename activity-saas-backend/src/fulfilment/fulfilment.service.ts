@@ -20,7 +20,7 @@ function checkInScope(user: AuthUser) {
     : {};
 }
 import { issueInvite } from '../vendor-reviews/review-invite';
-import { localPurchaseDate } from '../bookings/open-dated';
+import { localPurchaseDate, lockOpenDatedUsage, openDatedVisitorLimitError, openDatedVisitorsRemaining } from '../bookings/open-dated';
 import { bookingSessionSnapshot } from '../bookings/booking-snapshot.service';
 import { InventoryReservationService } from '../inventory/inventory-reservation.service';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -845,9 +845,18 @@ export class FulfilmentService {
 
   private async admitOpenTicket(tx: Prisma.TransactionClient, booking: any, actor: AuthUser) {
     if (!booking.fulfilment?.vouchers?.[0] || !this.inventory) throw new ConflictException('VOUCHER_NOT_READY');
-    const today = localPurchaseDate(new Date(), booking.serviceTimezone);
+    await lockOpenDatedUsage(tx, booking.productId, 'admission');
+    const today = localPurchaseDate(new Date(), booking.serviceTimezone || 'Asia/Kolkata');
     if (today < booking.openValidFrom) throw new ConflictException('OPEN_TICKET_NOT_YET_VALID');
     if (today > booking.openValidTo) throw new ConflictException('OPEN_TICKET_EXPIRED');
+    const product = await tx.product.findUnique({
+      where: { id: booking.productId },
+      select: { currentRevision: { select: { sourcePayload: true } } },
+    });
+    const remaining = await openDatedVisitorsRemaining(
+      tx, booking.productId, booking.vendorTenantId, product?.currentRevision?.sourcePayload, today,
+    );
+    if (remaining !== null && booking.pax > remaining) throw new ConflictException(openDatedVisitorLimitError);
     const scheduleId = booking.operationalSnapshot.scheduleTemplateId;
     const session = await tx.serviceSession.findFirst({
       where: {

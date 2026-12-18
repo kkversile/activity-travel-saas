@@ -23,7 +23,7 @@ import { visitorRateIssue } from '../common/visitor-rates';
 import { breakIssue, slotIssue } from "../common/vendor-slot-grid";
 import { guestEligibilityOf, normaliseGuestEligibility } from "../common/guest-eligibility";
 import { normaliseRefundPolicy } from '../common/activity-refund-policy';
-import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from "../common/product-photo";
+import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_UPLOAD_MINIMUM } from "../common/product-photo";
 import {
   BadRequestException,
   ConflictException,
@@ -126,6 +126,7 @@ export function sourcePayloadForRole(
 ): Record<string, unknown> | undefined {
   if (!sourcePayload) return undefined;
   const safe = { ...sourcePayload };
+  delete safe.openDatedLimits;
   if (role === UserRole.VENDOR) {
     delete safe.admin;
     delete safe.adminEdit;
@@ -587,7 +588,9 @@ export class CatalogueService {
   }
 
   /** Validate the prototype's image quality contract before an asset reaches storage. */
-  validateMediaFile(file: any, kind: string, editorV2 = false) {
+  validateMediaFile(file: any, kind: string, editorV2 = false,
+    minimum = { width: PRODUCT_PHOTO_MIN_WIDTH, height: PRODUCT_PHOTO_MIN_HEIGHT },
+  ) {
     if (!file?.buffer?.length)
       throw new ConflictException("An image file is required");
     const maxMiB = editorV2 ? 30 : 10;
@@ -621,9 +624,9 @@ export class CatalogueService {
       throw new ConflictException(
         "Unable to verify image dimensions; upload a valid JPEG, PNG, or WebP image",
       );
-    if (dimensions.width < PRODUCT_PHOTO_MIN_WIDTH || dimensions.height < PRODUCT_PHOTO_MIN_HEIGHT)
+    if (dimensions.width < minimum.width || dimensions.height < minimum.height)
       throw new ConflictException(
-        `Product images must be at least 1500 × 1000 pixels (received ${dimensions.width} × ${dimensions.height})`,
+        `Product images must be at least ${minimum.width} × ${minimum.height} pixels (received ${dimensions.width} × ${dimensions.height})`,
       );
     return {
       mimeType,
@@ -3965,21 +3968,16 @@ export class CatalogueService {
         updateData.followItinerary = stops.length > 0;
         updateData.itineraryStops = { deleteMany: {}, ...(stops.length ? { create: stops } : {}) };
       }
-      if (user.role === UserRole.VENDOR && dto.sourcePayload !== undefined) {
-        const currentPayload = current.sourcePayload && typeof current.sourcePayload === "object" && !Array.isArray(current.sourcePayload)
-          ? current.sourcePayload as Record<string, unknown>
-          : {};
-        const submittedPayload = dto.sourcePayload && typeof dto.sourcePayload === "object" && !Array.isArray(dto.sourcePayload)
-          ? { ...dto.sourcePayload }
-          : {};
-        delete submittedPayload.admin;
-        delete submittedPayload.adminEdit;
-        if (currentPayload.admin !== undefined)
-          submittedPayload.admin = currentPayload.admin;
-        if (currentPayload.adminEdit !== undefined)
-          submittedPayload.adminEdit = currentPayload.adminEdit;
-        if (currentPayload.singleProductSpec === true)
-          submittedPayload.singleProductSpec = true;
+      if (dto.sourcePayload !== undefined) {
+        const currentPayload = (current.sourcePayload ?? {}) as Record<string, unknown>;
+        const submittedPayload = sourcePayloadForRole(user.role, dto.sourcePayload) ?? {};
+        // Pricing owns this field. A content save may carry an older copy of the revision.
+        if (currentPayload.openDatedLimits !== undefined) submittedPayload.openDatedLimits = currentPayload.openDatedLimits;
+        if (user.role === UserRole.VENDOR) {
+          if (currentPayload.admin !== undefined) submittedPayload.admin = currentPayload.admin;
+          if (currentPayload.adminEdit !== undefined) submittedPayload.adminEdit = currentPayload.adminEdit;
+          if (currentPayload.singleProductSpec === true) submittedPayload.singleProductSpec = true;
+        }
         updateData.sourcePayload = submittedPayload as Prisma.InputJsonValue;
       }
       if (itineraryStops !== undefined) {
@@ -4147,9 +4145,9 @@ export class CatalogueService {
         include: { product: { select: { id: true, currentRevisionId: true, tenantId: true, currency: true, status: true } } },
       });
       let existing = await selectDraft();
-      if (existing && await tx.productCloneRequest?.findUnique({
+      if (existing && ((existing.sourcePayload as Prisma.JsonObject | null)?.openDatedLimits !== undefined || await tx.productCloneRequest?.findUnique({
         where: { targetProductId: existing.productId }, select: { id: true },
-      })) {
+      }))) {
         await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${existing.productId} FOR UPDATE`;
         await tx.$queryRaw`SELECT "id" FROM "ProductRevision" WHERE "id" = ${id} FOR UPDATE`;
         existing = await selectDraft();
@@ -5874,7 +5872,7 @@ export class CatalogueService {
       async (tx) => {
         // Serialize bulk saves for this product: concurrent identical retries
         // must see the committed result before checking mutable version numbers.
-        if (bulk || dto.options.some(option => option.updateMode === 'PATCH' || option.editorV2)) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`);
+        if (bulk || dto.openDatedLimits || dto.options.some(option => option.updateMode === 'PATCH' || option.editorV2)) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`);
         await assertCloneSetupIdle(tx, productId);
         const prior = await tx.activityPriceApplyRequest.findUnique({
           where: { tenantId_idempotencyKey: { tenantId, idempotencyKey: key } },
@@ -5920,11 +5918,19 @@ export class CatalogueService {
           supplierCommissionPercent: agreement!.defaultSupplierModel === 'COMMISSIONABLE' ? agreement!.defaultSupplierCommissionPercent : null,
         } : {};
 
-        if (dto.hasDifferentialVisitorPricing !== undefined) {
+        if (dto.hasDifferentialVisitorPricing !== undefined || dto.openDatedLimits) {
+          if (dto.openDatedLimits) {
+            await tx.$queryRaw`SELECT "id" FROM "ProductRevision"
+              WHERE "id" = ${dto.openDatedLimits.revisionId} AND "productId" = ${productId} FOR UPDATE`;
+          }
           const draftRevision = await tx.productRevision.findFirst({
             where: { productId, status: ProductRevisionStatus.DRAFT },
             orderBy: { versionNumber: "desc" },
           });
+          const { revisionId, ...openDatedLimits } = dto.openDatedLimits ?? {};
+          if (dto.openDatedLimits && revisionId !== draftRevision?.id) {
+            throw new ConflictException('Reload the working draft before saving open-dated ticket limits.');
+          }
           if (draftRevision) {
             const sourcePayload = (draftRevision.sourcePayload || {}) as Record<
               string,
@@ -5935,8 +5941,10 @@ export class CatalogueService {
               data: {
                 sourcePayload: {
                   ...sourcePayload,
-                  hasDifferentialVisitorPricing:
-                    dto.hasDifferentialVisitorPricing,
+                  ...(dto.hasDifferentialVisitorPricing !== undefined && {
+                    hasDifferentialVisitorPricing: dto.hasDifferentialVisitorPricing,
+                  }),
+                  ...(dto.openDatedLimits && { openDatedLimits }),
                 } as Prisma.InputJsonValue,
               },
             });
@@ -6320,7 +6328,17 @@ export class CatalogueService {
             ),
           };
           Object.assign(candidateData, agreementTerms(option));
-          if (option.editorV2 && option.availabilityBookingType === 'OPEN') throw new BadRequestException('Choose a ticket for a specific date or time.');
+          if (option.editorV2 && option.availabilityBookingType === 'OPEN') {
+            if (!dto.openDatedLimits || variant.revisionId !== dto.openDatedLimits.revisionId) {
+              throw new ConflictException('Set up open-dated tickets in the working draft.');
+            }
+            if (option.openDatedValidityDays == null ||
+              (option.availability
+                ? option.availability.operatingModel !== OperatingModel.ALL_DAY || Boolean(option.availability.slots?.length)
+                : (latestEditable?.sourcePayload as any)?.availabilityBookingType !== 'OPEN')) {
+              throw new BadRequestException('Open-dated tickets require validity and an all-day schedule.');
+            }
+          }
           if (option.commissionBoost) {
             const boost = option.commissionBoost;
             const validWindow = (!boost.from && !boost.to && !boost.weekdays?.length) ||
@@ -6708,7 +6726,12 @@ export class CatalogueService {
                 where: { id: schedule.id },
                 data: { ...scheduleData, version: { increment: 1 } },
               });
-              if ((availability.durationFromOption || availability.slotGeneration) && availability.slots?.length) {
+              if (option.editorV2 && option.availabilityBookingType === 'OPEN') {
+                await tx.scheduleSlotTemplate.updateMany({
+                  where: { scheduleTemplateId: schedule.id, archivedAt: null },
+                  data: { active: false, archivedAt: new Date() },
+                });
+              } else if ((availability.durationFromOption || availability.slotGeneration) && availability.slots?.length) {
                 await tx.scheduleSlotTemplate.updateMany({ where: { scheduleTemplateId: schedule.id,
                   slotCode: { notIn: availability.slots.map((slot: any) => slot.slotCode.trim()) }, archivedAt: null },
                   data: { active: false, archivedAt: new Date() } });
@@ -7571,7 +7594,12 @@ export class CatalogueService {
               id: p.id, page: p.webSource, original: p.sourceUrl, credit: p.credit,
               mediaId: mediaIds.get(p.id),
             })) } });
-        return { added: added.length, cover };
+        const imported = selection.ids.map(photoId => {
+          const mediaId = mediaIds.get(photoId);
+          if (!mediaId) throw new ConflictException('One or more selected photos could not be imported.');
+          return { photoId, mediaId };
+        });
+        return { added: added.length, cover, imported };
       });
       committed = true;
       return result;
@@ -7589,12 +7617,13 @@ export class CatalogueService {
   ) {
     const tenantId = await this.tenantForRevision(user, revisionId);
     const heic = isHeic(file?.buffer);
-    let detected = heic ? undefined : this.validateMediaFile(file, dto.kind, true);
     const revision = await this.prisma.productRevision.findFirst({
       where: { id: revisionId, product: { tenantId } },
     });
     if (!revision) throw new NotFoundException("Product revision not found");
     const editorV2 = (revision.sourcePayload as any)?.editorVersion === 2;
+    const minimum = editorV2 && !illustration ? PRODUCT_PHOTO_UPLOAD_MINIMUM : undefined;
+    let detected = heic ? undefined : this.validateMediaFile(file, dto.kind, editorV2, minimum);
     const uploadId = editorV2 ? dto.uploadId : undefined;
     if (uploadId) {
       const previous = await this.prisma.productMedia.findUnique({ where: { id: uploadId } });
@@ -7608,7 +7637,7 @@ export class CatalogueService {
       if (!editorV2 || dto.kind !== 'IMAGE') throw new ConflictException('HEIC uploads are available for photos in the new editor.');
       const buffer = await convertHeic(file.buffer);
       file = { ...file, buffer, size: buffer.length, originalname: String(file.originalname || 'photo.heic').replace(/\.[^.]+$/, '') + '.jpg' };
-      detected = this.validateMediaFile(file, dto.kind, true);
+      detected = this.validateMediaFile(file, dto.kind, editorV2, minimum);
     }
     if (!detected) throw new ConflictException('This photo could not be read.');
     if (!editorV2) {

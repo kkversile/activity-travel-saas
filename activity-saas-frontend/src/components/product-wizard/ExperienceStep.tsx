@@ -1,8 +1,9 @@
-import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from '../../../../activity-saas-backend/src/common/product-photo';
+import { useAppUpdateBlock } from '../../updates/updateBlockers';
+import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_UPLOAD_MINIMUM } from '../../../../activity-saas-backend/src/common/product-photo';
 import SuggestedPhotos from './SuggestedPhotos';
 import IllustrationPicker from './IllustrationPicker';
 import PhotoAdjustment, { ReplacePhoto, type PreparedPhoto } from './PhotoAdjustment';
-import { prepareProductPhoto, PRODUCT_PHOTO_ACCEPT, PRODUCT_PHOTO_SOURCE_MAX_MB } from './prepareProductPhoto';
+import { type PhotoCrop, prepareProductPhoto, PRODUCT_PHOTO_ACCEPT, PRODUCT_PHOTO_SOURCE_MAX_MB } from './prepareProductPhoto';
 import VendorItineraryField from './VendorItineraryField';
 import { loadItinerary } from './vendorItinerary';
 import { useInlineValidation, type FieldErrors } from './inline-validation';
@@ -139,7 +140,7 @@ export function ItinerarySection({ revisionId, locked, singleProduct, adminConte
   return <section ref={itineraryRef} className="experience-subcard itinerary-section"><div className="experience-card-heading"><div><h4>Itinerary stops</h4><p>In visiting order.</p></div>{!locked && <div><FieldFeedback error={validation.error('stops')}><button type="button" className="btn small" disabled={busy || !loaded} onClick={() => { onContentDirty?.(); setStops((current) => [...current, emptyItineraryStop()]); }}>+ Add stop</button></FieldFeedback></div>}</div>{loaded && <div className="itinerary-table-wrap"><table className="itinerary-table"><thead><tr><th>#</th><th>Stop</th><th>Nature of stop</th><th>Time at stop</th><th>Travel to next</th><th>Ticket</th><th /></tr></thead><tbody>{stops.map((stop, index) => <tr key={stop.id || index}><td>{index + 1}</td><td><FieldFeedback error={validation.error("name-" + index)}><input aria-label={"Stop name " + (index + 1)} value={stop.stopName} disabled={locked} onChange={(e) => update(index, 'stopName', e.target.value)} placeholder="Meeting point or attraction" /></FieldFeedback></td><td><select value={stop.stopType} disabled={locked} onChange={(e) => update(index, 'stopType', e.target.value)}><option value="entry">Entry</option><option value="guided">Guided</option><option value="free_time">Free time</option><option value="photo">Photo stop</option><option value="pass_by">Pass by</option><option value="MEETING_POINT">Meeting point (legacy)</option><option value="ACTIVITY">Activity (legacy)</option><option value="MEAL">Meal (legacy)</option><option value="TRANSFER">Transfer (legacy)</option><option value="ATTRACTION">Attraction (legacy)</option><option value="FREE_TIME">Free time (legacy)</option></select></td><td><FieldFeedback error={validation.error("stay-" + index)}><input aria-label={"Time at stop " + (index + 1)} type="number" min="0" value={stop.stayDurationMinutes} disabled={locked} onChange={(e) => update(index, 'stayDurationMinutes', e.target.value)} placeholder="min" /></FieldFeedback></td><td><input type="number" min="0" value={stop.travelTimeToNextMinutes} disabled={locked} onChange={(e) => update(index, 'travelTimeToNextMinutes', e.target.value)} placeholder="min" /></td><td><input value={stop.ticketPolicy} disabled={locked} onChange={(e) => update(index, 'ticketPolicy', e.target.value)} placeholder="Included / own expense" /></td><td>{!locked && <button type="button" className="link-button" onClick={() => { onContentDirty?.(); setStops((current) => current.filter((_, stopIndex) => stopIndex !== index)); }}>Remove</button>}</td></tr>)}</tbody></table></div>}{loaded && !stops.length && <p className="experience-help">No itinerary stops yet. Add only supplier-confirmed stops.</p>}{loaded && <details className="advanced-details"><summary>Replacement stops (optional)</summary><div className="experience-advanced-content">{stops.map((stop, index) => <Field key={stop.id || index} label={`${index + 1}. ${stop.stopName || 'Unnamed stop'}`} hint="Use only a supplier-confirmed replacement."><input value={stop.replacementStop} disabled={locked} onChange={(e) => update(index, 'replacementStop', e.target.value)} placeholder="If unavailable" /></Field>)}</div></details>}{!locked && <div className="experience-footer-actions"><button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save itinerary'}</button></div>}<p className="experience-help">Replacement stop if one is closed: <b>Enter a supplier-confirmed replacement.</b></p></section>;
 }
 
-export function MediaSection({ form, revision, locked, editorV2, onRefresh, onError, onUploadBusyChange }: {
+export function MediaSection({ form, revision, locked, editorV2, onRefresh, onError, onUploadBusyChange, onRegisterPhotoSave }: {
   editorV2?: boolean;
   form?: WizardStepProps['revisionForm'];
   revision: NonNullable<WizardStepProps['snapshot']['revision']>;
@@ -147,14 +148,24 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
   onUploadBusyChange?: (busy: boolean) => void;
+  onRegisterPhotoSave?: (save: (() => Promise<boolean>) | null) => void;
 }) {
   const [kind, setKind] = useState<'IMAGE' | 'VIDEO'>('IMAGE');
   const [url, setUrl] = useState('');
   const [description, setDescription] = useState('');
   const [file, setFile] = useState<File | null>(null);
-  type UploadItem = { id: string; file: File; error?: string; preview?: PreparedPhoto; ready?: File; crop?: number };
+  type UploadItem = {
+    id: string;
+    file: File;
+    error?: string;
+    preview?: PreparedPhoto;
+    ready?: File;
+    crop?: PhotoCrop;
+  };
   const [batch, setBatch] = useState<UploadItem[]>([]);
-  const [reviewPhotos, setReviewPhotos] = useState(false);
+  const [reviewPhotos, setReviewPhotos] = useState(() =>
+    window.matchMedia?.('(max-width: 640px), (hover: none) and (pointer: coarse)').matches ?? false,
+  );
   const [batchStatus, setBatchStatus] = useState('');
   const [dragActive, setDragActive] = useState(false);
   const [previewUrl, setPreviewUrl] = useState('');
@@ -167,6 +178,18 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
   const [removeTarget, setRemoveTarget] = useState<NonNullable<typeof revision.media>[number] | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
+  // Resolve local reviews and failed uploads before allowing the online selection to save.
+  const hasPendingUploads = batch.length > 0;
+  useAppUpdateBlock(busy || validating ? 'busy' : hasPendingUploads || file ? 'editing' : false);
+  useEffect(() => {
+    if (!hasPendingUploads || !onRegisterPhotoSave) return;
+    onRegisterPhotoSave(async () => {
+      setMediaError('Please upload or dismiss your pending photos before continuing.');
+      return false;
+    });
+    return () => onRegisterPhotoSave(null);
+  }, [hasPendingUploads, onRegisterPhotoSave]);
+
   async function selectFile(next: File | null) {
     const sequence = ++selectionSequence.current;
     setMediaError(''); setFile(null); setPreviewUrl(''); setFileDetails(''); setValidating(false);
@@ -198,6 +221,7 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
   }
 
   function dismissPhoto(id: string) {
+    setMediaError('');
     setBatch(entries => entries.filter(entry => entry.id !== id));
     setBatchStatus('');
   }
@@ -219,7 +243,7 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
         try {
           if (!ready) {
             const photo = await prepareProductPhoto(item.file, item.crop);
-            if (item.crop == null && (photo.enlarged || reviewPhotos)) {
+            if (!item.crop && (photo.enlarged || reviewPhotos)) {
               pending.push({ ...item, preview: photo, error: undefined });
               continue;
             }
@@ -325,10 +349,12 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
     {editorV2 && form && !locked && <SuggestedPhotos key={revision.id} title={form.productName} city={form.cityName}
       disabled={busy} manual={{ revisionId: revision.id, hasCover: !!firstPhotoId, refresh: onRefresh,
         sources: orderedMedia.flatMap(media => media.sourceUrl ? [media.sourceUrl] : []),
+        registerPendingSave: hasPendingUploads ? undefined : onRegisterPhotoSave,
         onBusy: value => { setBusy(value); onUploadBusyChange?.(value); } }} />}
     {editorV2 && !locked ? <>
       <p className="experience-help" id="photo-upload-requirements">
-        Aim for at least {PRODUCT_PHOTO_MIN_WIDTH} × {PRODUCT_PHOTO_MIN_HEIGHT} px. JPEG, PNG, WebP, HEIC or HEIF · up to {PRODUCT_PHOTO_SOURCE_MAX_MB} MB each.
+        Minimum after adjustment {PRODUCT_PHOTO_UPLOAD_MINIMUM.width} × {PRODUCT_PHOTO_UPLOAD_MINIMUM.height} px. JPEG, PNG, WebP, HEIC or HEIF · up to {PRODUCT_PHOTO_SOURCE_MAX_MB} MB each.
+        {' '}A {PRODUCT_PHOTO_MIN_WIDTH} × {PRODUCT_PHOTO_MIN_HEIGHT} px original gives a sharper cover if available.
         {' '}Use originals without watermarks. You can save and continue without a cover photo. Add one before submitting for review.
       </p>
       <input ref={uploadInputRef} type="file" multiple hidden aria-label="Photo files" disabled={busy}
@@ -363,7 +389,7 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
     {batch.length > 0 && <div className="product-photo-failures">
       {batch.map(item => item.preview
         ? <PhotoAdjustment key={item.id} photo={item.preview} disabled={busy || locked}
-            onApply={crop => void uploadBatch([{ ...item, crop, ready: crop == null ? item.preview?.file : undefined }])}
+            onApply={crop => void uploadBatch([{ ...item, crop, ready: crop ? undefined : item.preview?.file }])}
             onReplace={file => replacePhoto(item.id, file)} onDismiss={() => dismissPhoto(item.id)} />
         : <fieldset key={item.id} disabled={busy || locked} className="photo-actions photo-failure">
             <div><b>{item.file.name}</b><small className="field-error">{item.error}</small></div>

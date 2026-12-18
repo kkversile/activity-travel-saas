@@ -1,3 +1,4 @@
+import { useAppUpdateBlock } from '../updates/updateBlockers';
 import { GuestFeedback, type Feedback } from './GuestFeedback';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
@@ -95,6 +96,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
     try { return JSON.parse(sessionStorage.getItem(storageKey) || 'null') ?? undefined; } catch { return undefined; }
   });
   const [busy, setBusy] = useState(false);
+  useAppUpdateBlock(busy || !order || pending(order) ? 'quiet' : false);
   const [error, setError] = useState('');
   const [cancellation, setCancellation] = useState<CancelQuote>();
   const [weatherChoices, setWeatherChoices] = useState<WeatherChoices>();

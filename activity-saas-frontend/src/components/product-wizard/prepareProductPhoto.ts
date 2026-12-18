@@ -1,14 +1,13 @@
 import {
-  PRODUCT_PHOTO_MIN_HEIGHT,
-  PRODUCT_PHOTO_MIN_WIDTH,
+  PRODUCT_PHOTO_UPLOAD_MINIMUM,
   PRODUCT_PHOTO_UPLOAD_MAX_BYTES,
 } from '../../../../activity-saas-backend/src/common/product-photo';
+import { assertPhotoSourceDimensions } from './photoSourceDimensions';
+import type { HeicResult } from './heicDecoder.worker';
 
 export const PRODUCT_PHOTO_SOURCE_MAX_MB = 30;
 export const PRODUCT_PHOTO_ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif';
 const TARGET_LONG_EDGE = 2560;
-const MAX_SOURCE_PIXELS = 60_000_000;
-const MAX_SOURCE_EDGE = 12_000;
 const TARGET_BYTES = 2 * 1024 * 1024;
 const EXTENSIONS: Readonly<Record<string, string>> = {
   'image/jpeg': '.jpg',
@@ -26,13 +25,26 @@ function loadPhoto(url: string): Promise<HTMLImageElement | null> {
 }
 
 async function decodeHeic(source: File): Promise<ImageBitmap> {
-  const { heicTo } = await import('heic-to/csp').catch(() => {
-    throw new Error('HEIC conversion could not load. Check your connection and try again.');
-  });
+  const loadError = 'HEIC conversion could not load. Check your connection and try again.';
+  let worker: Worker | undefined;
   try {
-    return await heicTo({ blob: source, type: 'bitmap' });
-  } catch {
-    throw new Error('This HEIC photo could not be read. Try another original photo.');
+    try {
+      worker = new Worker(new URL('./heicDecoder.worker.ts', import.meta.url), { type: 'module' });
+    } catch {
+      throw new Error(loadError);
+    }
+    const decoder = worker;
+    return await new Promise<ImageBitmap>((resolve, reject) => {
+      decoder.onmessage = ({ data }: MessageEvent<HeicResult>) => {
+        if ('error' in data) reject(new Error(data.error));
+        else resolve(data.bitmap);
+      };
+      decoder.onerror = () => reject(new Error(loadError));
+      decoder.onmessageerror = () => reject(new Error(loadError));
+      decoder.postMessage(source);
+    });
+  } finally {
+    worker?.terminate();
   }
 }
 
@@ -45,21 +57,46 @@ function encodePhoto(canvas: HTMLCanvasElement, mimeType: string, quality: numbe
   });
 }
 
-export function photoFrame(width: number, height: number, cropPosition?: number) {
-  const aspect = PRODUCT_PHOTO_MIN_WIDTH / PRODUCT_PHOTO_MIN_HEIGHT;
-  const crop = cropPosition != null;
-  const w = crop ? Math.min(width, height * aspect) : width;
-  const h = crop ? Math.min(height, width / aspect) : height;
-  const offset = (cropPosition ?? 50) / 100;
-  const minScale = Math.max(PRODUCT_PHOTO_MIN_WIDTH / w, PRODUCT_PHOTO_MIN_HEIGHT / h);
-  if (minScale > 1.25) {
-    throw new Error(`This photo is ${width} × ${height} px. Choose a larger original (ideally 1500 × 1000 px or more). Avoid screenshots and compressed copies.`);
-  }
-  const scale = Math.max(minScale, Math.min(1, TARGET_LONG_EDGE / Math.max(w, h)));
-  return { x: (width - w) * offset, y: (height - h) * offset, w, h, width: Math.round(w * scale), height: Math.round(h * scale), enlarged: minScale > 1 };
+export type PhotoCrop = { x: number; y: number; zoom: number };
+
+export function maxPhotoZoom(width: number, height: number) {
+  const minimum = PRODUCT_PHOTO_UPLOAD_MINIMUM;
+  return Math.max(1, Math.min(width / minimum.width, height / minimum.height));
 }
 
-export async function prepareProductPhoto(source: File, cropPosition?: number) {
+function offset(percent: number) {
+  return Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) / 100 : 0.5;
+}
+
+export function photoFrame(width: number, height: number, crop?: PhotoCrop) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    throw new Error('Invalid photo dimensions.');
+  }
+
+  const minimum = PRODUCT_PHOTO_UPLOAD_MINIMUM;
+  const aspect = minimum.width / minimum.height;
+  const zoom = crop && Number.isFinite(crop.zoom)
+    ? Math.min(maxPhotoZoom(width, height), Math.max(1, crop.zoom))
+    : 1;
+  const w = crop ? Math.min(width, height * aspect) / zoom : width;
+  const h = crop ? Math.min(height, width / aspect) / zoom : height;
+  const minScale = Math.max(minimum.width / w, minimum.height / h);
+  if (minScale > 1.25) {
+    const action = crop ? 'Reduce the crop or choose a larger photo.' : 'Choose a larger original.';
+    throw new Error(`This photo is ${width} × ${height} px. Photos must reach ${minimum.width} × ${minimum.height} px after adjustment. ${action}`);
+  }
+  const scale = Math.max(minScale, Math.min(1, TARGET_LONG_EDGE / Math.max(w, h)));
+  return {
+    x: crop ? (width - w) * offset(crop.x) : 0,
+    y: crop ? (height - h) * offset(crop.y) : 0,
+    w, h,
+    width: Math.round(w * scale),
+    height: Math.round(h * scale),
+    enlarged: minScale > 1,
+  };
+}
+
+export async function prepareProductPhoto(source: File, crop?: PhotoCrop) {
   const heic = /^image\/(?:heic|heif)(?:-sequence)?$/i.test(source.type) || /\.(?:heic|heif)$/i.test(source.name);
   if (!heic && !Object.hasOwn(EXTENSIONS, source.type)) {
     throw new Error('Choose a JPEG, PNG, WebP or HEIC/HEIF image.');
@@ -76,12 +113,9 @@ export async function prepareProductPhoto(source: File, cropPosition?: number) {
     const image = nativeImage ?? (bitmap = await decodeHeic(source));
     const naturalWidth = nativeImage?.naturalWidth ?? image.width;
     const naturalHeight = nativeImage?.naturalHeight ?? image.height;
-    const longEdge = Math.max(naturalWidth, naturalHeight);
-    if (longEdge > MAX_SOURCE_EDGE || naturalWidth * naturalHeight > MAX_SOURCE_PIXELS) {
-      throw new Error('This photo is too large to process. Choose one under 60 megapixels and 12,000 px on each side.');
-    }
+    assertPhotoSourceDimensions(naturalWidth, naturalHeight);
 
-    const frame = photoFrame(naturalWidth, naturalHeight, cropPosition);
+    const frame = photoFrame(naturalWidth, naturalHeight, crop);
     const { width, height } = frame;
     const canvas = document.createElement('canvas');
     canvas.width = width;
