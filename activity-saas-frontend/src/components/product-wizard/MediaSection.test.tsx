@@ -24,6 +24,93 @@ function renderMedia() {
 }
 describe('Activity photo upload', () => {
   const centered = { x: 50, y: 50, zoom: 1 };
+  it.each([
+    ['nw', 1, 1], ['n', 0, 1], ['ne', -1, 1], ['e', -1, 0],
+    ['se', -1, -1], ['s', 0, -1], ['sw', 1, -1], ['w', 1, 0],
+  ] as const)('resizes from %s while keeping the opposite anchor fixed', (handle, x, y) => {
+    const crop = photoTools.adjustPhotoCrop(6000, 4000, centered, handle, x * 3000, y * 2000);
+    expect(crop.zoom).toBe(2);
+    expect(photoTools.photoFrame(6000, 4000, crop)).toMatchObject({
+      x: (1 + x) * 1500, y: (1 + y) * 1000, w: 3000, h: 2000,
+    });
+  });
+
+  it('resizes smoothly across opposing horizontal and vertical corner movements', () => {
+    const frames = [-390, -400, -410].map(dy => {
+      const crop = photoTools.adjustPhotoCrop(6000, 4000, { ...centered, zoom: 2 }, 'se', 600, dy);
+      return photoTools.photoFrame(6000, 4000, crop);
+    });
+    for (const [i, frame] of frames.entries()) {
+      expect(frame.x).toBeCloseTo(1500);
+      expect(frame.y).toBeCloseTo(1000);
+      expect(frame.w / frame.h).toBeCloseTo(1.5);
+      if (i) {
+        const change = frames[i - 1].w - frame.w;
+        expect(change).toBeGreaterThan(0);
+        expect(change).toBeLessThan(10);
+      }
+    }
+  });
+
+  it('clamps panning and resizing to the image and the minimum source resolution', () => {
+    const resized = photoTools.adjustPhotoCrop(6000, 4000, centered, 'se', -99999, -99999);
+    expect(photoTools.photoFrame(6000, 4000, resized)).toMatchObject({ w: 900, h: 600 });
+    const moved = photoTools.adjustPhotoCrop(6000, 4000, resized, 'move', 99999, -99999);
+    expect(moved).toMatchObject({ x: 100, y: 0, zoom: resized.zoom });
+    const expanded = photoTools.adjustPhotoCrop(6000, 4000, moved, 'sw', -99999, 99999);
+    expect(photoTools.photoFrame(6000, 4000, expanded)).toMatchObject({ x: 0, y: 0, w: 6000, h: 4000 });
+  });
+
+  async function openCropEditor(naturalWidth: number, naturalHeight: number) {
+    const source = new File(['source'], 'landscape.jpg', { type: 'image/jpeg' });
+    const croppedFile = new File(['cropped'], 'cropped.jpg', { type: 'image/jpeg' });
+    const prepare = vi.spyOn(photoTools, 'prepareProductPhoto').mockImplementation(async (file, crop) => ({
+      file: crop ? croppedFile : file, naturalWidth, naturalHeight, ...photoTools.photoFrame(naturalWidth, naturalHeight, crop),
+    }));
+    const request = vi.spyOn(api, 'request').mockResolvedValue({} as never);
+    render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={vi.fn()} onError={vi.fn()} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Preview and crop before uploading' }));
+    fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [source] } });
+    fireEvent.click(await screen.findByText('Crop'));
+    const stage = screen.getByRole('group', { name: 'Direct crop editor' });
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 600 * naturalHeight / naturalWidth));
+    Object.defineProperty(stage, 'setPointerCapture', { configurable: true, value: vi.fn() });
+    return { stage, selection: screen.getByTestId('crop-selection'), prepare, request, source, croppedFile };
+  }
+
+  function drag(stage: HTMLElement, target: HTMLElement, dx: number, dy: number) {
+    const down = { pointerId: 1, button: 0, clientX: 300, clientY: 200 };
+    const moved = { ...down, clientX: 300 + dx, clientY: 200 + dy };
+    fireEvent.pointerDown(target, down);
+    fireEvent.pointerMove(stage, moved);
+    fireEvent.pointerUp(stage, moved);
+  }
+
+  it('resizes and moves the selection before uploading the previewed crop', async () => {
+    const { stage, selection, prepare, request, source, croppedFile } = await openCropEditor(6000, 4000);
+    expect(screen.getAllByTestId(/^crop-handle-/)).toHaveLength(8);
+    drag(stage, screen.getByTestId('crop-handle-se'), -300, -200);
+    expect(selection).toHaveStyle({ width: '50%', height: '50%' });
+    drag(stage, selection, 150, 50);
+    expect(selection).toHaveStyle({ left: '25%', top: '12.5%' });
+    expect(screen.getByAltText('Photo preview')).toHaveStyle({ left: '-50%', top: '-25%' });
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Crop & upload'));
+    await screen.findByText('1 uploaded.');
+    expect(prepare).toHaveBeenLastCalledWith(source, { x: 50, y: 25, zoom: 2 });
+    expect((request.mock.calls[0][1]?.body as FormData).get('file')).toBe(croppedFile);
+  });
+
+  it('keeps panning available without showing unusable resize handles at minimum height', async () => {
+    const { stage, selection } = await openCropEditor(1200, 600);
+    expect(screen.queryByTestId(/^crop-handle-/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('slider', { name: /Zoom/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/Drag the 3:2 frame to reposition/)).toBeVisible();
+    drag(stage, selection, 75, 0);
+    expect(selection).toHaveStyle({ left: '25%', width: '75%', height: '100%' });
+    expect(screen.getByRole('slider', { name: 'Horizontal position' })).toHaveValue('100');
+  });
+
   it('crops excess width from a large landscape photo', () => {
     expect(photoTools.photoFrame(4000, 2000, centered)).toMatchObject({ w: 3000, h: 2000, x: 500, y: 0 });
   });

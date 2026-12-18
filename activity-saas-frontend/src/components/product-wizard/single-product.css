@@ -215,6 +215,65 @@
 .photo-adjust legend { max-width: 100%; padding: 0 6px; font-weight: 600; }
 .photo-adjust-preview { position: relative; overflow: hidden; aspect-ratio: 3 / 2; border-radius: 6px; background: var(--voya-page); }
 .photo-adjust-preview img { display: block; width: 100%; height: 100%; max-width: none; max-height: none; }
+.photo-adjust.is-cropping .photo-adjust-preview { max-width: 320px; margin-top: 8px; }
+.photo-crop-editor { grid-column: 1 / -1; padding: 22px; min-width: 0; }
+.photo-crop-stage { position: relative; width: 100%; margin: auto; user-select: none; }
+/* Clip the dimmed image only. The controls must remain reachable outside its edges. */
+.photo-crop-mask { position: absolute; inset: 0; overflow: hidden; background: #111; pointer-events: none; }
+.photo-crop-mask img { display: block; width: 100%; height: 100%; }
+.photo-crop-shadow { position: absolute; box-shadow: 0 0 0 9999px rgb(0 0 0 / 58%); }
+.photo-crop-selection {
+  position: absolute;
+  container: crop / size;
+  cursor: move;
+  touch-action: none;
+  box-shadow: inset 0 0 0 2px white;
+  background:
+    linear-gradient(to right, transparent calc(100% - 1px), rgb(255 255 255 / 65%) 0) 0 0 / calc(100% / 3) 100%,
+    linear-gradient(to bottom, transparent calc(100% - 1px), rgb(255 255 255 / 65%) 0) 0 0 / 100% calc(100% / 3);
+}
+.photo-crop-handle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+}
+.photo-crop-handle::after {
+  content: '';
+  width: 14px;
+  height: 14px;
+  background: white;
+  border: 1px solid #555;
+  border-radius: 3px;
+}
+.photo-crop-handle[data-handle*=n] { top: 0; }
+.photo-crop-handle[data-handle*=s] { top: 100%; }
+.photo-crop-handle[data-handle*=w] { left: 0; }
+.photo-crop-handle[data-handle*=e] { left: 100%; }
+.photo-adjust:disabled .photo-crop-selection { pointer-events: none; }
+@media (max-width: 640px), (any-pointer: coarse) {
+  .photo-crop-handle { width: 44px; height: 44px; }
+  .photo-crop-handle::after { width: 18px; height: 18px; }
+}
+/* At high zoom, leave the middle free for panning instead of overlapping handles. */
+@container crop (width < 88px) or (height < 88px) {
+  .photo-crop-handle:is([data-handle=n], [data-handle=s], [data-handle=w], [data-handle=e]) { display: none; }
+  /* Offset only the hit areas, leaving each visible grip on its corner. */
+  .photo-crop-handle {
+    --reach: clamp(0px, 32px - 50cqh, 18px);
+    translate: var(--dx) var(--dy);
+  }
+  .photo-crop-handle[data-handle*=n] { --dy: calc(-1 * var(--reach)); }
+  .photo-crop-handle[data-handle*=s] { --dy: var(--reach); }
+  .photo-crop-handle[data-handle*=w] { --dx: calc(-1 * var(--reach)); }
+  .photo-crop-handle[data-handle*=e] { --dx: var(--reach); }
+  .photo-crop-handle::after { translate: calc(-1 * var(--dx)) calc(-1 * var(--dy)); }
+}
 .photo-adjust input[type=range] { display: block; width: 100%; accent-color: var(--voya-primary); }
 .photo-adjust .photo-actions { margin-top: 12px; }
 .photo-failure > div { flex: 1 1 220px; }

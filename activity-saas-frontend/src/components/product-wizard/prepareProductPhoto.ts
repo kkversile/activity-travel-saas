@@ -96,6 +96,53 @@ export function photoFrame(width: number, height: number, crop?: PhotoCrop) {
   };
 }
 
+export type CropHandle = 'move' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
+
+// dx and dy are measured in original image pixels from the start of the drag.
+export function adjustPhotoCrop(
+  width: number, height: number, start: PhotoCrop, handle: CropHandle, dx: number, dy: number,
+): PhotoCrop {
+  let { x, y, w, h } = photoFrame(width, height, start);
+  const maxZoom = maxPhotoZoom(width, height);
+  const ratio = PRODUCT_PHOTO_UPLOAD_MINIMUM.width / PRODUCT_PHOTO_UPLOAD_MINIMUM.height;
+  const baseWidth = Math.min(width, height * ratio);
+
+  if (handle === 'move') {
+    x += dx;
+    y += dy;
+  } else {
+    if (maxZoom <= 1) return start;
+    const horizontal = handle.includes('e') ? 1 : handle.includes('w') ? -1 : 0;
+    const vertical = handle.includes('s') ? 1 : handle.includes('n') ? -1 : 0;
+    // Fix the opposite corner, or the midpoint of the opposite edge.
+    const anchorX = x + (1 - horizontal) * w / 2;
+    const anchorY = y + (1 - vertical) * h / 2;
+    const available = (anchor: number, size: number, direction: number) =>
+      direction > 0 ? size - anchor : direction < 0 ? anchor : 2 * Math.min(anchor, size - anchor);
+    const maxWidth = Math.min(available(anchorX, width, horizontal), available(anchorY, height, vertical) * ratio);
+
+    // Project the pointer onto the fixed-aspect diagonal. Switching dominant
+    // axes mid-drag would jump between growing and shrinking the selection.
+    const delta = horizontal && vertical
+      ? (horizontal * dx * ratio + vertical * dy) * ratio / (ratio * ratio + 1)
+      : horizontal * dx + vertical * dy * ratio;
+    w = clamp(w + delta, baseWidth / maxZoom, maxWidth);
+    h = w / ratio;
+    x = anchorX - (1 - horizontal) * w / 2;
+    y = anchorY - (1 - vertical) * h / 2;
+  }
+
+  return {
+    x: width - w > 1e-6 ? clamp(x / (width - w) * 100, 0, 100) : 50,
+    y: height - h > 1e-6 ? clamp(y / (height - h) * 100, 0, 100) : 50,
+    zoom: clamp(baseWidth / w, 1, maxZoom),
+  };
+}
+
 export async function prepareProductPhoto(source: File, crop?: PhotoCrop) {
   const heic = /^image\/(?:heic|heif)(?:-sequence)?$/i.test(source.type) || /\.(?:heic|heif)$/i.test(source.name);
   if (!heic && !Object.hasOwn(EXTENSIONS, source.type)) {
