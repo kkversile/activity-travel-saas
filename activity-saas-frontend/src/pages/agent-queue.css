@@ -16,6 +16,7 @@
   opacity: 1;
 }
 .agent-queue-filters + .agent-records { margin-top: 16px; }
+.agent-queue-heading { margin: 0 0 12px; scroll-margin-top: 84px; }
 
 .agent-marketplace-shell .agent-queue-filters {
   display: flex;
@@ -30,12 +31,15 @@
 }
 .agent-marketplace-shell .agent-queue-filters .field:first-child { flex-basis: 220px; }
 
+html:has(.agent-marketplace-shell .agent-record-detail[open]) { overflow: hidden; scrollbar-gutter: stable; }
+
 .agent-record-detail {
   box-sizing: border-box;
   width: min(520px, calc(100% - 24px));
   max-height: calc(100% - 32px);
   padding: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--agent-line, #4c5e52);
   border-radius: 16px;
   background: var(--agent-panel, #1d2e26);
@@ -45,6 +49,15 @@
 .agent-record-detail-inner { padding: 18px; }
 .agent-record-detail-inner header { display: flex; gap: 10px; justify-content: space-between; align-items: center; }
 .agent-record-detail-inner h3 { margin: 0; color: inherit; overflow-wrap: anywhere; }
+.agent-record-detail-inner header p { margin: 5px 0 0; }
+.agent-record-detail.agent-booking-record { width: min(820px, calc(100% - 24px)); }
+.agent-booking-record .agent-record-detail-inner > header {
+  position: sticky;
+  top: -18px;
+  z-index: 2;
+  padding-block: 12px;
+  background: var(--agent-panel, #1d2e26);
+}
 .agent-record-detail-inner dl {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
@@ -60,14 +73,47 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .agent-record-detail[open] {
+    animation: agent-record-dialog-enter 220ms ease-out both;
+  }
+  .agent-record-detail[open]::backdrop {
+    animation: agent-record-backdrop 220ms ease-out both;
+  }
+  .agent-record-detail[data-closing] {
+    pointer-events: none;
+    animation: agent-record-dialog-exit 180ms ease-in both;
+  }
+  .agent-record-detail[data-closing]::backdrop {
+    animation: agent-record-backdrop-exit 180ms ease-in both;
+  }
   .agent-records tbody tr {
     animation: agent-record-enter 280ms ease-out both;
     animation-delay: var(--agent-record-delay, 0ms);
   }
-  .agent-record-detail[open] .agent-record-detail-inner > * {
+  .agent-record-detail[open]:not([data-closing]) .agent-record-detail-inner > :is(header, dl) {
     animation: agent-record-enter 280ms ease-out both;
   }
   .agent-record-detail[open] .agent-record-detail-inner > dl { animation-delay: 55ms; }
+}
+
+@keyframes agent-record-dialog-enter {
+  from { opacity: 0; transform: translateY(12px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes agent-record-backdrop {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes agent-record-dialog-exit {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(12px) scale(.985); }
+}
+
+@keyframes agent-record-backdrop-exit {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 @keyframes agent-record-enter {
@@ -75,7 +121,7 @@
   to { opacity: 1; transform: translateY(0); }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 850px) {
   .agent-marketplace-shell .agent-table-wrap.agent-records { overflow: visible; }
   .agent-marketplace-shell .agent-records .agent-table { display: block; min-width: 0; }
   .agent-records .agent-table thead {
@@ -109,6 +155,10 @@
   .agent-record-label { display: block; margin-bottom: 4px; color: var(--agent-muted, #c0c9be); font-size: .75rem; }
   .agent-record-actions-cell .agent-record-label { display: none; }
   .agent-record-pager { justify-content: flex-start; }
+}
+
+@media (max-width: 540px) {
+  .agent-record-detail.agent-booking-record { width: 100%; max-width: 100%; max-height: 100dvh; }
 }
 
 @media (max-width: 480px) {

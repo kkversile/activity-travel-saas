@@ -56,6 +56,7 @@ type ProductProps = {
   context: AgentSearchContext;
   onBack: () => void;
   onViewBookings?: () => void;
+  onSubmissionPending?: (pending: boolean) => void;
   canBook: boolean;
 };
 
@@ -76,7 +77,7 @@ function matchingOffer(offers: Offer[], previous: Offer) {
       offer.localStartTime === previous.localStartTime);
 }
 
-function AgentActivity({ productId, context, onBack, onViewBookings, canBook }: ProductProps) {
+function AgentActivity({ productId, context, onBack, onViewBookings, onSubmissionPending, canBook }: ProductProps) {
   const [request, setRequest] = useState<OfferRequest>({ context });
   const [loaded, setLoaded] = useState<{ request: OfferRequest; product: Product }>();
   const [failure, setFailure] = useState<{ request: OfferRequest; message: string }>();
@@ -220,7 +221,8 @@ function AgentActivity({ productId, context, onBack, onViewBookings, canBook }: 
     {activeOffer && current
       ? <BookingWizard key={offerKey(activeOffer) + ':' + JSON.stringify(request.context)}
         product={current} offer={activeOffer} context={request.context} pickupScope={pickupScope || activeOffer.ratePlanId} embedded
-        onDone={backToDetails} onViewBookings={onViewBookings} onSelectionLock={setCheckoutLocked} draftRef={draft} />
+        onDone={backToDetails} onViewBookings={onViewBookings} onSelectionLock={setCheckoutLocked}
+        onSubmissionPending={onSubmissionPending} draftRef={draft} />
       : <footer className="agent-drawer-footer"><span>Booking total</span>
         <strong>{refreshing && hasTravellers ? 'Refreshing quote…' : 'Unavailable'}</strong></footer>}
   </div>;

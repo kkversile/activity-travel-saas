@@ -81,6 +81,7 @@ describe('Agent checkout prices', () => {
     quoteFingerprint: 'quote', cancellationPolicyFingerprint: 'policy', contextFingerprint: 'context' };
   const previewButton = () => screen.getByRole('button', { name: 'Preview current price & policy' });
   const createButton = () => screen.getByRole('button', { name: 'Create booking' });
+  const enterCustomerName = () => fireEvent.change(screen.getByRole('textbox', { name: 'Customer name' }), { target: { value: 'Demo Guest' } });
 
   it('carries the same quote through Book this offer, guest entry, policy review and confirmation', async () => {
     const request = vi.spyOn(api, 'request').mockResolvedValueOnce(product).mockResolvedValueOnce(preview)
@@ -88,6 +89,7 @@ describe('Agent checkout prices', () => {
         economics: { promotion: offer.price.promotion } });
     render(<AgentProductView productId={product.id} context={context} canBook onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Book this offer' }));
+    enterCustomerName();
     expectDiscount();
     const names = screen.getAllByRole('textbox', { name: 'Full name' });
     fireEvent.change(names[0], { target: { value: 'Demo One' } });
@@ -122,6 +124,7 @@ describe('Agent checkout prices', () => {
     });
     render(<AgentProductView productId={product.id} context={context} canBook onBack={vi.fn()} />);
     fireEvent.click((await screen.findAllByRole('button', { name: 'Book this offer' }))[0]);
+    enterCustomerName();
     fireEvent.change(screen.getAllByRole('textbox', { name: 'Full name' })[0], { target: { value: 'Demo Guest' } });
     fireEvent.click(previewButton());
     fireEvent.click(await screen.findByRole('checkbox', { name: /reviewed and accept/ }));
@@ -159,6 +162,7 @@ describe('Agent checkout prices', () => {
     });
     render(<BookingWizard product={product} offer={offer} context={context} onDone={vi.fn()} />);
     expectDiscount();
+    enterCustomerName();
     fireEvent.click(previewButton());
     await screen.findByText('Ready to book');
     expect(screen.getByText('Total for 1 adult, 1 child')).toBeVisible();
@@ -181,6 +185,7 @@ describe('Agent checkout prices', () => {
       .mockResolvedValueOnce(withExtra).mockResolvedValueOnce({ publicCode: 'AG-200', status: 'CONFIRMED',
         amount: 317, currency: 'INR', economics: { promotion: { ...withExtra.price.promotion, name: 'Saved campaign' } } });
     render(<BookingWizard product={product} offer={offer} context={context} onDone={vi.fn()} />);
+    enterCustomerName();
     fireEvent.click(previewButton());
     const input = await screen.findByRole('spinbutton', { name: /Photo/ });
     fireEvent.change(input, { target: { value: '1' } });

@@ -11,18 +11,19 @@ afterEach(() => {
 
 const photo = { id: 'image', url: '/api/files/public/cover/content', kind: 'IMAGE' as const, description: 'Tea terraces' };
 const productName = 'Tea walk';
+const testServiceDate = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
 
 describe('Agent marketplace photos', () => {
   it('bounds a result image, shows a placeholder after errors and keeps the offer clickable', async () => {
     vi.spyOn(api, 'request').mockResolvedValue([]);
     const onView = vi.fn();
     const initial: AgentSearchState = {
-      destination: 'Munnar', serviceDate: '2026-12-15', travellers: [{ travellerType: 'ADULT', quantity: 2 }],
+      destination: 'Munnar', serviceDate: testServiceDate, travellers: [{ travellerType: 'ADULT', quantity: 2 }],
       category: '', query: '', subType: '', durationMin: '', durationMax: '', priceMin: '', priceMax: '',
       currency: '', bookingMode: '', pickupIncluded: '', minRating: '', privateShared: '', childSuitable: false, sort: 'RELEVANCE',
       results: { count: 2, products: [
         { id: 'p1', name: productName, coverMedia: photo, destination: { city: 'Munnar', state: 'Kerala' },
-          variants: [{ id: 'v1', name: 'Walk', offers: [{ ratePlanId: 'plan', serviceDate: '2026-12-15' }] }] },
+          variants: [{ id: 'v1', name: 'Walk', offers: [{ ratePlanId: 'plan', serviceDate: testServiceDate }] }] },
         { id: 'p2', name: 'Valley walk', coverMedia: null, destination: { city: 'Munnar', state: 'Kerala' }, variants: [] },
       ] },
     };
@@ -43,11 +44,11 @@ describe('Agent marketplace photos', () => {
     const product = {
       id: 'saved-walk', name: productName, coverMedia: photo, destination: { city: 'Munnar' },
       variants: [{ id: 'v1', name: 'Walk', offers: [{
-        ratePlanId: 'plan', serviceDate: '2026-12-15', price: { currency: 'INR', finalAmount: '270' },
+        ratePlanId: 'plan', serviceDate: testServiceDate, price: { currency: 'INR', finalAmount: '270' },
       }] }],
     };
     const initial: AgentSearchState = {
-      destination: '', query: '', serviceDate: '2026-12-15', travellers: [{ travellerType: 'ADULT', quantity: 2 }],
+      destination: '', query: '', serviceDate: testServiceDate, travellers: [{ travellerType: 'ADULT', quantity: 2 }],
       category: '', subType: '', durationMin: '', durationMax: '', priceMin: '', priceMax: '', currency: '',
       bookingMode: '', pickupIncluded: '', minRating: '', privateShared: '', childSuitable: false, sort: 'RELEVANCE',
       results: { count: 1, products: [product] },
@@ -86,7 +87,7 @@ describe('Agent marketplace photos', () => {
 });
 
 const catalogue: AgentSearchState = {
-  destination: '', query: '', serviceDate: '2027-01-01', travellers: [{ travellerType: 'ADULT', quantity: 2 }],
+  destination: '', query: '', serviceDate: testServiceDate, travellers: [{ travellerType: 'ADULT', quantity: 2 }],
   category: '', subType: '', durationMin: '', durationMax: '', priceMin: '', priceMax: '', currency: '',
   bookingMode: '', pickupIncluded: '', minRating: '', privateShared: '', childSuitable: false, sort: 'RELEVANCE',
   results: { count: 0, products: [] },
@@ -101,6 +102,31 @@ function listing(id: string, name: string, amount: number) {
     }] }],
   };
 }
+
+it('disables past service dates on the marketplace calendar', () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2027, 0, 8, 12));
+  vi.spyOn(api, 'request').mockResolvedValue([]);
+  render(<AgentMarketplace initial={{ ...catalogue, serviceDate: '2027-01-09' }} onView={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Service date' }));
+  const calendar = screen.getByRole('dialog', { name: 'Service date calendar' });
+  expect(calendar.querySelector('[data-day="2027-01-07"]')).toBeDisabled();
+  expect(calendar.querySelector('[data-day="2027-01-08"]')).toBeEnabled();
+});
+
+it('moves focus to the next shortcut after removing a Saved activity', async () => {
+  const storageKey = 'voya-agent-saved:focus-test';
+  localStorage.setItem(storageKey, JSON.stringify([{ id: 'one', name: 'First walk' }, { id: 'two', name: 'Second walk' }]));
+  vi.spyOn(api, 'request').mockResolvedValueOnce(['INR']).mockResolvedValue({ count: 0, products: [] });
+  render(<AgentMarketplace initial={catalogue} onView={vi.fn()} savedView savedKey="focus-test" />);
+  await screen.findAllByText('Check current dates and availability.');
+  fireEvent.click(screen.getByRole('button', { name: 'Remove from saved: First walk' }));
+  const next = screen.getByRole('button', { name: 'Remove from saved: Second walk' });
+  expect(next).toHaveFocus();
+  fireEvent.click(next);
+  expect(screen.getByRole('button', { name: 'Back to marketplace' })).toHaveFocus();
+  localStorage.removeItem(storageKey);
+});
 
 it('queries only valid marketplace fields and retains the search lock for a legacy category alias', async () => {
   const trail = listing('historic-walk', 'Historic walk', 400);

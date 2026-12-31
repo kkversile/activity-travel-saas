@@ -18,11 +18,15 @@ vi.mock('./lazyPages', () => ({
       onView('garden', { serviceDate: '2027-01-15', travellers: [{ travellerType: 'ADULT', quantity: 2 }] }, event.currentTarget);
     }}>View garden activity</button>
   </>,
-  AgentProductView: () => <h2 id="agent-activity-title">Garden activity</h2>,
+  AgentProductView: ({ onSubmissionPending }: { onSubmissionPending: (pending: boolean) => void }) => <>
+    <h2 id="agent-activity-title">Garden activity</h2>
+    <button type="button" onClick={() => onSubmissionPending(true)}>Start test submission</button>
+    <button type="button" onClick={() => onSubmissionPending(false)}>Resolve test submission</button>
+  </>,
   AgentDashboardPage: () => <p>Overview contents</p>,
   AgentBookings: () => null,
-  AgentFinancePage: () => null,
-  AgentReportsPage: () => null,
+  AgentFinancePage: () => <label>Finance query <input defaultValue="" /></label>,
+  AgentReportsPage: () => <label>Reports query <input defaultValue="" /></label>,
   AgentSettingsPage: () => null,
   PartnerSupportPage: () => null,
 }));
@@ -60,6 +64,59 @@ describe('Agent navigation and activity drawer', () => {
 
     expect(screen.getByRole('heading', { name: 'Overview', level: 1 })).toHaveFocus();
     expect(window.location.pathname).toBe(appPath(agentPaths.dashboard));
+  });
+
+  it('keeps the drawer and history entry while a booking request is in flight', async () => {
+    render(<AgentApp user={agent} logout={vi.fn()} onChangePassword={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View garden activity' }));
+    const drawer = screen.getByRole('dialog', { name: 'Garden activity' });
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Start test submission' }));
+
+    const close = within(drawer).getByRole('button', { name: 'Close activity' });
+    expect(close).toBeDisabled();
+    expect(within(drawer).getByRole('status')).toHaveTextContent('Booking submission in progress');
+    fireEvent.click(drawer);
+    fireEvent(drawer, new Event('cancel', { cancelable: true }));
+    expect(drawer).toHaveAttribute('open');
+    const beforeUnload = new Event('beforeunload', { cancelable: true });
+    fireEvent(window, beforeUnload);
+    expect(beforeUnload.defaultPrevented).toBe(true);
+
+    const push = vi.spyOn(window.history, 'pushState');
+    window.history.back();
+    await waitFor(() => expect(push).toHaveBeenCalledWith(
+      expect.objectContaining({ agentActivity: expect.objectContaining({ id: 'garden' }) }), '', expect.any(String),
+    ));
+    push.mockRestore();
+    expect(drawer).toHaveAttribute('open');
+
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Resolve test submission' }));
+    expect(close).toBeEnabled();
+    const afterResponse = new Event('beforeunload', { cancelable: true });
+    fireEvent(window, afterResponse);
+    expect(afterResponse.defaultPrevented).toBe(false);
+    fireEvent.click(close);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('preserves finance and reports inputs while hiding inactive routes', () => {
+    render(<AgentApp user={agent} logout={vi.fn()} onChangePassword={vi.fn()} />);
+    const nav = screen.getAllByRole('navigation', { name: 'Agent navigation' })[0]!;
+    const open = (name: string) => {
+      fireEvent.click(within(nav).getByRole('button', { name: 'More' }));
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Agent menu' })).getByRole('link', { name }));
+    };
+    open('Payments & commission');
+    const finance = screen.getByRole('textbox', { name: 'Finance query' });
+    fireEvent.change(finance, { target: { value: 'refund' } });
+    open('Reports');
+    expect(screen.queryByRole('textbox', { name: 'Finance query' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Reports query' }), { target: { value: 'garden' } });
+    open('Payments & commission');
+    expect(screen.getByRole('textbox', { name: 'Finance query' })).toBe(finance);
+    expect(finance).toHaveValue('refund');
+    open('Reports');
+    expect(screen.getByRole('textbox', { name: 'Reports query' })).toHaveValue('garden');
   });
 
   it('deep links and restores the shortlist without losing the underlying marketplace', async () => {

@@ -1,26 +1,37 @@
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import { bookingVisitLabel } from "../components/Ui";
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { api, type AgentBooking } from '../api';
 import './booking-payment.css';
 import AgentVoucherPanel from '../components/AgentVoucherPanel';
 import WeatherReschedulePanel from '../components/WeatherReschedulePanel';
 import AgentBookingReschedule from '../components/AgentBookingReschedule';
 import { Badge, ErrorBox, Field, Panel, money } from '../components/Ui';
-import { AgentQueue, AgentQueuePager } from './AgentQueue';
+import { AgentQueue, AgentQueuePager, AgentRecordDialog } from './AgentQueue';
 import { AgentBookingPayment, bookingLeadTraveller, bookingPartySize } from './agent-booking-records';
 
 const cancellable = ['CONFIRMED', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW'];
 const categories = ['CUSTOMER_REQUEST', 'DUPLICATE', 'OTHER'];
 type CancellationResult = Partial<AgentBooking> & { financialState: string; refund?: NonNullable<AgentBooking['cancellation']>['refund'] };
 const bookingStatuses = [
-  'NEW', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW', 'CONFIRMED', 'WEATHER_RESCHEDULING',
-  'REDEEMED', 'COMPLETED', 'CANCELLED', 'VENDOR_REJECTED', 'MANUAL_REJECTED', 'EXPIRED',
+  ['NEW', 'New'], ['PENDING', 'Pending'], ['PENDING_VENDOR_CONFIRMATION', 'Pending vendor confirmation'],
+  ['PENDING_MANUAL_REVIEW', 'Pending manual review'], ['CONFIRMED', 'Confirmed'],
+  ['WEATHER_RESCHEDULING', 'Weather rescheduling'], ['CUSTOMER_CHANGE_REQUESTED', 'Customer change requested'],
+  ['FULFILLED', 'Fulfilled'], ['REDEEMED', 'Redeemed'], ['COMPLETED', 'Completed'],
+  ['CANCELLED', 'Cancelled'], ['NO_SHOW', 'No show'], ['VENDOR_REJECTED', 'Vendor rejected'],
+  ['MANUAL_REJECTED', 'Manual rejected'], ['CONFIRMATION_EXPIRED', 'Expired'],
 ];
 const emptyFilters = { status: '', from: '', to: '', query: '' };
 const batchSize = 100;
 type BookingFilters = typeof emptyFilters;
 type BookingBatch = { rows: AgentBooking[]; next: number; complete: boolean };
+export type AgentBookingsViewState = {
+  filters: BookingFilters;
+  applied: BookingFilters;
+  page: number;
+  pageSize: number;
+  scannedBatches: number;
+};
 
 function productTitle(booking: AgentBooking) { return (booking.snapshot?.productSnapshot as any)?.productName || '—'; }
 function matchesBooking(row: AgentBooking, query: string) {
@@ -33,22 +44,29 @@ function saveCsv(rows: AgentBooking[]) {
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); const link = document.createElement('a'); link.href = url; link.download = 'agent-bookings.csv'; link.click(); URL.revokeObjectURL(url);
 }
 
-export default function AgentBookings({ canBook = false }: { canBook?: boolean }) {
+export default function AgentBookings({ canBook = false, viewState }: {
+  canBook?: boolean;
+  viewState?: RefObject<AgentBookingsViewState | null>;
+}) {
+  const [restored] = useState(() => viewState?.current);
   const [rows, setRows] = useState<AgentBooking[]>([]); const [selected, setSelected] = useState<AgentBooking | null>(null); const [preview, setPreview] = useState<any>(null); const [cancellationKey, setCancellationKey] = useState<string | null>(null);
   const [category, setCategory] = useState(categories[0]); const [reason, setReason] = useState(''); const [acknowledged, setAcknowledged] = useState(false);
-  const [filters, setFilters] = useState<BookingFilters>(emptyFilters);
-  const [applied, setApplied] = useState<BookingFilters>(emptyFilters);
-  const [page, setPage] = useState(1);
+  const [filters, setFilters] = useState<BookingFilters>(restored?.filters ?? emptyFilters);
+  const [applied, setApplied] = useState<BookingFilters>(restored?.applied ?? emptyFilters);
+  const [page, setPage] = useState(restored?.page ?? 1);
   const [count, setCount] = useState(0);
   const [incomplete, setIncomplete] = useState(false);
   const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ bookingId: string; message: string } | null>(null);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(restored?.pageSize ?? 10);
   const pending = useRef<AbortController>(null);
+  const pendingDetail = useRef<AbortController>(null);
+  const detailTrigger = useRef<HTMLButtonElement>(null);
+  const resultsHeading = useRef<HTMLHeadingElement>(null);
   const cache = useRef<BookingBatch>({ rows: [], next: 1, complete: false });
   const notice = feedback && feedback.bookingId === selected?.id ? feedback.message : '';
 
-  async function load({ requested = page, query = applied, size = pageSize, refresh = false, more = false } = {}) {
+  async function load({ requested = page, query = applied, size = pageSize, refresh = false, more = false, maxBatches = 3 } = {}) {
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
@@ -65,7 +83,7 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
       let matches = batch.rows.filter(row => matchesBooking(row, keyword));
       // The scoped listing returns an array without a total. Read a lookahead
       // batch for exact-page boundaries and keep searches bounded per action.
-      for (let read = 0; read < 3 && !batch.complete && (matches.length <= requested * size || (more && read === 0)); read += 1) {
+      for (let read = 0; read < maxBatches && !batch.complete && (matches.length <= requested * size || (more && read === 0)); read += 1) {
         params.set('page', String(batch.next));
         const result = await api.request<AgentBooking[]>(`/agent/bookings?${params}`, { signal: controller.signal });
         if (controller.signal.aborted) return;
@@ -90,9 +108,21 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
       if (!controller.signal.aborted) setLoading(false);
     }
   }
+  useLayoutEffect(() => {
+    if (viewState) viewState.current = {
+      filters, applied, page, pageSize,
+      scannedBatches: loading && viewState.current?.applied === applied
+        ? viewState.current.scannedBatches : cache.current.next - 1,
+    };
+  }, [filters, applied, page, pageSize, loading, viewState]);
   useEffect(() => {
-    void load({ requested: 1, refresh: true });
-    return () => pending.current?.abort();
+    // Recover a deep page by scanning up to the same number of batches the agent
+    // had already seen during this visit. New searches remain bounded per action.
+    void load({ refresh: true, maxBatches: Math.max(3, restored?.scannedBatches ?? 0) });
+    return () => {
+      pending.current?.abort();
+      pendingDetail.current?.abort();
+    };
   }, []);
   useEffect(() => {
     if (!selected || preview || !(selected.status === 'PENDING_VENDOR_CONFIRMATION' ||
@@ -110,15 +140,33 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
     }, 6000);
     return () => { active = false; window.clearInterval(timer); };
   }, [selected?.id, selected?.status, selected?.cancellation?.refund?.status, preview]);
-  function closeModal() { setSelected(null); setPreview(null); setCancellationKey(null); setFeedback(null); }
-  async function open(booking: AgentBooking) {
-    setSelected(booking); setError(''); setFeedback(null);
-    try {
-      const detail = await api.request<AgentBooking>(`/agent/bookings/${booking.id}`);
-      setSelected(current => current?.id === booking.id ? detail : current);
-    } catch (e) { setError((e as Error).message); }
+  function closeModal() {
+    pendingDetail.current?.abort();
+    setSelected(null); setPreview(null); setCancellationKey(null); setFeedback(null); setError('');
   }
-  async function openCancellation(booking: AgentBooking) { await open(booking); setPreview(null); setCancellationKey(crypto.randomUUID()); setCategory(categories[0]); setReason(''); setAcknowledged(false); try { setPreview(await api.request(`/agent/bookings/${booking.id}/cancellation/preview`, { method: 'POST' })); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } }
+  async function open(booking: AgentBooking, trigger: HTMLButtonElement, cancellation = false) {
+    pendingDetail.current?.abort();
+    const controller = new AbortController();
+    pendingDetail.current = controller;
+    detailTrigger.current = trigger;
+    setSelected(booking); setError(''); setFeedback(null); setPreview(null); setCancellationKey(null);
+    setCategory(categories[0]); setReason(''); setAcknowledged(false);
+    try {
+      const detail = await api.request<AgentBooking>(`/agent/bookings/${booking.id}`, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setSelected(current => current?.id === booking.id ? detail : current);
+      if (cancellation) {
+        const cancellationPreview = await api.request(`/agent/bookings/${booking.id}/cancellation/preview`, {
+          method: 'POST', signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        setCancellationKey(crypto.randomUUID());
+        setPreview(cancellationPreview);
+      }
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+    }
+  }
   async function cancelBooking() {
     if (!selected || !preview?.eligible || !cancellationKey || !acknowledged || !reason.trim()) return;
     setBusy(true); setError('');
@@ -158,7 +206,7 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
         onChange={event => setFilters({ ...filters, query: event.target.value })} placeholder="Reference or keyword" /></Field>
       <Field label="Status"><select value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}>
         <option value="">All statuses</option>
-        {bookingStatuses.map(status => <option key={status} value={status}>{status.replaceAll('_', ' ')}</option>)}
+        {bookingStatuses.map(([status, label]) => <option key={status} value={status}>{label}</option>)}
       </select></Field>
       <Field label="Service date from"><SharedDatePicker ariaLabel="Service date from" placeholder="Service date from" clearable
         value={filters.from} onChange={from => setFilters({ ...filters, from })} /></Field>
@@ -170,7 +218,8 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
       </div>
     </form></Panel>
     {error && !selected && <ErrorBox error={error} />}
-    <Panel title={loading ? 'Loading bookings…' : 'Booking list'}>
+    <Panel>
+      <h3 className="agent-queue-heading" ref={resultsHeading} tabIndex={-1}>{loading ? 'Loading bookings…' : 'Booking list'}</h3>
       <AgentQueue name="Booking list" rows={rows} rowKey={row => row.id} columns={[
         { label: 'Booking', render: row => <><span className="agent-mono">{row.publicCode || row.bookingCode}</span>
           {row.snapshot?.productSnapshot?.qaOnlyTestFixture && <small className="qa-fixture-tag">QA only</small>}</> },
@@ -183,19 +232,23 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
         { label: 'Status', render: row => <Badge value={row.status} /> },
         { label: 'Payment', render: row => <AgentBookingPayment booking={row} /> },
         { label: 'Actions', render: row => <div className="agent-row-actions">
-          <button className="btn small" onClick={() => void open(row)}>{row.status === 'WEATHER_RESCHEDULING' ? 'Weather options' : 'Details'}</button>
+          <button className="btn small" onClick={event => void open(row, event.currentTarget)}>{row.status === 'WEATHER_RESCHEDULING' ? 'Weather options' : 'Details'}</button>
           {canBook && cancellable.includes(row.status) && !row.cancellation && <button className="btn small"
-            onClick={() => void openCancellation(row)}>Cancel</button>}
+            onClick={event => void open(row, event.currentTarget, true)}>Cancel</button>}
         </div> },
       ]} />
       {!rows.length && !loading && !error && <div className="agent-empty">{incomplete
         ? 'No matches in the bookings scanned so far.' : 'No bookings match these filters.'}</div>}
-      <AgentQueuePager page={page} size={pageSize} count={count} incomplete={incomplete} busy={loading}
+      <AgentQueuePager page={page} size={pageSize} count={count} incomplete={incomplete} busy={loading} resultsHeading={resultsHeading}
         onPage={requested => void load({ requested })}
         onSize={size => { setPageSize(size); void load({ requested: 1, size }); }}
         onMore={() => void load({ more: true })} />
     </Panel>
-    {selected && <div className="modal-backdrop" onClick={closeModal}><div className="voucher-modal booking-detail" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}><div className="modal-head"><div><h3>{(selected.publicCode || selected.bookingCode)}</h3><p><Badge value={selected.status} /> · {selected.bookingMode?.replaceAll('_', ' ') || 'Legacy'} · {bookingVisitLabel(selected)}</p></div><button className="btn small" onClick={closeModal}>Close</button></div>{error && <ErrorBox error={error} />}{notice && <div className="alert success">{notice}</div>}<h4>{productTitle(selected)} · {(selected.snapshot?.variantSnapshot as any)?.name || ''}</h4>{selected.snapshot?.productSnapshot?.qaOnlyTestFixture && <div className="qa-fixture-notice" role="status"><strong>QA only · insurance unverified</strong><span>This booking used an explicitly marked demo document and temporary QA override.</span></div>}<p><b>Price:</b> {money(selected.amount || 0, selected.currency)}</p>{selected.weatherReschedule && <WeatherReschedulePanel key={selected.weatherReschedule.id} bookingId={selected.id} amount={Number(selected.amount)} currency={selected.currency} method={selected.paymentMethod} refundStatus={selected.cancellation?.refund?.status} offer={selected.weatherReschedule} canBook={canBook} onChanged={async (action) => {
+    {selected && <AgentRecordDialog title={selected.publicCode || selected.bookingCode}
+      detail={<p><Badge value={selected.status} /> · {selected.bookingMode?.replaceAll('_', ' ') || 'Legacy'} · {bookingVisitLabel(selected)}</p>}
+      className="agent-booking-record" returnFocusTo={detailTrigger.current} closeLabel="Close" closeDisabled={busy}
+      onClose={closeModal}>
+      {error && <ErrorBox error={error} />}{notice && <div className="alert success">{notice}</div>}<h4>{productTitle(selected)} · {(selected.snapshot?.variantSnapshot as any)?.name || ''}</h4>{selected.snapshot?.productSnapshot?.qaOnlyTestFixture && <div className="qa-fixture-notice" role="status"><strong>QA only · insurance unverified</strong><span>This booking used an explicitly marked demo document and temporary QA override.</span></div>}<p><b>Price:</b> {money(selected.amount || 0, selected.currency)}</p>{selected.weatherReschedule && <WeatherReschedulePanel key={selected.weatherReschedule.id} bookingId={selected.id} amount={Number(selected.amount)} currency={selected.currency} method={selected.paymentMethod} refundStatus={selected.cancellation?.refund?.status} offer={selected.weatherReschedule} canBook={canBook} onChanged={async (action) => {
       const updated = await api.request<AgentBooking>(`/agent/bookings/${selected.id}`);
       setSelected(current => current?.id === updated.id ? updated : current);
       setFeedback({
@@ -211,6 +264,7 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
       selected.cancellation.refund.status === 'FAILED' ? 'Refund needs Finance attention' : 'Automatic refund in progress'}</strong>
     <p>{money(selected.cancellation.refund.amount,selected.currency)} · Original payment · {selected.paymentMethod?.replaceAll('_',' ')}</p>
     {selected.cancellation.refund.externalReference && <small>Gateway reference {selected.cancellation.refund.externalReference}</small>}
-  </div>}<p role="status">Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}{selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}</p>{selected.cancellation.financialState === 'CANCELLED_NO_REFUND' && <p>No refund is due under the booked cancellation policy.</p>}</> : preview && <section><h4>Cancellation preview</h4>{preview.financialState === 'CANCELLED_PENDING_FINANCIAL' ? <p>Finance will review the refund entitlement after cancellation.</p> : <><p>Booking amount: {money(preview.bookingAmount ?? selected.amount ?? 0, preview.currency)}</p><p>Cancellation charge: {money(preview.cancellationCharge || 0, preview.currency)}</p><p>Expected refund: {money(preview.refundEntitlement || 0, preview.currency)}</p>{preview.financialState === 'CANCELLED_NO_REFUND' && <p role="status">No refund will be issued. The full booking amount is the cancellation charge.</p>}</>}{!preview.eligible && <p role="alert">Cancellation is unavailable: {(preview.reasonCodes || []).map((code: string) => code.replaceAll('_', ' ')).join(', ')}</p>}<label className="field"><span>Reason category</span><select value={category} onChange={(e) => setCategory(e.target.value)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label><label className="field"><span>Reason</span><textarea value={reason} onChange={(e) => setReason(e.target.value)} required /></label><label className="check-row"><input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} /> I understand the cancellation outcome.</label><button className="btn accent" disabled={busy || !preview.eligible || !acknowledged || !reason.trim()} onClick={() => void cancelBooking()}>{busy ? 'Cancelling…' : 'Confirm cancellation'}</button></section>}<h4>Travellers</h4>{selected.travellers.map((traveller, index) => <div key={index}>{traveller.fullName || `Traveller ${index + 1}`} · {traveller.travellerType}</div>)}<h4>Timeline</h4>{selected.timeline.map((event, index) => <div key={index} className="timeline-row"><b>{event.eventType}</b><span>{new Date(event.createdAt).toLocaleString()}</span></div>)}</div></div>}
+  </div>}<p role="status">Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}{selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}</p>{selected.cancellation.financialState === 'CANCELLED_NO_REFUND' && <p>No refund is due under the booked cancellation policy.</p>}</> : preview && <section><h4>Cancellation preview</h4>{preview.financialState === 'CANCELLED_PENDING_FINANCIAL' ? <p>Finance will review the refund entitlement after cancellation.</p> : <><p>Booking amount: {money(preview.bookingAmount ?? selected.amount ?? 0, preview.currency)}</p><p>Cancellation charge: {money(preview.cancellationCharge || 0, preview.currency)}</p><p>Expected refund: {money(preview.refundEntitlement || 0, preview.currency)}</p>{preview.financialState === 'CANCELLED_NO_REFUND' && <p role="status">No refund will be issued. The full booking amount is the cancellation charge.</p>}</>}{!preview.eligible && <p role="alert">Cancellation is unavailable: {(preview.reasonCodes || []).map((code: string) => code.replaceAll('_', ' ')).join(', ')}</p>}<label className="field"><span>Reason category</span><select value={category} onChange={(e) => setCategory(e.target.value)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label><label className="field"><span>Reason</span><textarea value={reason} onChange={(e) => setReason(e.target.value)} required /></label><label className="check-row"><input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} /> I understand the cancellation outcome.</label><button className="btn accent" disabled={busy || !preview.eligible || !acknowledged || !reason.trim()} onClick={() => void cancelBooking()}>{busy ? 'Cancelling…' : 'Confirm cancellation'}</button></section>}<h4>Travellers</h4>{selected.travellers.map((traveller, index) => <div key={index}>{traveller.fullName || `Traveller ${index + 1}`} · {traveller.travellerType}</div>)}<h4>Timeline</h4>{selected.timeline.map((event, index) => <div key={index} className="timeline-row"><b>{event.eventType}</b><span>{new Date(event.createdAt).toLocaleString()}</span></div>)}
+    </AgentRecordDialog>}
   </div>;
 }

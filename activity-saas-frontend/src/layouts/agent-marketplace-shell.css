@@ -148,6 +148,18 @@ html:has(.agent-marketplace-shell :is(.agent-menu-dialog,.agent-activity-dialog)
   color:var(--agent-ink);
   font-size:24px;
 }
+.agent-marketplace-shell .agent-activity-pending {
+  position:absolute;
+  z-index:4;
+  inset:max(10px,env(safe-area-inset-top)) 68px auto max(12px,env(safe-area-inset-left));
+  margin:0;
+  padding:8px 10px;
+  border:1px solid var(--agent-line);
+  border-radius:8px;
+  background:var(--agent-panel);
+  color:var(--agent-ink);
+  font-size:.85rem;
+}
 .agent-marketplace-shell .agent-activity-dialog .agent-product-layout { grid-template-columns:minmax(0,1fr); }
 .agent-marketplace-shell .agent-activity-dialog :is(.agent-product-layout > *, .form-grid > *) { min-width:0; overflow-wrap:anywhere; }
 .agent-menu-dialog header { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:10px; }

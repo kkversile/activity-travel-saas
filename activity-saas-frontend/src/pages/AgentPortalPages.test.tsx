@@ -32,13 +32,68 @@ it('joins report details by exact booking reference even when the visible range 
     ] as never;
     return [] as never;
   });
-  render(<AgentReportsPage />);
+  const report = render(<AgentReportsPage />);
   fireEvent.click(await screen.findByRole('button', { name: 'View details' }));
   const dialog = within(await screen.findByRole('dialog', { name: 'VY-RESERVED' }));
   expect(await dialog.findByText('Actual Lead')).toBeVisible();
   expect(dialog.getByText('Small group')).toBeVisible();
   expect(dialog.getByText('CAPTURED')).toBeVisible();
   expect(request.mock.calls.some(([path]) => path.includes('q=VY-RESERVED'))).toBe(true);
+  report.rerender(<AgentReportsPage active={false} />);
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
+it('searches lead and non-lead travellers across scoped booking pages without matching unrelated records', async () => {
+  const other = { ...booking, id: 'other', bookingCode: 'VY-OTHER', travellers: [{ fullName: 'Unrelated name' }] };
+  const rows = [booking, other].map(row => ({
+    ...row, travellers: undefined, snapshot: undefined, createdAt: '2026-03-14T16:00:00Z',
+    operationalSnapshot: { productSnapshot: row.snapshot!.productSnapshot },
+  }));
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path.startsWith('/agent/reports')) return {
+      rows, totalBookings: rows.length, byStatus: { CONFIRMED: rows.length }, byCurrency: {},
+    } as never;
+    const params = new URL(path, 'http://voya.test').searchParams;
+    if (params.get('page') === '1') return Array.from({ length: 100 }, (_, index) => ({
+      ...booking, id: 'unrelated-' + index, bookingCode: 'VY-UNRELATED-' + index,
+    })) as never;
+    if (params.get('page') === '2') return [booking, other] as never;
+    return [] as never;
+  });
+
+  render(<AgentReportsPage />);
+  expect(await screen.findByText('VY-OTHER')).toBeVisible();
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search booking, activity or traveller' }), { target: { value: 'Second traveller' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Status' }), { target: { value: 'CONFIRMED' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+
+  const table = within(await screen.findByRole('table', { name: 'Report bookings' }));
+  expect(await table.findByText('Actual Lead')).toBeVisible();
+  expect(table.getByText('VY-RESERVED')).toBeVisible();
+  expect(table.queryByText('VY-OTHER')).not.toBeInTheDocument();
+  expect(table.queryByText(/VY-UNRELATED/)).not.toBeInTheDocument();
+  const pages = request.mock.calls.map(([path]) => new URL(path, 'http://voya.test')).filter(url => url.searchParams.has('page'));
+  expect(pages.map(url => url.searchParams.get('page'))).toEqual(['1', '2']);
+  expect(pages.every(url => url.searchParams.get('status') === 'CONFIRMED'
+    && url.searchParams.get('from') === '2026-03-15' && url.searchParams.get('to') === '2026-03-15')).toBe(true);
+});
+
+it('discloses incomplete traveller search instead of implying no matching guests exist', async () => {
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path.startsWith('/agent/reports')) return {
+      totalBookings: 1, byCurrency: {}, byStatus: { CONFIRMED: 1 }, rows: [{
+        ...booking, travellers: undefined, createdAt: '2026-03-14T16:00:00Z',
+        operationalSnapshot: { productSnapshot: booking.snapshot!.productSnapshot },
+      }],
+    } as never;
+    if (path.includes('page=1')) throw new Error('Booking history unavailable');
+    return [] as never;
+  });
+  render(<AgentReportsPage />);
+  await screen.findByText('VY-RESERVED');
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search booking, activity or traveller' }), { target: { value: 'Actual Lead' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+  expect(await screen.findByText('Some booking records were unavailable. Traveller search may omit matches.')).toBeVisible();
 });
 
 it('shows recorded booked commission by currency and verifies wallet booking references', async () => {
@@ -62,4 +117,34 @@ it('shows recorded booked commission by currency and verifies wallet booking ref
   fireEvent.click(screen.getByRole('button', { name: 'View details' }));
   const dialog = within(await screen.findByRole('dialog', { name: 'AG-999' }));
   expect(await dialog.findByText('Morning walk')).toBeVisible();
+});
+
+it('keeps each finance view’s filters and current page when switching tabs', async () => {
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/agent/dashboard') return { monthToDate: {} } as never;
+    if (path === '/agent/finance') return { profile: null, ledger: [] } as never;
+    if (path === '/agent/payment-history') return [{
+      id: 'test-order', title: 'Morning walk', amount: '100', events: Array.from({ length: 11 }, (_, index) => ({
+        reference: 'event-' + index, state: 'CAPTURED', method: 'UPI', amount: '100', createdAt: '2026-03-14T16:00:00Z',
+      })),
+    }] as never;
+    return [] as never;
+  });
+  render(<AgentFinancePage />);
+  const paymentSearch = await screen.findByRole('searchbox', { name: 'Search payment or booking' });
+  fireEvent.change(paymentSearch, { target: { value: 'Morning' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Page 2' }));
+  expect(screen.getByText('event-10')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Wallet activity' }));
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search wallet' }), { target: { value: 'AG-999' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Payment history' }));
+  expect(screen.getByRole('searchbox', { name: 'Search payment or booking' })).toHaveValue('Morning');
+  expect(screen.getByRole('button', { name: 'Page 2' })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByText('event-10')).toBeVisible();
+  expect(request.mock.calls.filter(([path]) => path === '/agent/payment-history')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Wallet activity' }));
+  expect(screen.getByRole('searchbox', { name: 'Search wallet' })).toHaveValue('AG-999');
 });

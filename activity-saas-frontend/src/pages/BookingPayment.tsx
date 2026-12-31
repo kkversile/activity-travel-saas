@@ -1,5 +1,5 @@
 import { useAppUpdateBlock } from '../updates/updateBlockers';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { Badge, ErrorBox, Field, money, Panel } from '../components/Ui';
 import { AgentQueue, AgentQueueDetail, AgentQueuePager } from './AgentQueue';
@@ -245,7 +245,7 @@ function postedPaymentTotals(entries: PaymentEntry[]) {
   return totals;
 }
 
-export function PaymentHistory() {
+export function PaymentHistory({ active = true }: { active?: boolean } = {}) {
   const [rows, setRows] = useState<Payment[] | null>(null);
   const [error, setError] = useState('');
   const [draft, setDraft] = useState(emptyPaymentFilters);
@@ -253,6 +253,9 @@ export function PaymentHistory() {
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(10);
   const [selection, setSelection] = useState<PaymentEntry | null>(null);
+  const resultsHeading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => { if (!active) setSelection(null); }, [active]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -300,6 +303,7 @@ export function PaymentHistory() {
       <article><small>Refunds issued</small><strong>{money(totals.refunded / 100, 'INR')}</strong>
         <span>{totals.incomplete ? 'Some posted amounts were unavailable' : 'Posted test refunds in this view'}</span></article>
     </div>}
+    <h3 ref={resultsHeading} tabIndex={-1}>Payment transactions</h3>
     {rows && !filtered.length && <p className="agent-empty">No payment transactions match these filters.</p>}
     <AgentQueue name="Payment transactions" rows={filtered.slice((page - 1) * size, page * size)}
       rowKey={({ row, event }) => row.id + ':' + event.reference + ':' + event.state}
@@ -311,9 +315,9 @@ export function PaymentHistory() {
         { label: 'Status', render: ({ event }) => <><Badge value={event.state} /><small>Test</small></> },
         { label: 'Actions', render: entry => <button type="button" className="btn small" onClick={() => setSelection(entry)}>View details</button> },
       ]} />
-    <AgentQueuePager page={page} size={size} count={filtered.length} onPage={setPage}
+    <AgentQueuePager page={page} size={size} count={filtered.length} onPage={setPage} resultsHeading={resultsHeading}
       onSize={next => { setSize(next); setPage(1); }} />
-    {selection && <AgentQueueDetail title={selection.event.reference} onClose={() => setSelection(null)} fields={[
+    {active && selection && <AgentQueueDetail title={selection.event.reference} onClose={() => setSelection(null)} fields={[
       ['Booking', selection.row.code || 'No booking'], ['Activity', selection.row.title],
       ['Transaction date', paymentDate(selection.event.createdAt) + ' UTC'], ['Method', paymentLabel(selection.event.method)],
       ['Status', <Badge value={selection.event.state} />], ['Amount', paymentAmount(selection)], ['Gateway', 'Test'],

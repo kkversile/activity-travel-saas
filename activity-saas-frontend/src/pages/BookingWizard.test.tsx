@@ -1,10 +1,15 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api';
 import BookingWizard from './BookingWizard';
 import AgentProductView from './AgentProductView';
 
 afterEach(() => vi.restoreAllMocks());
+
+function enterCustomerName() {
+  fireEvent.change(screen.getByRole('textbox', { name: 'Customer name' }), { target: { value: 'Anne Guest' } });
+}
+
 it('refreshes the open-dated allowance when another checkout buys the last ticket', async () => {
   const available = {
     eligible: true, openDatedTicketsLeft: 1, price: { finalAmount: 100, currency: 'INR' },
@@ -17,6 +22,7 @@ it('refreshes the open-dated allowance when another checkout buys the last ticke
     .mockResolvedValueOnce({ ...available, eligible: false, openDatedTicketsLeft: 0, gates: [{ status: 'FAIL', code, message }] });
   render(<BookingWizard product={{ name: 'Munnar Tea Garden' }} offer={{ ratePlanId: 'plan', openDated: true }}
     context={{ serviceDate: '2026-12-17', travellers: [{ travellerType: 'ADULT', quantity: 1 }] }} onDone={vi.fn()} />);
+  enterCustomerName();
   fireEvent.click(screen.getByRole('button', { name: 'Preview current price & policy' }));
   expect(await screen.findByText('1 open-dated ticket left to buy today.')).toBeVisible();
   fireEvent.click(screen.getByRole('checkbox', { name: 'I have reviewed and accept the cancellation policy.' }));
@@ -31,6 +37,7 @@ describe('Booking confirmation references', () => {
   it.each([['AG-26110012', 'AG-26110012'], [null, 'VY-INTERNAL']])('shows the public booking reference when available (%s)', async (publicCode, displayed) => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => (path.endsWith('/preview') ? { eligible: true, price: { finalAmount: 2000, currency: 'INR' }, cancellationPolicy: [], quoteFingerprint: 'quote', cancellationPolicyFingerprint: 'policy', contextFingerprint: 'context' } : { status: 'CONFIRMED', bookingCode: 'VY-INTERNAL', publicCode }) as never);
     render(<BookingWizard product={{ name: 'Madurai Heritage Walk' }} offer={{ ratePlanId: 'plan', sessionId: 'session', price: { finalAmount: 2000 } }} context={{ serviceDate: '2026-11-15', travellers: [{ travellerType: 'ADULT', quantity: 1 }] }} onDone={vi.fn()} />);
+    enterCustomerName();
     fireEvent.click(screen.getByRole('button', { name: 'Preview current price & policy' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'I have reviewed and accept the cancellation policy.' }));
     fireEvent.click(screen.getByRole('button', { name: 'Create booking' }));
@@ -82,6 +89,10 @@ it('sends the pickup PIN and invalidates the quote when the address changes', as
   fireEvent.click(preview);
   const postalCode = await screen.findByRole('textbox', { name: /^Pickup PIN code/ });
   expect(screen.queryByRole('combobox', { name: 'Pickup area' })).not.toBeInTheDocument();
+  enterCustomerName();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Pickup address *' }), { target: { value: 'Visitor Centre' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Pickup landmark *' }), { target: { value: 'East gate' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Pickup phone *' }), { target: { value: '9876543210' } });
   fireEvent.change(postalCode, { target: { value: '685561' } });
   fireEvent.click(preview);
   expect(await screen.findByText('Ready to book')).toBeInTheDocument();
@@ -135,6 +146,7 @@ it('keeps the adult lead and compatible inputs when a mixed party changes sessio
   render(<AgentProductView productId={walk.id} context={{ serviceDate: '2027-01-02', travellers: mixedParty }}
     canBook onBack={vi.fn()} />);
   fireEvent.click((await screen.findAllByRole('button', { name: 'Book this offer' }))[0]);
+  enterCustomerName();
   const preview = () => screen.getByRole('button', { name: 'Preview current price & policy' });
   fireEvent.click(preview());
   fireEvent.change(await screen.findByRole('combobox', { name: /Pickup area/ }), { target: { value: 'DISTANT' } });
@@ -173,4 +185,87 @@ it('keeps the adult lead and compatible inputs when a mixed party changes sessio
       { travellerType: 'CHILD', fullName: 'Child guest', isLead: false, answers: { personal_food: 'No nuts' } },
     ],
   });
+});
+
+it('shows a quote but keeps payment blocked until required customer and activity fields pass validation', async () => {
+  const quote = {
+    eligible: true, price: { finalAmount: 1000, currency: 'INR' }, paymentProvider: 'TEST',
+    cancellationPolicy: [], quoteFingerprint: 'quote', cancellationPolicyFingerprint: 'policy', contextFingerprint: 'context',
+    questions: [
+      { code: 'traveller_name', label: 'Guest name', type: 'TEXT', appliesPerTraveller: true, required: true },
+      { code: 'guest_age', label: 'Guest age', type: 'NUMBER', appliesPerTraveller: true, required: true },
+      { code: 'lead_name', label: 'Lead name', type: 'TEXT', appliesPerTraveller: false, required: true },
+      { code: 'pickup_hotel', label: 'Pickup hotel', type: 'TEXT', appliesPerTraveller: false, required: true },
+      { code: 'snorkel_rental', label: 'Rent snorkel', type: 'BOOLEAN', appliesPerTraveller: false, required: true },
+      { code: 'toys', label: 'Number of toys', type: 'NUMBER', appliesPerTraveller: false, required: true },
+    ],
+  };
+  const request = vi.spyOn(api, 'request').mockResolvedValue(quote);
+  render(<BookingWizard product={{ name: 'Garden tour' }} offer={{ ratePlanId: 'plan', sessionId: 'slot' }}
+    context={{ serviceDate: '2027-01-02', travellers: [{ travellerType: 'ADULT', quantity: 1 }] }}
+    onDone={vi.fn()} />);
+  const name = screen.getByRole('textbox', { name: 'Customer name' });
+  const email = screen.getByRole('textbox', { name: /^Customer email/ });
+  expect(name).toHaveValue('');
+  expect(email).toHaveValue('');
+  const preview = screen.getByRole('button', { name: 'Preview current price & policy' });
+  fireEvent.click(preview);
+  expect(await screen.findByText('Complete booking details')).toBeVisible();
+  expect(screen.getByText('Lead name is required.')).toBeVisible();
+  expect(screen.getByText('Pickup hotel is required.')).toBeVisible();
+  fireEvent.click(screen.getByRole('checkbox', { name: /reviewed and accept/ }));
+  expect(screen.getByRole('button', { name: 'Proceed to payment' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Go to payment' })).toBeDisabled();
+  enterCustomerName();
+  fireEvent.change(email, { target: { value: 'invalid' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Full name' }), { target: { value: 'Anne Guest' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Age' }), { target: { value: '29' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Lead name *' }), { target: { value: 'Anne Guest' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Pickup hotel *' }), { target: { value: 'Green Hotel' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Rent snorkel *' }), { target: { value: 'No' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Number of toys *' }), { target: { value: '0' } });
+  expect(screen.queryByRole('button', { name: 'Proceed to payment' })).not.toBeInTheDocument();
+  fireEvent.click(preview);
+  expect(await screen.findByText('Enter a valid customer email.')).toBeVisible();
+  fireEvent.click(screen.getByRole('checkbox', { name: /reviewed and accept/ }));
+  expect(screen.getByRole('button', { name: 'Proceed to payment' })).toBeDisabled();
+  fireEvent.change(email, { target: { value: 'anne@example.com' } });
+  expect(screen.getByText('Ready to book')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Proceed to payment' })).toBeEnabled();
+  expect(request.mock.calls.map(([path]) => path)).toEqual(['/agent/bookings/preview', '/agent/bookings/preview']);
+});
+
+it('keeps one submission pending until its result is rendered and ignores a rapid repeat', async () => {
+  let complete!: (result: { publicCode: string; status: string }) => void;
+  const result = new Promise<{ publicCode: string; status: string }>(resolve => { complete = resolve; });
+  const signal = vi.fn();
+  const request = vi.spyOn(api, 'request')
+    .mockResolvedValueOnce(walk)
+    .mockResolvedValueOnce({
+      eligible: true, cancellationPolicy: [], price: { finalAmount: 1000, currency: 'INR' },
+      quoteFingerprint: 'quote', cancellationPolicyFingerprint: 'policy', contextFingerprint: 'context',
+    })
+    .mockImplementationOnce(async () => {
+      expect(signal.mock.calls).toEqual([[true]]);
+      return result as never;
+    });
+  render(<AgentProductView productId={walk.id} context={{ serviceDate: '2027-01-02', travellers: mixedParty }}
+    canBook onBack={vi.fn()} onSubmissionPending={signal} />);
+  fireEvent.click((await screen.findAllByRole('button', { name: 'Book this offer' }))[0]);
+  enterCustomerName();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview current price & policy' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: /reviewed and accept/ }));
+  expect(signal).not.toHaveBeenCalled();
+  const create = screen.getByRole('button', { name: 'Create booking' });
+  act(() => { fireEvent.click(create); fireEvent.click(create); });
+  expect(signal.mock.calls).toEqual([[true]]);
+  expect(screen.getByRole('textbox', { name: 'Customer name' })).toBeDisabled();
+  expect(create).toBeDisabled();
+  expect(request.mock.calls.filter(([path]) => path === '/agent/bookings')).toHaveLength(1);
+  expect(JSON.parse(String(request.mock.lastCall?.[1]?.body))).toMatchObject({ customerName: 'Anne Guest' });
+  expect(JSON.parse(String(request.mock.lastCall?.[1]?.body))).not.toHaveProperty('customerEmail');
+  await act(async () => { complete({ publicCode: 'AG-OK', status: 'CONFIRMED' }); await result; });
+  expect(signal.mock.calls).toEqual([[true], [false]]);
+  expect(screen.getByRole('heading', { name: 'Booking created' })).toHaveFocus();
+  expect(screen.getByText(/Tea Garden Walk · 02 Jan 2027 · 21:30/)).toBeVisible();
 });

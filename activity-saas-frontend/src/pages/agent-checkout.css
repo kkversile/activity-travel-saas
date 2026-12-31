@@ -80,6 +80,20 @@
   padding-inline-start: 19px;
 }
 
+.agent-checkout-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.agent-checkout-issues {
+  margin: 0;
+  padding-inline-start: 19px;
+}
+
 .agent-drawer-stage .agent-activity-offer {
   display: grid;
   gap: 3px;

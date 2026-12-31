@@ -48,8 +48,46 @@ const emptyQueueFilters = { query: '', status: '', from: '', to: '' };
 const labelDate = (value?: string) => value ? shortDate(value) : '—';
 const reportProduct = (row: ReportRow) => row.operationalSnapshot?.productSnapshot?.productName || '—';
 const reportCurrency = (row: ReportRow) => row.economicsSnapshot?.currency || row.currency;
+const reportBookingPageSize = 100;
+type ReportTravellerLookup = { bookings: ReadonlyMap<string, AgentBooking>; incomplete: boolean };
 
-export function AgentFinancePage() {
+function matchingReportText(row: ReportRow, keyword: string) {
+  return [row.bookingCode, reportProduct(row), row.customerName]
+    .some(value => value?.toLowerCase().includes(keyword));
+}
+
+async function lookupReportTravellers(rows: ReportRow[], status: string, signal: AbortSignal): Promise<ReportTravellerLookup> {
+  const pendingCodes = new Set(rows.map(row => row.bookingCode));
+  const bookings = new Map<string, AgentBooking>();
+  if (!pendingCodes.size) return { bookings, incomplete: false };
+
+  // Reports filter by creation date, while the booking list filters by service date.
+  const serviceDates = rows.map(row => row.serviceDate?.slice(0, 10)).filter(Boolean).sort();
+  const query = new URLSearchParams({ limit: String(reportBookingPageSize) });
+  if (status) query.set('status', status);
+  if (serviceDates.length === rows.length) {
+    query.set('from', serviceDates[0]);
+    query.set('to', serviceDates.at(-1)!);
+  }
+
+  try {
+    for (let page = 1; pendingCodes.size; page += 1) {
+      query.set('page', String(page));
+      const records = await api.request<AgentBooking[]>('/agent/bookings?' + query, { signal });
+      if (signal.aborted) break;
+      for (const booking of records) {
+        if (pendingCodes.delete(booking.bookingCode)) bookings.set(booking.bookingCode, booking);
+      }
+      if (records.length < reportBookingPageSize) break;
+    }
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    // Keep directly matching report rows and anything already verified.
+  }
+  return { bookings, incomplete: pendingCodes.size > 0 };
+}
+
+export function AgentFinancePage({ active = true }: { active?: boolean } = {}) {
   const [data, setData] = useState<FinanceData | null>(null);
   const [error, setError] = useState('');
   const [walletPage, setWalletPage] = useState(1);
@@ -58,10 +96,12 @@ export function AgentFinancePage() {
   const [filters, setFilters] = useState(emptyQueueFilters);
   const [selection, setSelection] = useState<LedgerRow | null>(null);
   const [financeView, setFinanceView] = useState<'payments' | 'wallet'>('payments');
+  const walletHeading = useRef<HTMLHeadingElement>(null);
   const [commission, setCommission] = useState<DashboardData['monthToDate'] | null>(null);
   const ledgerBookingCode = selection?.reference?.trim();
   const ledgerBooking = useAgentBookingReference(ledgerBookingCode && /^(AG|VY|WB)-[A-Z0-9-]+$/i.test(ledgerBookingCode)
     ? ledgerBookingCode : undefined);
+  useEffect(() => { if (!active || financeView !== 'wallet') setSelection(null); }, [active, financeView]);
   useEffect(() => {
     const controller = new AbortController();
     void api.request<FinanceData>('/agent/finance', { signal: controller.signal }).then(result => {
@@ -106,7 +146,10 @@ export function AgentFinancePage() {
       <button type="button" className="btn" aria-pressed={financeView === 'payments'} onClick={() => setFinanceView('payments')}>Payment history</button>
       <button type="button" className="btn" aria-pressed={financeView === 'wallet'} onClick={() => setFinanceView('wallet')}>Wallet activity</button>
     </div>
-    {financeView === 'payments' ? <PaymentHistory /> : <Panel title="Wallet activity">
+    <div hidden={financeView !== 'payments'}>
+      <PaymentHistory active={active && financeView === 'payments'} />
+    </div>
+    {financeView === 'wallet' && <Panel title="Wallet activity">
       <p className="agent-history-scope">Shows up to 100 recent wallet entries. Date filters use UTC.</p>
       <form className="agent-queue-filters" onSubmit={event => { event.preventDefault(); setFilters(draft); setWalletPage(1); }}>
         <Field label="Search wallet"><input type="search" value={draft.query}
@@ -125,6 +168,7 @@ export function AgentFinancePage() {
           }}>Clear</button>
         </div>
       </form>
+      <h3 ref={walletHeading} tabIndex={-1}>Wallet entries</h3>
       <AgentQueue name="Wallet entries" rows={wallet.slice(walletStart, walletStart + walletSize)} rowKey={row => row.id} columns={[
         { label: 'Reference', render: row => <span className="agent-mono">{row.reference || '—'}</span> },
         { label: 'Date', render: row => walletDate.format(new Date(row.createdAt)) },
@@ -135,9 +179,9 @@ export function AgentFinancePage() {
         { label: 'Actions', render: row => <button type="button" className="btn small" onClick={() => setSelection(row)}>View details</button> },
       ]} />
       {!wallet.length && <p className="agent-empty">No wallet entries match these filters.</p>}
-      <AgentQueuePager page={walletPage} size={walletSize} count={wallet.length} onPage={setWalletPage}
+      <AgentQueuePager page={walletPage} size={walletSize} count={wallet.length} onPage={setWalletPage} resultsHeading={walletHeading}
         onSize={size => { setWalletSize(size); setWalletPage(1); }} />
-      {selection && <AgentQueueDetail title={selection.reference || 'Wallet entry'} onClose={() => setSelection(null)} fields={[
+      {active && selection && <AgentQueueDetail title={selection.reference || 'Wallet entry'} onClose={() => setSelection(null)} fields={[
         ['Entry type', roleName(selection.entryType)], ['Date', walletDate.format(new Date(selection.createdAt)) + ' UTC'],
         ['Method', selection.paymentMethod ? roleName(selection.paymentMethod) : '—'],
         ['Amount', money(selection.amount, 'INR')], ['Balance after', money(selection.balanceAfter, 'INR')],
@@ -156,7 +200,7 @@ function initialReportFilters() {
   return { ...emptyQueueFilters, from: localDateValue(new Date(now.getFullYear(), now.getMonth(), 1)), to: localDateValue(now) };
 }
 
-export function AgentReportsPage() {
+export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
   const [draft, setDraft] = useState(initialReportFilters);
   const [filters, setFilters] = useState(draft);
   const [data, setData] = useState<ReportData | null>(null);
@@ -165,9 +209,12 @@ export function AgentReportsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [selection, setSelection] = useState<ReportRow | null>(null);
+  const [travellerLookup, setTravellerLookup] = useState<ReportTravellerLookup>();
   const [recordLookup, setRecordLookup] = useState<{ range: string; bookings: ReadonlyMap<string, AgentBooking> }>();
   const selectedBooking = useAgentBookingReference(selection?.bookingCode);
   const request = useRef<AbortController>(null);
+  const resultsHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { if (!active) setSelection(null); }, [active]);
 
   async function load(next = draft) {
     request.current?.abort();
@@ -182,8 +229,13 @@ export function AgentReportsPage() {
       const result = await api.request<ReportData>(query.size ? '/agent/reports?' + query : '/agent/reports',
         { signal: controller.signal });
       if (controller.signal.aborted) return;
+      const term = next.query.trim().toLowerCase();
+      const travellers = term ? await lookupReportTravellers(result.rows.filter(row =>
+        (!next.status || row.status === next.status) && !matchingReportText(row, term)), next.status, controller.signal) : undefined;
+      if (controller.signal.aborted) return;
       setData(result);
       setFilters(next);
+      setTravellerLookup(travellers);
       setPage(1);
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
@@ -199,14 +251,21 @@ export function AgentReportsPage() {
 
   const keyword = filters.query.trim().toLowerCase();
   const statusOptions = [...new Set([...Object.keys(data?.byStatus ?? {}), draft.status])].filter(Boolean);
-  const rows = (data?.rows || []).filter(row => (!filters.status || row.status === filters.status)
-    && (!keyword || [row.bookingCode, reportProduct(row), row.customerName].some(value => value?.toLowerCase().includes(keyword))));
+  const rows = (data?.rows || []).filter(row => {
+    if (filters.status && row.status !== filters.status) return false;
+    if (!keyword || matchingReportText(row, keyword)) return true;
+    const booking = travellerLookup?.bookings.get(row.bookingCode);
+    return [booking?.publicCode, ...(booking?.travellers ?? []).map(guest => guest.fullName)]
+      .some(value => typeof value === 'string' && value.toLowerCase().includes(keyword));
+  });
   const visibleRows = rows.slice((page - 1) * pageSize, page * pageSize);
-  const visibleDates = visibleRows.map(row => row.serviceDate?.slice(0, 10)).filter(Boolean).sort();
+  const visibleDates = visibleRows.filter(row => !travellerLookup?.bookings.has(row.bookingCode))
+    .map(row => row.serviceDate?.slice(0, 10)).filter(Boolean).sort();
   const visibleRange = visibleDates.length
     ? new URLSearchParams({ from: visibleDates[0], to: visibleDates.at(-1)!, limit: '100' }).toString()
     : '';
   const recordDetails = recordLookup?.range === visibleRange ? recordLookup.bookings : undefined;
+  const reportBooking = (bookingCode: string) => travellerLookup?.bookings.get(bookingCode) ?? recordDetails?.get(bookingCode);
   useEffect(() => {
     if (!visibleRange) return;
     const controller = new AbortController();
@@ -221,7 +280,7 @@ export function AgentReportsPage() {
       .catch(() => { /* Keep the report available without optional record fields. */ });
     return () => controller.abort();
   }, [visibleRange]);
-  const selectionRecord = selectedBooking?.booking ?? (selection ? recordDetails?.get(selection.bookingCode) : undefined);
+  const selectionRecord = selectedBooking?.booking ?? (selection ? reportBooking(selection.bookingCode) : undefined);
   const filtered = Boolean(filters.status || keyword);
   const summary = filtered ? rows.reduce<Pick<ReportData, 'byCurrency' | 'byStatus'>>((totals, row) => {
     const currency = reportCurrency(row);
@@ -272,26 +331,28 @@ export function AgentReportsPage() {
           {!Object.keys(byStatus).length && <div className="agent-empty">No bookings match these filters.</div>}
         </div>
       </Panel>
-      <Panel title="Bookings in selected period">
+      <Panel>
+        <h3 ref={resultsHeading} tabIndex={-1}>Bookings in selected period</h3>
         {data.rows.length >= 10000 && <p>Shows the latest 10,000 bookings in this period. Narrow the date range for a complete report.</p>}
+        {travellerLookup?.incomplete && <p role="status">Some booking records were unavailable. Traveller search may omit matches.</p>}
         <AgentQueue name="Report bookings" rows={visibleRows} rowKey={row => row.bookingCode}
           columns={[
             { label: 'Booking', render: row => <span className="agent-mono">{row.bookingCode}</span> },
             { label: 'Customer', render: row => row.customerName },
-            { label: 'Lead traveller', render: row => bookingLeadTraveller(recordDetails?.get(row.bookingCode)) || '—' },
-            { label: 'Party size', render: row => bookingPartySize(recordDetails?.get(row.bookingCode)) ?? '—' },
+            { label: 'Lead traveller', render: row => bookingLeadTraveller(reportBooking(row.bookingCode)) || '—' },
+            { label: 'Party size', render: row => bookingPartySize(reportBooking(row.bookingCode)) ?? '—' },
             { label: 'Product', render: reportProduct },
             { label: 'Service date', render: row => labelDate(row.serviceDate) },
             { label: 'Value', render: row => money(row.amount, reportCurrency(row)) },
             { label: 'Status', render: row => <Badge value={row.status} /> },
-            { label: 'Payment', render: row => <AgentBookingPayment booking={recordDetails?.get(row.bookingCode)} /> },
+            { label: 'Payment', render: row => <AgentBookingPayment booking={reportBooking(row.bookingCode)} /> },
             { label: 'Actions', render: row => <button className="btn small" type="button" onClick={() => setSelection(row)}>View details</button> },
           ]} />
-        <AgentQueuePager page={page} size={pageSize} count={rows.length} busy={busy} onPage={setPage}
+        <AgentQueuePager page={page} size={pageSize} count={rows.length} busy={busy} onPage={setPage} resultsHeading={resultsHeading}
           onSize={size => { setPageSize(size); setPage(1); }} />
       </Panel>
     </>}
-    {selection && <AgentQueueDetail title={selection.bookingCode} onClose={() => setSelection(null)} fields={[
+    {active && selection && <AgentQueueDetail title={selection.bookingCode} onClose={() => setSelection(null)} fields={[
       ['Activity', reportProduct(selection)], ['Option', selectionRecord?.snapshot?.variantSnapshot?.name || '—'],
       ['Customer', selection.customerName], ['Lead traveller', bookingLeadTraveller(selectionRecord) || '—'],
       ['Party size', bookingPartySize(selectionRecord) ?? '—'], ['Created', labelDate(selection.createdAt)],

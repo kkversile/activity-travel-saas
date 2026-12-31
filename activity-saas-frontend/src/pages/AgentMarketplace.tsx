@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ComponentProps, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent } from 'react';
 import { api } from '../api';
 import hero from '../assets/partner-experiences/munnar-jpg.jpg';
 import { durationRange } from '../components/product-wizard/duration';
@@ -36,10 +36,14 @@ export type AgentSearchState = AgentSearchContext & {
 
 type SearchResults = { count: number; products: SearchProduct[] };
 
+function localDate(day: Date) {
+  return [day.getFullYear(), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0')].join('-');
+}
+
 function initialState(): AgentSearchState {
   const day = new Date();
   day.setDate(day.getDate() + 1);
-  const serviceDate = [day.getFullYear(), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0')].join('-');
+  const serviceDate = localDate(day);
   return { serviceDate, openDated: false, travellers: [{ travellerType: 'ADULT', quantity: 2 }], destination: '',
     query: '', category: '', subType: '', durationMin: '', durationMax: '', priceMin: '', priceMax: '', currency: '',
     bookingMode: '', pickupIncluded: '', minRating: '', privateShared: '', childSuitable: false, sort: 'RELEVANCE' };
@@ -185,12 +189,25 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
   const [filterValues, setFilterValues] = useState<AgentSearchState>(state);
   const filters = useRef<HTMLDialogElement>(null);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
+  const resultsSection = useRef<HTMLElement>(null);
+  const returnToMarketplace = useRef<HTMLButtonElement>(null);
+  const removedBookmarkIndex = useRef<number | null>(null);
   const requestVersion = useRef(0);
   const searchController = useRef<AbortController>(null);
   const partyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const initialSearch = useRef(state);
 
   useEffect(() => { api.request<string[]>('/marketplace/currencies').then(setCurrencies).catch(() => setCurrencies([])); }, []);
+
+  useLayoutEffect(() => {
+    const index = removedBookmarkIndex.current;
+    if (index === null) return;
+    removedBookmarkIndex.current = null;
+    if (!savedOnly) return;
+    const bookmarks = resultsSection.current?.querySelectorAll<HTMLButtonElement>('.agent-bookmark');
+    const next = bookmarks?.[index] ?? bookmarks?.[index - 1] ?? returnToMarketplace.current;
+    next?.focus();
+  }, [saved, savedOnly]);
 
   const search = useCallback(async (criteria: AgentSearchState, revealResults = false) => {
     const sequence = ++requestVersion.current;
@@ -348,7 +365,9 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
   }
 
   function toggleSaved({ id, name, destination, coverMedia }: SavedActivity) {
-    const next = saved.some((item) => item.id === id)
+    const index = saved.findIndex((item) => item.id === id);
+    if (savedOnly && index >= 0) removedBookmarkIndex.current = index;
+    const next = index >= 0
       ? saved.filter((item) => item.id !== id) : [...saved, { id, name, destination, coverMedia }];
     setSaved(next);
     if (savedKey) {
@@ -376,6 +395,7 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
   }
 
   function changeQuoteContext(changes: Partial<AgentSearchState>) {
+    if (changes.serviceDate && changes.serviceDate < localDate(new Date())) return;
     const next = { ...state, ...changes };
     update(changes);
     if (!savedOnly && adults > 0 && (next.openDated || next.serviceDate)) void search(next);
@@ -403,7 +423,7 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
         <small title="Munnar – Tea Plantations by Ingo Mehling, CC BY-SA 4.0">Munnar, Kerala</small>
       </section>
 
-      <form id="agent-market-search" className="agent-market-search" onSubmit={submit}>
+      <form id="agent-market-search" className="agent-market-search" role="search" aria-label="Search marketplace activities" onSubmit={submit}>
         <div className="agent-search-main">
           <Field label="Destination"><input value={state.destination}
             onChange={(event) => update({ destination: event.target.value })} placeholder="City or state" /></Field>
@@ -419,6 +439,7 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
             <option value="dated">Specific date</option><option value="open">Open-dated tickets</option>
           </select></Field>
           {!state.openDated && <Field label="Service date"><SharedDatePicker confirmSelection ariaLabel="Service date" value={state.serviceDate}
+            min={localDate(new Date())}
             onChange={(serviceDate) => changeQuoteContext({ serviceDate })} placeholder="Service date" /></Field>}
           <Field label="Adults"><input type="number" min="1" required value={adults}
             onChange={(event) => changeParty(Number(event.target.value), children)} /></Field>
@@ -428,7 +449,7 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
       </form>
     </>}
 
-    <section className="agent-market-results" aria-labelledby="agent-explore-title">
+    <section ref={resultsSection} className="agent-market-results" aria-labelledby="agent-explore-title">
       {!savedOnly && <div className="agent-filter-chips" aria-label="Activity categories">
         {categories.map(({ value, label, openDated }) => <button type="button" className="btn" key={value}
           aria-pressed={state.category === value} onClick={() => chooseCategory(value, openDated)}>{label}</button>)}
@@ -444,7 +465,7 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
             </p>}
         </div>
         <div className="agent-result-tools">
-          {savedOnly ? <button type="button" className="btn" onClick={() => changeSavedView(false)}>Back to marketplace</button> : <>
+          {savedOnly ? <button ref={returnToMarketplace} type="button" className="btn" onClick={() => changeSavedView(false)}>Back to marketplace</button> : <>
             <button type="button" className="btn" onClick={() => changeSavedView(true)}>Saved{saved.length ? ' · ' + saved.length : ''}</button>
             <button type="button" className="btn" aria-haspopup="dialog" data-active={activeFilters > 0 || undefined}
               onClick={() => { setFilterValues(state); filters.current?.showModal(); }}>

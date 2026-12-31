@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, type AgentBooking } from '../api';
-import AgentBookings from './AgentBookings';
+import AgentBookings, { type AgentBookingsViewState } from './AgentBookings';
 
 const booking: AgentBooking = {
   id: 'booking-1', bookingCode: 'VY-BOOKING', publicCode: 'AG-26110012', recordType: 'CANONICAL', status: 'CONFIRMED',
@@ -141,6 +141,65 @@ describe('Agent cancellation and refund details', () => {
 });
 
 describe('Agent booking search and paging', () => {
+  it('uses the API status for Expired and exposes the other live statuses', async () => {
+    const expired = { ...booking, id: 'expired', publicCode: 'AG-EXPIRED', status: 'CONFIRMATION_EXPIRED' };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path =>
+      (new URLSearchParams(path.split('?')[1]).get('status') === 'CONFIRMATION_EXPIRED' ? [expired] : [booking]) as never);
+    render(<AgentBookings />);
+    await screen.findByText('AG-26110012');
+
+    const status = screen.getByRole('combobox', { name: 'Status' });
+    const expiredOption = within(status).getByRole('option', { name: 'Expired' });
+    expect(expiredOption).toHaveValue('CONFIRMATION_EXPIRED');
+    expect(within(status).getByRole('option', { name: 'No show' })).toHaveValue('NO_SHOW');
+    expect(within(status).getByRole('option', { name: 'Fulfilled' })).toHaveValue('FULFILLED');
+    fireEvent.change(status, { target: { value: 'CONFIRMATION_EXPIRED' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+
+    expect(await screen.findByText('AG-EXPIRED')).toBeVisible();
+    expect(request).toHaveBeenCalledWith(expect.stringContaining('status=CONFIRMATION_EXPIRED'),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  });
+
+  it('restores a filtered page and moves focus to the new results on page changes', async () => {
+    const results = Array.from({ length: 14 }, (_, index) => ({
+      ...booking, id: 'booking-' + index, publicCode: 'AG-' + index,
+    }));
+    const request = vi.spyOn(api, 'request').mockResolvedValue(results);
+    const viewState: { current: AgentBookingsViewState | null } = { current: null };
+    const firstView = render(<AgentBookings viewState={viewState} />);
+    await screen.findByText('AG-0');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Status' }), { target: { value: 'CONFIRMED' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    await screen.findByText('AG-0');
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('AG-10');
+    expect(screen.getByRole('heading', { name: 'Booking list' })).toHaveFocus();
+    firstView.unmount();
+
+    render(<AgentBookings viewState={viewState} />);
+    expect(await screen.findByText('AG-10')).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Status' })).toHaveValue('CONFIRMED');
+    expect(screen.getByRole('button', { name: 'Page 2' })).toHaveAttribute('aria-current', 'page');
+    expect(request).toHaveBeenLastCalledWith(expect.stringContaining('status=CONFIRMED'), expect.any(Object));
+  });
+
+  it('names the booking modal and restores focus to the opener on Escape', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async path =>
+      (path.includes('?') ? [booking] : path.endsWith('/voucher') ? { currentVoucher: null } : booking) as never);
+    render(<AgentBookings />);
+    const opener = await screen.findByRole('button', { name: 'Details' });
+    opener.focus();
+    fireEvent.click(opener);
+
+    const detail = await screen.findByRole('dialog', { name: 'AG-26110012' });
+    expect(detail).toHaveAttribute('open');
+    expect(within(detail).getByRole('button', { name: 'Close' })).toHaveFocus();
+    fireEvent(detail, new Event('cancel', { cancelable: true }));
+    expect(screen.queryByRole('dialog', { name: 'AG-26110012' })).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  });
+
   it('shows the recorded lead, party size, and payment separately from booking status', async () => {
     vi.spyOn(api, 'request').mockResolvedValue([
       { ...booking, paymentStatus: 'CAPTURED', travellers: [
