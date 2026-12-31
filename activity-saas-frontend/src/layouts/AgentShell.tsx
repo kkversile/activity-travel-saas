@@ -1,4 +1,4 @@
-import { useRef, type MouseEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 'react';
 import type { User } from '../api';
 import { agentPaths, appPath } from '../appRoutes';
 import { SessionButton } from '../components/SessionDialogs';
@@ -26,11 +26,46 @@ function NavIcon({ name }: { name: keyof typeof icons }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">{icons[name]}</svg>;
 }
 
+function useNavHighlight(activeKey: AgentNavKey) {
+  const navigation = useRef<HTMLElement>(null);
+  const highlight = useRef<HTMLSpanElement>(null);
+
+  useLayoutEffect(() => {
+    const nav = navigation.current;
+    const marker = highlight.current;
+    if (!nav || !marker) return;
+
+    function positionHighlight() {
+      if (!nav || !marker) return;
+      const active = nav.querySelector<HTMLElement>('[aria-current="page"], [data-current]');
+      if (!active?.offsetWidth) return;
+      marker.style.width = active.offsetWidth + 'px';
+      marker.style.height = active.offsetHeight + 'px';
+      marker.style.transform = 'translate(' + active.offsetLeft + 'px, ' + active.offsetTop + 'px)';
+      nav.dataset.highlightReady = 'true';
+    }
+
+    positionHighlight();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(positionHighlight);
+      observer.observe(nav);
+      for (const link of nav.querySelectorAll('.agent-nav-link')) observer.observe(link);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', positionHighlight);
+    return () => window.removeEventListener('resize', positionHighlight);
+  }, [activeKey]);
+
+  return { navigation, highlight };
+}
+
 export default function AgentShell({ user, activeKey, allowed, onNavigate, onSignOut, onChangePassword, children }: {
   user: User; activeKey: AgentNavKey; allowed: readonly AgentNavKey[]; onNavigate: (key: AgentNavKey) => void;
   onSignOut: () => void; onChangePassword: () => void; children: ReactNode;
 }) {
   const menu = useRef<HTMLDialogElement>(null);
+  const desktopHighlight = useNavHighlight(activeKey);
+  const mobileHighlight = useNavHighlight(activeKey);
   const name = user.fullName || user.email;
   const workspaceRole = user.organizationRole === 'OWNER' ? 'Workspace owner' : (user.organizationRole || 'Agent').replaceAll('_', ' ');
   const home = allowed.includes('marketplace') ? 'marketplace' : 'dashboard';
@@ -62,20 +97,33 @@ export default function AgentShell({ user, activeKey, allowed, onNavigate, onSig
           <span className="agent-store-mark"><NavIcon name="brand" /></span>
           <span><strong>voya</strong><small>Agent Marketplace</small></span>
         </a>
-        <nav className="agent-desktop-nav" aria-label="Agent navigation">{desktop.map((key) => link(key))}{more(desktop)}</nav>
+        <nav className="agent-desktop-nav" aria-label="Agent navigation" ref={desktopHighlight.navigation}>
+          <span className="agent-nav-highlight" ref={desktopHighlight.highlight} aria-hidden="true" />
+          {desktop.map((key) => link(key))}{more(desktop)}
+        </nav>
         <div className="agent-store-account"><span><strong>{name}</strong><small>{workspaceRole}</small></span>
           <span className="agent-store-avatar" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span></div>
       </div>
     </header>
 
     <main className="agent-frame agent-store-main" id="agent-content" tabIndex={-1}>
-      <h1 className={activeKey === 'marketplace' ? 'agent-sr-only' : 'agent-store-title'}>{labels[activeKey]}</h1>
+      <h1 id="agent-page-heading" tabIndex={-1} className={activeKey === 'marketplace' ? 'agent-sr-only' : 'agent-store-title'}>{labels[activeKey]}</h1>
       <div className="agent-content">{children}</div>
     </main>
 
-    <nav className="agent-mobile-nav" aria-label="Agent navigation">{mobile.map((key) => link(key, true))}{more(mobile)}</nav>
+    <nav className="agent-mobile-nav" aria-label="Agent navigation" ref={mobileHighlight.navigation}>
+      <span className="agent-nav-highlight" ref={mobileHighlight.highlight} aria-hidden="true" />
+      {mobile.map((key) => link(key, true))}{more(mobile)}
+    </nav>
 
-    <dialog className="agent-menu-dialog" ref={menu} aria-labelledby="agent-menu-title">
+    <dialog className="agent-menu-dialog" ref={menu} aria-labelledby="agent-menu-title"
+      onClick={(event) => {
+        const dialog = event.currentTarget;
+        if (event.target !== dialog) return;
+        const bounds = dialog.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right
+          || event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
+      }}>
       <header><h2 id="agent-menu-title">Agent menu</h2>
         <form method="dialog"><button className="agent-nav-link agent-menu-close" aria-label="Close menu">×</button></form>
       </header>

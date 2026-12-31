@@ -1,11 +1,11 @@
 import { SharedDatePicker } from '../components/SharedDatePicker';
-import { useEffect, useState } from 'react';
-import { api, type User } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import { api, type AgentBooking, type User } from '../api';
 import { Badge, ErrorBox, Field, Loading, Panel, money, shortDate } from '../components/Ui';
-import type { AgentBooking } from '../api';
+import { PaymentHistory } from './BookingPayment';
+import { AgentQueue, AgentQueueDetail, AgentQueuePager } from './AgentQueue';
 
 type DashboardData = { totalBookings: number; awaitingAction: number; upcomingNext7Days: number; monthToDate: Record<string, { bookings: number; bookingValue: number; commission: number }>; recentBookings: AgentBooking[]; upcomingBookings: AgentBooking[] };
-import { PaymentHistory } from './BookingPayment';
 type FinanceData = { profile: { tier: string; commissionPercent: string | number; creditLimit: string | number; creditDays: number; walletBalance: string | number; creditOutstanding: string | number; markupAllowedPercent: string | number } | null; ledger: Array<{ id: string; entryType: string; paymentMethod: string; amount: string | number; balanceAfter: string | number; reference?: string | null; reason?: string | null; createdAt: string }> };
 type ReportData = { totalBookings: number; byCurrency: Record<string, { bookings: number; bookingValue: number; commission: number; cancelled: number }>; byStatus: Record<string, number>; rows: Array<{ bookingCode: string; status: string; serviceDate: string; createdAt: string; customerName: string; currency: string; amount: string | number; economicsSnapshot?: { currency?: string; agentCommission?: string | number } | null; operationalSnapshot?: { productSnapshot?: any } | null }> };
 type AgentProfile = { id: string; name: string; slug: string; agentProfile: {
@@ -41,53 +41,218 @@ function AgentBookingTable({ rows, empty, onViewAll }: { rows: AgentBooking[]; e
   return <><div className="agent-compact-list">{rows.map((row) => <div className="agent-compact-row" key={row.id}><div><b>{productName(row)}</b><small>{row.bookingCode} · {shortDate(row.serviceDate)}</small></div><Badge value={row.status} /></div>)}{!rows.length && <div className="agent-empty">{empty}</div>}</div><button className="link-button" onClick={onViewAll}>View all bookings →</button></>;
 }
 
-function AgentListPager({ page, size, count, onPage, onSize }: {
-  page: number; size: number; count: number; onPage: (page: number) => void; onSize: (size: number) => void;
-}) {
-  const lastPage = Math.max(1, Math.ceil(count / size));
-  return <div className="agent-pagination">
-    <label>Rows per page <select value={size} onChange={(event) => onSize(Number(event.target.value))}>
-      {[10, 25, 50].map((value) => <option key={value}>{value}</option>)}
-    </select></label>
-    <button className="btn small" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button>
-    <span role="status">Page {page} of {lastPage} · {count} records</span>
-    <button className="btn small" disabled={page >= lastPage} onClick={() => onPage(page + 1)}>Next</button>
+type LedgerRow = FinanceData['ledger'][number];
+type ReportRow = ReportData['rows'][number];
+const emptyQueueFilters = { query: '', status: '', from: '', to: '' };
+const labelDate = (value?: string) => value ? shortDate(value) : '—';
+const reportProduct = (row: ReportRow) => row.operationalSnapshot?.productSnapshot?.productName || '—';
+const reportCurrency = (row: ReportRow) => row.economicsSnapshot?.currency || row.currency;
+
+export function AgentFinancePage() {
+  const [data, setData] = useState<FinanceData | null>(null);
+  const [error, setError] = useState('');
+  const [walletPage, setWalletPage] = useState(1);
+  const [walletSize, setWalletSize] = useState(10);
+  const [draft, setDraft] = useState(emptyQueueFilters);
+  const [filters, setFilters] = useState(emptyQueueFilters);
+  const [selection, setSelection] = useState<LedgerRow | null>(null);
+  const [financeView, setFinanceView] = useState<'payments' | 'wallet'>('payments');
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.request<FinanceData>('/agent/finance', { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setData(result);
+    }).catch(cause => {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return () => controller.abort();
+  }, []);
+
+  if (error) return <ErrorBox error={error} />;
+  if (!data) return <Loading text="Loading your account balances…" />;
+
+  const profile = data.profile;
+  const entryTypes = [...new Set(data.ledger.map(row => row.entryType))];
+  const term = filters.query.trim().toLowerCase();
+  const wallet = data.ledger.filter(row => {
+    const date = row.createdAt.slice(0, 10);
+    return (!filters.status || row.entryType === filters.status)
+      && (!filters.from || date >= filters.from) && (!filters.to || date <= filters.to)
+      && (!term || [row.entryType, row.paymentMethod, row.reference, row.reason]
+        .some(value => value?.replaceAll('_', ' ').toLowerCase().includes(term)));
+  });
+  const walletStart = (walletPage - 1) * walletSize;
+
+  return <div className="agent-page-stack">
+    <div className="agent-section-heading"><div><h2>Payments &amp; commission</h2><p>Wallet and credit figures reflect the latest recorded account entries.</p></div></div>
+    <div className="agent-kpis agent-kpis-three">
+      <article><small>Wallet balance</small><strong>{money(profile?.walletBalance || 0, 'INR')}</strong><span>Available account balance</span></article>
+      <article><small>Credit outstanding</small><strong>{money(profile?.creditOutstanding || 0, 'INR')}</strong><span>Credit limit {money(profile?.creditLimit || 0, 'INR')}</span></article>
+      <article><small>Commission rate</small><strong>{Number(profile?.commissionPercent || 0).toFixed(2)}%</strong><span>{profile?.tier || 'Tier not assigned'} · {profile?.creditDays || 0} credit days</span></article>
+    </div>
+    <div className="agent-result-tools" role="group" aria-label="Payments views">
+      <button type="button" className="btn" aria-pressed={financeView === 'payments'} onClick={() => setFinanceView('payments')}>Payment history</button>
+      <button type="button" className="btn" aria-pressed={financeView === 'wallet'} onClick={() => setFinanceView('wallet')}>Wallet activity</button>
+    </div>
+    {financeView === 'payments' ? <PaymentHistory /> : <Panel title="Wallet activity">
+      <form className="agent-queue-filters" onSubmit={event => { event.preventDefault(); setFilters(draft); setWalletPage(1); }}>
+        <Field label="Search wallet"><input type="search" value={draft.query}
+          onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or keyword" /></Field>
+        <Field label="Entry type"><select value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value })}>
+          <option value="">All entries</option>{entryTypes.map(type => <option key={type} value={type}>{roleName(type)}</option>)}
+        </select></Field>
+        <Field label="Transaction date from"><input type="date" value={draft.from}
+          onChange={event => setDraft({ ...draft, from: event.target.value })} /></Field>
+        <Field label="Transaction date to"><input type="date" value={draft.to}
+          onChange={event => setDraft({ ...draft, to: event.target.value })} /></Field>
+        <div className="agent-queue-actions">
+          <button type="submit" className="btn primary">Apply filters</button>
+          <button type="button" className="btn" onClick={() => {
+            setDraft(emptyQueueFilters); setFilters(emptyQueueFilters); setWalletPage(1);
+          }}>Clear</button>
+        </div>
+      </form>
+      <AgentQueue name="Wallet entries" rows={wallet.slice(walletStart, walletStart + walletSize)} rowKey={row => row.id} columns={[
+        { label: 'Reference', render: row => <span className="agent-mono">{row.reference || '—'}</span> },
+        { label: 'Date', render: row => labelDate(row.createdAt) },
+        { label: 'Entry', render: row => <>{roleName(row.entryType)}{row.reason && <small>{row.reason}</small>}</> },
+        { label: 'Method', render: row => row.paymentMethod ? roleName(row.paymentMethod) : '—' },
+        { label: 'Amount', render: row => money(row.amount, 'INR') },
+        { label: 'Balance after', render: row => money(row.balanceAfter, 'INR') },
+        { label: 'Actions', render: row => <button type="button" className="btn small" onClick={() => setSelection(row)}>View details</button> },
+      ]} />
+      {!wallet.length && <p className="agent-empty">No wallet entries match these filters.</p>}
+      <AgentQueuePager page={walletPage} size={walletSize} count={wallet.length} onPage={setWalletPage}
+        onSize={size => { setWalletSize(size); setWalletPage(1); }} />
+      {selection && <AgentQueueDetail title={selection.reference || 'Wallet entry'} onClose={() => setSelection(null)} fields={[
+        ['Entry type', roleName(selection.entryType)], ['Date', labelDate(selection.createdAt)],
+        ['Method', selection.paymentMethod ? roleName(selection.paymentMethod) : '—'],
+        ['Amount', money(selection.amount, 'INR')], ['Balance after', money(selection.balanceAfter, 'INR')],
+        ['Reason', selection.reason || '—'],
+      ]} />}
+    </Panel>}
   </div>;
 }
 
-export function AgentFinancePage() {
-  const [data, setData] = useState<FinanceData | null>(null); const [error, setError] = useState('');
-  const [walletPage, setWalletPage] = useState(1);
-  const [walletSize, setWalletSize] = useState(10);
-  const [walletQuery, setWalletQuery] = useState('');
-  const [financeView, setFinanceView] = useState<'payments' | 'wallet'>('payments');
-  useEffect(() => { api.request<FinanceData>('/agent/finance').then(setData).catch((e) => setError(e.message)); }, []);
-  if (!data && !error) return <Loading text="Loading your account balances…" />;
-  if (error) return <ErrorBox error={error} />;
-  const profile = data!.profile;
-  const wallet = data!.ledger.filter((row) => [row.entryType, row.paymentMethod, row.reference, row.reason]
-    .some((value) => value?.toLowerCase().includes(walletQuery.trim().toLowerCase())));
-  const walletStart = (walletPage - 1) * walletSize;
-  return <div className="agent-page-stack"><div className="agent-section-heading"><div><h2>Payments &amp; commission</h2><p>Wallet and credit figures reflect the latest recorded account entries.</p></div></div><div className="agent-kpis agent-kpis-three"><article><small>Wallet balance</small><strong>{money(profile?.walletBalance || 0, 'INR')}</strong><span>Available account balance</span></article><article><small>Credit outstanding</small><strong>{money(profile?.creditOutstanding || 0, 'INR')}</strong><span>Credit limit {money(profile?.creditLimit || 0, 'INR')}</span></article><article><small>Commission rate</small><strong>{Number(profile?.commissionPercent || 0).toFixed(2)}%</strong><span>{profile?.tier || 'Tier not assigned'} · {profile?.creditDays || 0} credit days</span></article></div><div className="agent-result-tools" role="group" aria-label="Payments views">
-    <button type="button" className="btn" aria-pressed={financeView === 'payments'} onClick={() => setFinanceView('payments')}>Payment history</button>
-    <button type="button" className="btn" aria-pressed={financeView === 'wallet'} onClick={() => setFinanceView('wallet')}>Wallet activity</button>
-  </div>{financeView === 'payments' ? <PaymentHistory /> : <Panel title="Wallet activity">
-    <Field label="Search wallet"><input type="search" value={walletQuery} onChange={(event) => { setWalletQuery(event.target.value); setWalletPage(1); }} placeholder="Entry, method or reference" /></Field>
-    <div className="agent-table-wrap"><table className="agent-table"><thead><tr><th>Date</th><th>Entry</th><th>Method</th><th>Reference</th><th>Amount</th><th>Balance after</th></tr></thead><tbody>{wallet.slice(walletStart, walletStart + walletSize).map((row) => <tr key={row.id}><td>{shortDate(row.createdAt)}</td><td>{roleName(row.entryType)}{row.reason ? <small>{row.reason}</small> : null}</td><td>{row.paymentMethod}</td><td>{row.reference || '—'}</td><td>{money(row.amount, 'INR')}</td><td>{money(row.balanceAfter, 'INR')}</td></tr>)}</tbody></table></div>{!wallet.length && <div className="agent-empty">No wallet entries match this search.</div>}
-    <AgentListPager page={walletPage} size={walletSize} count={wallet.length} onPage={setWalletPage}
-      onSize={(size) => { setWalletSize(size); setWalletPage(1); }} />
-  </Panel>}</div>;
+function initialReportFilters() {
+  const now = new Date();
+  return { ...emptyQueueFilters, from: localDateValue(new Date(now.getFullYear(), now.getMonth(), 1)), to: localDateValue(now) };
 }
 
 export function AgentReportsPage() {
-  const now = new Date(); const [from, setFrom] = useState(localDateValue(new Date(now.getFullYear(), now.getMonth(), 1))); const [to, setTo] = useState(localDateValue(now));
-  const [data, setData] = useState<ReportData | null>(null); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  const [draft, setDraft] = useState(initialReportFilters);
+  const [filters, setFilters] = useState(draft);
+  const [data, setData] = useState<ReportData | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  async function load() { setBusy(true); setError(''); setPage(1); try { const query = new URLSearchParams({ from, to }); setData(await api.request<ReportData>(`/agent/reports?${query}`)); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }
-  useEffect(() => { void load(); }, []);
-  return <div className="agent-page-stack"><div className="agent-section-heading"><div><h2>Booking reports</h2><p>Workspace-scoped booking and commission totals for the selected creation period.</p></div></div><Panel><div className="agent-report-filters"><Field label="Created from"><SharedDatePicker ariaLabel="Created from" placeholder="Created from" clearable value={from} onChange={nextDate => setFrom(nextDate)} /></Field><Field label="Created to"><SharedDatePicker ariaLabel="Created to" placeholder="Created to" clearable value={to} onChange={nextDate => setTo(nextDate)} /></Field><button className="btn primary" disabled={busy} onClick={() => void load()}>{busy ? 'Loading…' : 'Apply dates'}</button>{data && <button className="btn" onClick={() => downloadCsv('agent-booking-report.csv', [['Booking', 'Customer', 'Product', 'Service date', 'Created at', 'Currency', 'Amount', 'Commission', 'Status'], ...data.rows.map((row) => [row.bookingCode, row.customerName, row.operationalSnapshot?.productSnapshot?.productName || '', row.serviceDate, row.createdAt, row.economicsSnapshot?.currency || row.currency, row.amount, row.economicsSnapshot?.agentCommission || 0, row.status])])}>Export CSV</button>}</div></Panel>{error && <ErrorBox error={error} />}{data && <><div className="agent-kpis"><article><small>Total bookings</small><strong>{data.totalBookings}</strong><span>Created in selected period</span></article>{Object.entries(data.byCurrency).map(([currency, summary]) => <article key={currency}><small>Booked value · {currency}</small><strong>{money(summary.bookingValue, currency)}</strong><span>{money(summary.commission, currency)} commission · {summary.cancelled} cancelled</span></article>)}</div><Panel title="Booking status"><div className="agent-status-breakdown">{Object.entries(data.byStatus).map(([status, count]) => <div key={status}><Badge value={status} /><strong>{count}</strong></div>)}{!Object.keys(data.byStatus).length && <div className="agent-empty">No bookings in this period.</div>}</div></Panel><Panel title="Bookings in selected period"><div className="agent-table-wrap"><table className="agent-table"><thead><tr><th>Booking</th><th>Customer</th><th>Product</th><th>Service date</th><th>Value</th><th>Status</th></tr></thead><tbody>{data.rows.slice((page - 1) * pageSize, page * pageSize).map((row) => <tr key={row.bookingCode}><td>{row.bookingCode}</td><td>{row.customerName}</td><td>{row.operationalSnapshot?.productSnapshot?.productName || '—'}</td><td>{shortDate(row.serviceDate)}</td><td>{money(row.amount, row.economicsSnapshot?.currency || row.currency)}</td><td><Badge value={row.status} /></td></tr>)}</tbody></table></div><AgentListPager page={page} size={pageSize} count={data.rows.length} onPage={setPage}
-      onSize={(size) => { setPageSize(size); setPage(1); }} /></Panel></>}</div>;
+  const [selection, setSelection] = useState<ReportRow | null>(null);
+  const request = useRef<AbortController>(null);
+
+  async function load(next = draft) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setError('');
+    try {
+      const query = new URLSearchParams();
+      if (next.from) query.set('from', next.from);
+      if (next.to) query.set('to', next.to);
+      const result = await api.request<ReportData>(query.size ? '/agent/reports?' + query : '/agent/reports',
+        { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setData(result);
+      setFilters(next);
+      setPage(1);
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+    return () => request.current?.abort();
+  }, []);
+
+  const keyword = filters.query.trim().toLowerCase();
+  const statusOptions = [...new Set([...Object.keys(data?.byStatus ?? {}), draft.status])].filter(Boolean);
+  const rows = (data?.rows || []).filter(row => (!filters.status || row.status === filters.status)
+    && (!keyword || [row.bookingCode, reportProduct(row), row.customerName].some(value => value?.toLowerCase().includes(keyword))));
+  const filtered = Boolean(filters.status || keyword);
+  const summary = filtered ? rows.reduce<Pick<ReportData, 'byCurrency' | 'byStatus'>>((totals, row) => {
+    const currency = reportCurrency(row);
+    const bucket = totals.byCurrency[currency] ??= { bookings: 0, bookingValue: 0, commission: 0, cancelled: 0 };
+    bucket.bookings += 1;
+    bucket.bookingValue += Number(row.amount);
+    bucket.commission += Number(row.economicsSnapshot?.agentCommission ?? 0);
+    if (row.status === 'CANCELLED') bucket.cancelled += 1;
+    totals.byStatus[row.status] = (totals.byStatus[row.status] ?? 0) + 1;
+    return totals;
+  }, { byCurrency: {}, byStatus: {} }) : data;
+  const { byCurrency, byStatus } = summary ?? { byCurrency: {}, byStatus: {} };
+
+  return <div className="agent-page-stack">
+    <div className="agent-section-heading"><div><h2>Booking reports</h2><p>Workspace booking and commission totals for the selected creation period.</p></div></div>
+    <Panel><form className="agent-queue-filters" onSubmit={event => { event.preventDefault(); void load(); }}>
+      <Field label="Search booking, activity or traveller"><input type="search" value={draft.query}
+        onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or keyword" /></Field>
+      <Field label="Status"><select value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value })}>
+        <option value="">All statuses</option>{statusOptions.map(status => <option key={status} value={status}>{roleName(status)}</option>)}
+      </select></Field>
+      <Field label="Created from"><SharedDatePicker ariaLabel="Created from" placeholder="Created from" clearable
+        value={draft.from} onChange={from => setDraft({ ...draft, from })} /></Field>
+      <Field label="Created to"><SharedDatePicker ariaLabel="Created to" placeholder="Created to" clearable
+        value={draft.to} onChange={to => setDraft({ ...draft, to })} /></Field>
+      <div className="agent-queue-actions">
+        <button type="submit" className="btn primary" disabled={busy}>Apply filters</button>
+        <button type="button" className="btn" onClick={() => { setDraft(emptyQueueFilters); void load(emptyQueueFilters); }}>Clear</button>
+        <button type="button" className="btn" disabled={busy || !rows.length} onClick={() => downloadCsv('agent-booking-report.csv',
+          [['Booking', 'Customer', 'Product', 'Service date', 'Created at', 'Currency', 'Amount', 'Commission', 'Status'],
+            ...rows.map(row => [row.bookingCode, row.customerName, reportProduct(row), row.serviceDate, row.createdAt,
+              reportCurrency(row), row.amount, row.economicsSnapshot?.agentCommission || 0, row.status])])}>Export CSV</button>
+      </div>
+    </form></Panel>
+    {error && <ErrorBox error={error} />}
+    {busy && <Loading text="Updating booking reports…" />}
+    {data && <>
+      <div className="agent-kpis">
+        <article><small>Total bookings</small><strong>{rows.length}</strong><span>Created in selected period</span></article>
+        {Object.entries(byCurrency).map(([currency, total]) => <article key={currency}>
+          <small>Booked value · {currency}</small><strong>{money(total.bookingValue, currency)}</strong>
+          <span>{money(total.commission, currency)} commission · {total.cancelled} cancelled</span>
+        </article>)}
+      </div>
+      <Panel title="Booking status">
+        <div className="agent-status-breakdown">{Object.entries(byStatus).map(([status, count]) =>
+          <div key={status}><Badge value={status} /><strong>{count}</strong></div>)}
+          {!Object.keys(byStatus).length && <div className="agent-empty">No bookings match these filters.</div>}
+        </div>
+      </Panel>
+      <Panel title="Bookings in selected period">
+        <AgentQueue name="Report bookings" rows={rows.slice((page - 1) * pageSize, page * pageSize)} rowKey={row => row.bookingCode}
+          columns={[
+            { label: 'Booking', render: row => <span className="agent-mono">{row.bookingCode}</span> },
+            { label: 'Customer', render: row => row.customerName },
+            { label: 'Product', render: reportProduct },
+            { label: 'Service date', render: row => labelDate(row.serviceDate) },
+            { label: 'Value', render: row => money(row.amount, reportCurrency(row)) },
+            { label: 'Status', render: row => <Badge value={row.status} /> },
+            { label: 'Actions', render: row => <button className="btn small" type="button" onClick={() => setSelection(row)}>View details</button> },
+          ]} />
+        <AgentQueuePager page={page} size={pageSize} count={rows.length} busy={busy} onPage={setPage}
+          onSize={size => { setPageSize(size); setPage(1); }} />
+      </Panel>
+    </>}
+    {selection && <AgentQueueDetail title={selection.bookingCode} onClose={() => setSelection(null)} fields={[
+      ['Activity', reportProduct(selection)], ['Traveller', selection.customerName], ['Created', labelDate(selection.createdAt)],
+      ['Service date', labelDate(selection.serviceDate)], ['Booking status', <Badge value={selection.status} />],
+      ['Booking value', money(selection.amount, reportCurrency(selection))],
+      ['Commission', money(selection.economicsSnapshot?.agentCommission ?? 0, reportCurrency(selection))],
+    ]} />}
+  </div>;
 }
 
 export function AgentSettingsPage({ user, canManage }: { user: User; canManage: boolean }) {

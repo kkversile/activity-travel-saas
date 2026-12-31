@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_BASE, api } from '../api';
 import MarketplacePhoto from '../components/MarketplacePhoto';
@@ -32,7 +32,36 @@ describe('Agent marketplace photos', () => {
     fireEvent.error(thumbnail);
     expect(screen.getByRole('img', { name: 'No photo available for Tea walk' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'View details' }));
-    expect(onView).toHaveBeenCalledWith('p1', expect.objectContaining({ serviceDate: initial.serviceDate }));
+    expect(onView).toHaveBeenCalledWith('p1', expect.objectContaining({ serviceDate: initial.serviceDate }), screen.getByRole('button', { name: 'View details' }));
+  });
+
+  it('keeps bookmarks available after a different search without displaying an old quote', async () => {
+    const savedKey = 'marketplace-saved-test';
+    const product = {
+      id: 'saved-walk', name: productName, coverMedia: photo, destination: { city: 'Munnar' },
+      variants: [{ id: 'v1', name: 'Walk', offers: [{
+        ratePlanId: 'plan', serviceDate: '2026-12-15', price: { currency: 'INR', finalAmount: '270' },
+      }] }],
+    };
+    const initial: AgentSearchState = {
+      destination: '', query: '', serviceDate: '2026-12-15', travellers: [{ travellerType: 'ADULT', quantity: 2 }],
+      category: '', subType: '', durationMin: '', durationMax: '', priceMin: '', priceMax: '', currency: '',
+      bookingMode: '', pickupIncluded: '', minRating: '', privateShared: '', childSuitable: false, sort: 'RELEVANCE',
+      results: { count: 1, products: [product] },
+    };
+    const request = vi.spyOn(api, 'request').mockResolvedValueOnce(['INR']).mockResolvedValue({ count: 0, products: [] });
+    render(<AgentMarketplace initial={initial} onView={vi.fn()} savedKey={savedKey} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Save: ' + productName }));
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Activity or keyword' }), { target: { value: 'Boat' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search activities' }));
+    await screen.findByText('No eligible offers match these search filters.');
+    fireEvent.click(screen.getByRole('button', { name: /Saved/ }));
+    expect(await screen.findByRole('heading', { name: productName })).toBeVisible();
+    expect(screen.queryByLabelText('Total price')).not.toBeInTheDocument();
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/marketplace/search', expect.objectContaining({
+      body: expect.not.stringContaining('Boat'),
+    })));
+    localStorage.removeItem('voya-agent-saved:' + savedKey);
   });
 
   it('recovers when a broken gallery photo is replaced', () => {

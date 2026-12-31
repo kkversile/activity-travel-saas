@@ -45,12 +45,12 @@ describe('Agent cancellation and refund details', () => {
       if (path.endsWith('/weather/rain/reschedule')) { moved = true; return {} as never; }
       if (path.endsWith('/weather/rain'))
         return { sessions: [{ id: 'next', serviceDate: '2026-11-21', timezone: 'Asia/Kolkata' }] } as never;
-      if (path.includes(other.publicCode!) || path.endsWith('/booking-2')) return (path.includes('?') ? [other] : other) as never;
+      if (path.endsWith('/booking-2')) return other as never;
       if (path.endsWith('/voucher')) return {} as never;
       const current = moved
         ? { ...booking, weatherReschedule: { ...offer, status: 'RESCHEDULED' } }
         : { ...booking, status: 'WEATHER_RESCHEDULING', weatherReschedule: offer };
-      return (path.includes('/bookings?') ? [current] : current) as never;
+      return (path.includes('/bookings?') ? [current, other] : current) as never;
     });
     render(<AgentBookings canBook />);
     fireEvent.click(await screen.findByRole('button', { name: 'Weather options' }));
@@ -59,8 +59,8 @@ describe('Agent cancellation and refund details', () => {
     const dialog = within(screen.getByRole('dialog'));
     expect(await dialog.findByText(/New date confirmed/)).toBeVisible();
     fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
-    fireEvent.change(screen.getByLabelText('Search booking or customer'), { target: { value: other.publicCode } });
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.change(screen.getByLabelText('Search booking, activity or traveller'), { target: { value: other.publicCode } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
     expect(await screen.findByText(other.publicCode!)).toBeVisible();
     expect(screen.queryByText(/New date confirmed/)).not.toBeInTheDocument();
   });
@@ -137,5 +137,39 @@ describe('Agent cancellation and refund details', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('REFUNDED'));
     expect(screen.getByRole('status')).toHaveTextContent('CONFIRMED');
     expect(screen.queryByRole('button', { name: 'Download voucher' })).not.toBeInTheDocument();
+  });
+});
+
+describe('Agent booking search and paging', () => {
+  it('keeps Next disabled when the matching results fill exactly one page', async () => {
+    const results = Array.from({ length: 10 }, (_, index) => ({
+      ...booking, id: 'booking-' + index, publicCode: 'AG-' + index,
+    }));
+    vi.spyOn(api, 'request').mockResolvedValue(results);
+    render(<AgentBookings />);
+
+    expect(await screen.findByText('Showing 1–10 of 10 · Page 1 of 1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+  });
+
+  it('searches by activity name across the existing API pages', async () => {
+    const results = Array.from({ length: 100 }, (_, index) => ({
+      ...booking, id: 'booking-' + index, publicCode: 'AG-' + index,
+    }));
+    const target = {
+      ...booking, id: 'target', publicCode: 'AG-TARGET',
+      snapshot: { ...booking.snapshot!, productSnapshot: { productName: 'Munnar Tea Terrace Walk' } },
+    };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path =>
+      (new URLSearchParams(path.split('?')[1]).get('page') === '2' ? [target] : results) as never);
+    render(<AgentBookings />);
+    await screen.findByText('AG-0');
+    fireEvent.change(screen.getByLabelText('Search booking, activity or traveller'), { target: { value: 'munnar' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+
+    expect(await screen.findByText('AG-TARGET')).toBeInTheDocument();
+    expect(screen.queryByText('AG-0')).not.toBeInTheDocument();
+    expect(request.mock.calls.some(([path]) => path.includes('page=2'))).toBe(true);
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
   });
 });

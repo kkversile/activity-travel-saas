@@ -4,7 +4,7 @@ import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoi
 import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
 import { refundPolicySummary } from '../../../activity-saas-backend/src/common/activity-refund-policy';
 import { ticketForAge, type TicketAgeBand } from '../../../activity-saas-backend/src/common/vendor-editor-rules';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import AgentPriceBreakdown, { type AgentOfferPrice } from '../components/AgentPriceBreakdown';
 import './agent-checkout.css';
 import { api, ApiError } from '../api';
@@ -14,9 +14,37 @@ import { Badge, ErrorBox, Field, Panel, money } from '../components/Ui';
 
 type Offer = { ticketAgeBands?: TicketAgeBand[]; ratePlanId: string; ratePlanCode?: string; name?: string; sessionId?: string; openDated?: boolean; openDatedValidityDays?: number; bookingMode?: string; price?: AgentOfferPrice; quoteFingerprint?: string; confirmationSlaMinutes?: number | null; selectionContext?: { experienceMasterId?: string | null; ruleSetId?: string | null; ruleScope?: string | null; allocation?: 'WINNER_TAKES_ALL' | 'SPLIT_70_30' | 'ROUND_ROBIN'; autoFailover?: boolean; absorbPriceGap?: string; lockMinutes?: number | null } | null; selection?: { experienceMasterId?: string | null; ruleSetId?: string | null; ruleScope?: string | null; allocation?: 'WINNER_TAKES_ALL' | 'SPLIT_70_30' | 'ROUND_ROBIN'; autoFailover?: boolean; absorbPriceGap?: string; lockMinutes?: number | null; winner?: { productId?: string; ratePlanId?: string; sessionId?: string }; fallbackOffers?: Array<{ productId?: string; ratePlanId?: string; sessionId?: string }> } | null };
 type Context = { serviceDate: string; travellers: Array<{ travellerType: string; quantity: number }>; units?: number; searchAttemptId?: string };
+type TravellerDetails = {
+  travellerType: string; quantity: number; fullName: string; age: string; weightKg: string; heightCm: string;
+  canSwim: boolean; email: string; phone: string; reviewWhatsApp: boolean; isLead: boolean;
+  answers: Record<string, unknown>;
+};
+export type AgentCheckoutDraft = {
+  customerName: string; customerEmail: string; guests: TravellerDetails[];
+} | null;
 type Question = { code: string; label: string; helpText?: string | null; type: 'TEXT' | 'NUMBER' | 'BOOLEAN' | 'SELECT'; required: boolean; options?: unknown; appliesPerTraveller: boolean };
 
 function expandTravellers(context: Context) { return context.travellers.flatMap((traveller) => Array.from({ length: traveller.quantity }, () => ({ travellerType: traveller.travellerType, quantity: 1 }))); }
+function travellerDraft(context: Context, draft: AgentCheckoutDraft): TravellerDetails[] {
+  const guests = new Map<string, TravellerDetails[]>();
+  for (const guest of draft?.guests ?? []) {
+    const group = guests.get(guest.travellerType) ?? [];
+    group.push(guest);
+    guests.set(guest.travellerType, group);
+  }
+  return expandTravellers(context).map((traveller, index) => {
+    const previous = guests.get(traveller.travellerType)?.shift();
+    const isLead = index === 0;
+    return {
+      ...traveller, fullName: previous?.fullName ?? '', age: previous?.age ?? '',
+      weightKg: previous?.weightKg ?? '', heightCm: previous?.heightCm ?? '', canSwim: previous?.canSwim ?? false,
+      email: previous?.email ?? '', phone: previous?.phone ?? '',
+      isLead, reviewWhatsApp: Boolean(isLead && previous?.isLead && previous.reviewWhatsApp),
+      answers: {},
+    };
+  });
+}
+
 function createAttemptId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
@@ -28,19 +56,40 @@ function createAttemptId() {
 function policyRange(rule: any) { if (rule.kind === 'THRESHOLD_REFUND') return 'Refund before activity start'; const min = Number(rule.minDaysBefore); const max = rule.maxDaysBefore == null ? null : Number(rule.maxDaysBefore); if (min === 0 && max === 0) return 'On the service day'; if (max == null) return `${min}+ days before service`; return `${min}-${max} days before service`; }
 function policyCharge(rule: any, currency?: string) { if (rule.kind === 'THRESHOLD_REFUND') return refundPolicySummary(rule); return rule.chargeType === 'PERCENTAGE' ? `${rule.chargeValue}% cancellation charge` : `${currency || ''}${rule.chargeValue} cancellation charge`; }
 
-export default function BookingWizard({ product, offer, context, onDone, onViewBookings }: { product: any; offer: Offer; context: Context; onDone: () => void; onViewBookings?: () => void }) {
-  const initial = useMemo(() => expandTravellers(context).map((t, index) => ({ ...t, fullName: '', age: '', weightKg: '', heightCm: '', canSwim: false, email: '', phone: '', reviewWhatsApp: false, isLead: index === 0, answers: {} as Record<string, unknown> })), [context]);
-  const [name, setName] = useState('Demo customer'); const [email, setEmail] = useState('customer@example.com'); const [details, setDetails] = useState(initial);
+export default function BookingWizard({ product, offer, context, onDone, onViewBookings, embedded = false, onSelectionLock, draftRef }: {
+  product: any; offer: Offer; context: Context; onDone: () => void; onViewBookings?: () => void;
+  embedded?: boolean; onSelectionLock?: (locked: boolean) => void; draftRef?: RefObject<AgentCheckoutDraft>;
+}) {
+  const [name, setName] = useState(() => draftRef?.current?.customerName ?? 'Demo customer');
+  const [email, setEmail] = useState(() => draftRef?.current?.customerEmail ?? 'customer@example.com');
+  const [details, setDetails] = useState(() => travellerDraft(context, draftRef?.current ?? null));
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [lastQuote, setLastQuote] = useState<any>(null);
   const [needsPreview, setNeedsPreview] = useState(false);
   const formRevision = useRef(0);
+  const previewRequest = useRef<AbortController | null>(null);
+  const paymentStep = useRef<HTMLDivElement>(null);
+  const policyReview = useRef<HTMLDivElement>(null);
+  useEffect(() => () => previewRequest.current?.abort(), []);
   const preview = needsPreview ? null : lastQuote;
   const invalidatePreview = () => {
     formRevision.current += 1;
     setNeedsPreview(true);
+    if (previewRequest.current) {
+      previewRequest.current.abort();
+      previewRequest.current = null;
+      setBusy(false);
+    }
   };
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [created, setCreated] = useState<any>(null); const [priceAccepted, setPriceAccepted] = useState(false); const [policyAccepted, setPolicyAccepted] = useState(false);
+  useEffect(() => {
+    if (draftRef) draftRef.current = created ? null : { customerName: name, customerEmail: email, guests: details };
+  }, [draftRef, created, name, email, details]);
+  useEffect(() => {
+    if (!embedded || !preview) return;
+    policyReview.current?.focus({ preventScroll: true });
+    policyReview.current?.scrollIntoView?.({ block: 'start' });
+  }, [embedded, preview]);
   const [availableAddOns, setAvailableAddOns] = useState<Array<{ id: string; name: string; price: string }>>(product.availableAddOns || []);
   const [selections, setSelections] = useState<Record<string, string>>({});
   const addOns = Object.entries(selections).filter(([, value]) => Number(value) > 0).map(([id, quantity]) => ({ id, quantity: Number(quantity) }));
@@ -48,6 +97,10 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
   const [visitorBands, setVisitorBands] = useState<string[]>([]);
   const [attempt,setAttempt]=useState<Attempt>();
   useAppUpdateBlock(!created || busy ? 'quiet' : false);
+  useEffect(() => {
+    onSelectionLock?.(busy || Boolean(attempt || created));
+    return () => onSelectionLock?.(false);
+  }, [busy, attempt, created, onSelectionLock]);
   const [checkoutOptions, setCheckoutOptions] = useState<{ requiresPickup?: boolean; pickup?: PickupOffer; questions?: Question[] }>({});
   const [pickupOption, setPickupOption] = useState<PickupOption | ''>('');
   const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '', postalCode: '' });
@@ -71,7 +124,14 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
     invalidatePreview();
     setDetails(rows => rows.map((row, i) => i === index ? { ...row, [field]: value } : row));
   };
-  const setTravellerAnswer = (index: number, code: string, value: unknown) => setDetails((rows) => rows.map((row, i) => i === index ? { ...row, answers: { ...row.answers, [code]: value } } : row));
+  const setTravellerAnswer = (index: number, code: string, value: unknown) => {
+    invalidatePreview();
+    setDetails(rows => rows.map((row, i) => i === index ? { ...row, answers: { ...row.answers, [code]: value } } : row));
+  };
+  const setBookingAnswer = (code: string, value: unknown) => {
+    invalidatePreview();
+    setAnswers(current => ({ ...current, [code]: value }));
+  };
   function renderQuestion(question: Question, value: unknown, onChange: (value: unknown) => void) { if (question.type === 'SELECT') return <select value={String(value ?? '')} onChange={(e) => onChange(e.target.value)}><option value="">Select...</option>{(Array.isArray(question.options) ? question.options : []).map((option) => <option key={String(option)} value={String(option)}>{String(option)}</option>)}</select>; if (question.type === 'BOOLEAN') return <input type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(e.target.checked)} />; return <input type={question.type === 'NUMBER' ? 'number' : 'text'} value={String(value ?? '')} onChange={(e) => onChange(question.type === 'NUMBER' ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value)} />; }
   // Both calls must describe the same selection so the accepted quote can be verified.
   function bookingSelection() {
@@ -88,6 +148,9 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
   }
 
   async function runPreview() {
+    previewRequest.current?.abort();
+    const controller = new AbortController();
+    previewRequest.current = controller;
     const revision = formRevision.current;
     setBusy(true);
     setError('');
@@ -98,10 +161,10 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
         throw new Error('Choose a whole number between 0 and 25 for each add-on.');
       }
       const result = await api.request<any>('/agent/bookings/preview', {
-        method: 'POST', body: JSON.stringify(bookingSelection()),
+        method: 'POST', body: JSON.stringify(bookingSelection()), signal: controller.signal,
       });
       // A response to an earlier selection cannot authorize the edited booking.
-      if (revision !== formRevision.current) return;
+      if (controller.signal.aborted || revision !== formRevision.current) return;
       setAvailableAddOns(result.availableAddOns || []);
       setSelections(current => Object.fromEntries(Object.entries(current)
         .filter(([id]) => result.availableAddOns?.some((item: { id: string }) => item.id === id))));
@@ -111,15 +174,20 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
       setLastQuote(result);
       setNeedsPreview(false);
     } catch (e) {
-      invalidatePreview();
-      setError(e instanceof Error ? e.message : String(e));
+      if (!controller.signal.aborted) {
+        setNeedsPreview(true);
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
-      setBusy(false);
+      if (previewRequest.current === controller) {
+        previewRequest.current = null;
+        setBusy(false);
+      }
     }
   }
 
   async function create(method?:string,outcome?:Result) {
-    if (!preview?.eligible || (preview.priceChanged && !priceAccepted) || !policyAccepted) return;
+    if (!preview?.eligible || preview.price?.finalAmount == null || (preview.priceChanged && !priceAccepted) || !policyAccepted) return;
     setBusy(true);
     setError('');
     try {
@@ -164,7 +232,7 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
       promotion: created.economics?.promotion ?? (matchesPreview ? price?.promotion : undefined),
     };
     return (
-      <Panel title="Booking created">
+      <Panel title="Booking created" className="agent-checkout-success">
         <div className="success-card">
           <Badge value={created.status} />
           {created.mockPayment && <span className="booking-test">Test payment · {created.paymentMethod} · Captured</span>}
@@ -176,14 +244,16 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
       </Panel>
     );
   }
-  return <><button className="link-button" onClick={onDone}>Back to offer</button><div className="admin-hero"><div><h2>Book {product.name}</h2><p className="muted">{offer.name || offer.ratePlanCode} · {offer.openDated ? 'Valid ' + offer.openDatedValidityDays + ' days from purchase' : context.serviceDate} · {offer.bookingMode?.replaceAll('_', ' ')}</p></div><Badge value={offer.bookingMode || 'ON_REQUEST'} /></div>{product.qaOnlyTestFixture && <div className="qa-fixture-notice" role="status"><strong>QA only · insurance unverified</strong><span>Demo booking under a temporary QA override; this is not a live insured offer.</span></div>}
-    <section className="agent-checkout-price" aria-label="Booking price" aria-live="polite" aria-atomic="true">
-      <b>{quoteLabel}</b>
-      <AgentPriceBreakdown price={price} context={pricedParty} />
-      {needsPreview && (lastQuote || addOns.length > 0) && (
-        <small>{lastQuote ? 'Preview again to update the total.' : 'Preview the price to include add-ons.'}</small>
-      )}
-    </section>
+  const canSubmit = Boolean(preview?.eligible && preview.price?.finalAmount != null && (!preview.priceChanged || priceAccepted) && policyAccepted && !busy);
+  const checkout = <>
+    <div className="agent-drawer-content agent-checkout-body">
+      {!embedded && <><button type="button" className="link-button" onClick={onDone}>Back to offer</button>
+        <div className="admin-hero"><div><h2>Book {product.name}</h2><p className="muted">
+          {offer.name || offer.ratePlanCode} · {offer.openDated ? 'Valid ' + offer.openDatedValidityDays + ' days from purchase' : context.serviceDate}
+        </p></div><Badge value={offer.bookingMode || 'ON_REQUEST'} /></div></>}
+      {product.qaOnlyTestFixture && <div className="qa-fixture-notice" role="status">
+        <strong>QA only · insurance unverified</strong><span>Demo booking under a temporary QA override; this is not a live insured offer.</span>
+      </div>}
     {error && <ErrorBox error={error} />}
     {preview?.amendmentTerms && <Panel title="Date changes and vendor terms"><p>{amendmentSummary(preview.amendmentTerms)}</p></Panel>}
     <Panel title="Customer details"><div className="form-grid two"><Field label="Customer name"><input value={name} onChange={(e) => setName(e.target.value)} /></Field><Field label="Customer email"><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
@@ -213,9 +283,8 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
     {Boolean(requirements?.notAllowed?.length) && <label className="acknowledgement"><input type="checkbox" checked={guestRestrictionsAcknowledged} onChange={e => { invalidatePreview(); setGuestRestrictionsAcknowledged(e.target.checked); }} /> I confirm none of these restrictions applies to any traveller. {requirements.notAllowed.join(', ')}.</label>}
     </Panel>{customQuestions.some((q) => !q.appliesPerTraveller) && <Panel title="Activity questions"><div className="form-grid two">{customQuestions.filter((q) => !q.appliesPerTraveller).map((question) => <Field key={question.code} label={`${question.label}${question.required ? ' *' : ''}`} hint={question.helpText || undefined}>{renderQuestion(question, answers[question.code], (value) => setAnswers((old) => ({ ...old, [question.code]: value })))}</Field>)}</div></Panel>}
     <div className="agent-checkout-review">
-      <button className="btn" disabled={busy} onClick={() => void runPreview()}>Preview current price &amp; policy</button>
       {preview && (
-        <div className="rate-card booking-review">
+        <div ref={policyReview} className="rate-card booking-review" tabIndex={-1}>
           <b>{preview.eligible ? 'Ready to book' : 'Cannot book yet'}</b>
           {preview.openDatedTicketsLeft > 0 && (
             <div>{preview.openDatedTicketsLeft} open-dated {preview.openDatedTicketsLeft === 1 ? 'ticket' : 'tickets'} left to buy today.</div>
@@ -243,16 +312,34 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
             <input type="checkbox" checked={policyAccepted} onChange={(e) => setPolicyAccepted(e.target.checked)} />
             I have reviewed and accept the cancellation policy.
           </label>
-          {preview.paymentProvider ? <Checkout key={key} amount={money(preview.price.finalAmount,preview.price.currency)}
-            attempt={attempt} busy={busy} disabled={busy||!preview.eligible||(preview.priceChanged&&!priceAccepted)||!policyAccepted}
-            onSubmit={(m,r)=>void create(m,r)}/> : <div className="agent-checkout-submit">
-            <span>{preview.bookingMode?.replaceAll('_', ' ') || 'Mode unavailable'}</span>
-            {preview.price?.finalAmount != null && <b>Total {money(preview.price.finalAmount, preview.price.currency)}</b>}
-            <button className="btn primary" disabled={busy || !preview.eligible || (preview.priceChanged && !priceAccepted) || !policyAccepted}
-              onClick={() => void create()}>Create booking</button>
+          {preview.paymentProvider && <div ref={paymentStep}>
+            <Checkout key={key} amount={preview.price?.finalAmount == null ? 'Unavailable' : money(preview.price.finalAmount, preview.price.currency)}
+              attempt={attempt} busy={busy} disabled={!canSubmit} onSubmit={(method, result) => void create(method, result)} />
           </div>}
         </div>
       )}
     </div>
+    </div>
+    <footer className="agent-drawer-footer">
+      <section className="agent-checkout-price" aria-label="Booking price" aria-live="polite" aria-atomic="true">
+        <b>{quoteLabel}</b>
+        <AgentPriceBreakdown price={price} context={pricedParty} />
+        {needsPreview && (lastQuote || addOns.length > 0) &&
+          <small>{lastQuote ? 'Preview again to update the total.' : 'Preview the price to include add-ons.'}</small>}
+      </section>
+      <div className="agent-checkout-actions">
+        <button type="button" className={preview ? 'btn' : 'btn primary'} disabled={busy}
+          onClick={() => void runPreview()}>Preview current price &amp; policy</button>
+        {preview && (preview.paymentProvider
+          ? <button type="button" className="btn primary" disabled={!canSubmit}
+            onClick={() => {
+              const target = paymentStep.current?.querySelector('button:not(:disabled)');
+              if (target instanceof HTMLButtonElement) target.focus();
+            }}>Go to payment</button>
+          : <button type="button" className="btn primary" disabled={!canSubmit}
+            onClick={() => void create()}>Create booking</button>)}
+      </div>
+    </footer>
   </>;
+  return embedded ? checkout : <div className="agent-drawer-stage agent-checkout-standalone">{checkout}</div>;
 }

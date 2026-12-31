@@ -45,7 +45,7 @@ describe('Selected traveller prices', () => {
     expect(screen.getByText('Standard price from ' + money(935))).toBeVisible();
     expectDiscount();
     fireEvent.click(screen.getByRole('button', { name: 'View details' }));
-    expect(onView).toHaveBeenCalledWith(product.id, expect.objectContaining(context));
+    expect(onView).toHaveBeenCalledWith(product.id, expect.objectContaining(context), expect.any(HTMLElement));
     search.unmount();
     render(<AgentProductView productId={product.id} context={onView.mock.calls[0][1]} canBook onBack={vi.fn()} />);
     await screen.findByRole('button', { name: 'Book this offer' });
@@ -107,6 +107,36 @@ describe('Agent checkout prices', () => {
     expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toMatchObject({
       expectedQuoteFingerprint: 'quote', expectedCancellationPolicyFingerprint: 'policy',
       sourceFinalAmount: '187.00', cancellationPolicyAcknowledged: true,
+    });
+  });
+
+  it('re-quotes edited parties and sessions and carries over contact details without accepting an old policy', async () => {
+    const first = { ...offer, sessionId: 'am-session', localStartTime: '09:00' };
+    const second = { ...offer, sessionId: 'pm-session', localStartTime: '14:00' };
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+      if (path.endsWith('/preview')) return preview as never;
+      const { travellers } = JSON.parse(String(init?.body));
+      const price = { currency: 'INR', finalAmount: '390.00' };
+      return { ...product, variants: [{ ...product.variants[0], offers: travellers[0].quantity === 2
+        ? [first, second] : [{ ...first, price }, { ...second, price: { ...price, finalAmount: '460.00' } }] }] } as never;
+    });
+    render(<AgentProductView productId={product.id} context={context} canBook onBack={vi.fn()} />);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Book this offer' }))[0]);
+    fireEvent.change(screen.getAllByRole('textbox', { name: 'Full name' })[0], { target: { value: 'Demo Guest' } });
+    fireEvent.click(previewButton());
+    fireEvent.click(await screen.findByRole('checkbox', { name: /reviewed and accept/ }));
+    expect(createButton()).toBeEnabled();
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Adults' }), { target: { value: '1' } });
+    expect(await screen.findByLabelText('Total price')).toHaveTextContent(money(390));
+    expect(screen.getByRole('textbox', { name: 'Full name' })).toHaveValue('Demo Guest');
+    expect(screen.queryByRole('button', { name: 'Create booking' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Session' }), { target: { value: 'rate:pm-session' } });
+    expect(screen.getByLabelText('Total price')).toHaveTextContent(money(460));
+    fireEvent.click(previewButton());
+    await screen.findByText('Ready to book');
+    expect(createButton()).toBeDisabled();
+    expect(JSON.parse(String(request.mock.lastCall?.[1]?.body))).toMatchObject({
+      sessionId: 'pm-session', travellers: [{ travellerType: 'ADULT', quantity: 1 }], sourceFinalAmount: '460.00',
     });
   });
 

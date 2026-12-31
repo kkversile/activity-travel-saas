@@ -1,7 +1,8 @@
 import { useAppUpdateBlock } from '../updates/updateBlockers';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { ErrorBox, Field, money, Panel } from '../components/Ui';
+import { Badge, ErrorBox, Field, money, Panel } from '../components/Ui';
+import { AgentQueue, AgentQueueDetail, AgentQueuePager } from './AgentQueue';
 import './booking-payment.css';
 
 export type Result = 'CAPTURE' | 'FAIL' | 'PEND';
@@ -210,69 +211,79 @@ type Payment = {
   reservation?: { cancellation?: { refund?: { status: string; amount: string } } };
   events: { amount?:string|null; createdAt: string; state: string; reference: string; method: string }[];
 };
+type PaymentEntry = { row: Payment; event: Payment['events'][number] };
+const emptyPaymentFilters = { query: '', method: '', status: '', from: '', to: '' };
+const paymentLabel = (value: string) => value.replaceAll('_', ' ');
+const paymentDate = (value: string) => new Date(value).toLocaleString('en-IN');
+function paymentAmount({ row, event }: PaymentEntry) {
+  const refund = event.state.includes('REFUND') ? row.reservation?.cancellation?.refund?.amount : undefined;
+  return money(event.amount ?? refund ?? row.amount, 'INR');
+}
+
 export function PaymentHistory() {
-  const [rows, setRows] = useState<Payment[]>([]);
+  const [rows, setRows] = useState<Payment[] | null>(null);
   const [error, setError] = useState('');
-  const [search, setSearch] = useState('');
-  const [method, setMethod] = useState('');
-  const [status, setStatus] = useState('');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [draft, setDraft] = useState(emptyPaymentFilters);
+  const [filters, setFilters] = useState(emptyPaymentFilters);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(10);
+  const [selection, setSelection] = useState<PaymentEntry | null>(null);
 
   useEffect(() => {
-    let active = true;
-    void api.request<Payment[]>('/agent/payment-history').then((result) => {
-      if (active && Array.isArray(result)) setRows(result);
-    }).catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); });
-    return () => { active = false; };
+    const controller = new AbortController();
+    void api.request<Payment[]>('/agent/payment-history', { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setRows(Array.isArray(result) ? result : []);
+    }).catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause)); });
+    return () => controller.abort();
   }, []);
 
-  const entries = rows.flatMap((row) => row.events.map((event) => ({ row, event })));
+  const entries = (rows ?? []).flatMap(row => row.events.map(event => ({ row, event })));
   const methods = [...new Set(entries.map(({ event }) => event.method))].sort();
   const statuses = [...new Set(entries.map(({ event }) => event.state))].sort();
-  const keyword = search.trim().toLowerCase();
+  const keyword = filters.query.trim().toLowerCase();
   const filtered = entries.filter(({ row, event }) => {
     const date = event.createdAt.slice(0, 10);
-    return (!method || event.method === method) && (!status || event.state === status)
-      && (!from || date >= from) && (!to || date <= to)
-      && [row.code, row.title, event.reference].some((value) => value?.toLowerCase().includes(keyword));
+    return (!filters.method || event.method === filters.method) && (!filters.status || event.state === filters.status)
+      && (!filters.from || date >= filters.from) && (!filters.to || date <= filters.to)
+      && [row.code, row.title, event.reference].some(value => value?.toLowerCase().includes(keyword));
   });
-  const last = Math.max(1, Math.ceil(filtered.length / size));
-  const current = Math.min(page, last);
-  const label = (value: string) => value.replaceAll('_', ' ');
 
   return <Panel title="Payment history">
-    <div className="agent-booking-filters">
-      <Field label="Search payment or booking"><input type="search" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Reference or activity" /></Field>
-      <Field label="Payment method"><select value={method} onChange={(e) => { setMethod(e.target.value); setPage(1); }}>
-        <option value="">All methods</option>{methods.map((item) => <option key={item} value={item}>{label(item)}</option>)}
+    <form className="agent-queue-filters" onSubmit={event => { event.preventDefault(); setFilters(draft); setPage(1); }}>
+      <Field label="Search payment or booking"><input type="search" value={draft.query}
+        onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or activity" /></Field>
+      <Field label="Payment method"><select value={draft.method} onChange={event => setDraft({ ...draft, method: event.target.value })}>
+        <option value="">All methods</option>{methods.map(method => <option key={method} value={method}>{paymentLabel(method)}</option>)}
       </select></Field>
-      <Field label="Payment status"><select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
-        <option value="">All statuses</option>{statuses.map((item) => <option key={item} value={item}>{label(item)}</option>)}
+      <Field label="Payment status"><select value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value })}>
+        <option value="">All statuses</option>{statuses.map(status => <option key={status} value={status}>{paymentLabel(status)}</option>)}
       </select></Field>
-      <Field label="Transaction date from"><input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} /></Field>
-      <Field label="Transaction date to"><input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} /></Field>
-    </div>
+      <Field label="Transaction date from"><input type="date" value={draft.from} onChange={event => setDraft({ ...draft, from: event.target.value })} /></Field>
+      <Field label="Transaction date to"><input type="date" value={draft.to} onChange={event => setDraft({ ...draft, to: event.target.value })} /></Field>
+      <div className="agent-queue-actions">
+        <button type="submit" className="btn primary">Apply filters</button>
+        <button type="button" className="btn" onClick={() => { setDraft(emptyPaymentFilters); setFilters(emptyPaymentFilters); setPage(1); }}>Clear</button>
+      </div>
+    </form>
     {error && <ErrorBox error={error} />}
-    <div className="agent-table-wrap"><table className="agent-table">
-      <thead><tr><th>Booking</th><th>Activity</th><th>Method</th><th>Amount</th><th>Status</th><th>Reference</th></tr></thead>
-      <tbody>{filtered.slice((current - 1) * size, current * size).map(({ row, event }) => <tr key={event.reference}>
-        <td>{row.code || 'No booking'}<br /><small>{new Date(event.createdAt).toLocaleString('en-IN')}</small></td>
-        <td>{row.title}</td><td>{label(event.method)}</td>
-        <td>{money(event.amount ?? (event.state.includes('REFUND') ? row.reservation?.cancellation?.refund?.amount ?? row.amount : row.amount), 'INR')}</td>
-        <td>{label(event.state)} <small>Test</small></td><td>{event.reference}</td>
-      </tr>)}</tbody>
-    </table></div>
-    {!filtered.length && !error && <div className="agent-empty">No payment transactions match these filters.</div>}
-    <div className="agent-pagination">
-      <label>Rows per page <select value={size} onChange={(e) => { setSize(Number(e.target.value)); setPage(1); }}>
-        {[10, 25, 50].map((item) => <option key={item}>{item}</option>)}
-      </select></label>
-      <button className="btn small" disabled={current <= 1} onClick={() => setPage(current - 1)}>Previous</button>
-      <span role="status">Page {current} of {last} · {filtered.length} transactions</span>
-      <button className="btn small" disabled={current >= last} onClick={() => setPage(current + 1)}>Next</button>
-    </div>
+    {!rows && !error && <p className="agent-empty">Loading transactions…</p>}
+    {rows && !filtered.length && <p className="agent-empty">No payment transactions match these filters.</p>}
+    <AgentQueue name="Payment transactions" rows={filtered.slice((page - 1) * size, page * size)}
+      rowKey={({ row, event }) => row.id + ':' + event.reference + ':' + event.state}
+      columns={[
+        { label: 'Reference', render: ({ event }) => <span className="agent-mono">{event.reference}</span> },
+        { label: 'Booking', render: ({ row }) => <>{row.code || 'No booking'}<small>{row.title}</small></> },
+        { label: 'Method', render: ({ event }) => <>{paymentLabel(event.method)}<small>{paymentDate(event.createdAt)}</small></> },
+        { label: 'Amount', render: paymentAmount },
+        { label: 'Status', render: ({ event }) => <><Badge value={event.state} /><small>Test</small></> },
+        { label: 'Actions', render: entry => <button type="button" className="btn small" onClick={() => setSelection(entry)}>View details</button> },
+      ]} />
+    <AgentQueuePager page={page} size={size} count={filtered.length} onPage={setPage}
+      onSize={next => { setSize(next); setPage(1); }} />
+    {selection && <AgentQueueDetail title={selection.event.reference} onClose={() => setSelection(null)} fields={[
+      ['Booking', selection.row.code || 'No booking'], ['Activity', selection.row.title],
+      ['Transaction date', paymentDate(selection.event.createdAt)], ['Method', paymentLabel(selection.event.method)],
+      ['Status', <Badge value={selection.event.state} />], ['Amount', paymentAmount(selection)], ['Gateway', 'Test'],
+    ]} />}
   </Panel>;
 }

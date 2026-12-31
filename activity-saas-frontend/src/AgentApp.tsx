@@ -1,4 +1,5 @@
-import { Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import type { User } from './api';
 import { agentCanBook, agentPageFromPath, agentPaths, appPath, routePath, type AgentPage } from './appRoutes';
 import { Loading } from './components/Ui';
@@ -7,10 +8,76 @@ import type { AgentSearchContext, AgentSearchState } from './pages/AgentMarketpl
 import { AgentBookings, AgentDashboardPage, AgentFinancePage, AgentMarketplace, AgentProductView,
   AgentReportsPage, AgentSettingsPage, PartnerSupportPage } from './lazyPages';
 
+type ActivitySelection = { id: string; context: AgentSearchContext };
+const drawerTransitionMs = 340;
+
+function prefersReducedMotion() {
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+function activityFromHistory(page: AgentPage): ActivitySelection | null {
+  return page === 'marketplace' ? window.history.state?.agentActivity ?? null : null;
+}
+
+function ActivityDrawer({ selection, canBook, onBack, onViewBookings, restoreFocus }: {
+  selection: ActivitySelection | null;
+  canBook: boolean;
+  onBack: () => void;
+  onViewBookings: () => void;
+  restoreFocus: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const [retainedSelection, setRetainedSelection] = useState(selection);
+
+  if (selection && retainedSelection !== selection) setRetainedSelection(selection);
+
+  useLayoutEffect(() => {
+    const drawer = dialog.current;
+    if (!drawer) return;
+    if (selection) {
+      if (!drawer.open) drawer.showModal();
+      if (scroll.current) scroll.current.scrollTop = 0;
+      closeButton.current?.focus({ preventScroll: true });
+    } else if (drawer.open) {
+      drawer.close();
+      restoreFocus();
+    }
+  }, [selection, restoreFocus]);
+
+  useEffect(() => {
+    // Retain the visible activity until the native dialog's exit transition has completed.
+    if (selection || !retainedSelection) return;
+    if (prefersReducedMotion() || !window.CSS?.supports?.('transition-behavior', 'allow-discrete')) {
+      setRetainedSelection(null);
+      return;
+    }
+    const closeTimer = window.setTimeout(() => setRetainedSelection(null), drawerTransitionMs);
+    return () => window.clearTimeout(closeTimer);
+  }, [selection, retainedSelection]);
+
+  return <dialog className="agent-activity-dialog" aria-label="Activity details and booking" aria-labelledby="agent-activity-title" ref={dialog}
+    onCancel={(event) => {
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      onBack();
+    }}
+    onClick={(event) => { if (event.target === event.currentTarget) onBack(); }}>
+    <button type="button" className="agent-nav-link agent-activity-close" aria-label="Close activity" ref={closeButton} onClick={onBack}>×</button>
+    <div className="agent-activity-scroll" ref={scroll}>
+      {retainedSelection && <Suspense fallback={<Loading text="Loading published activity…" />}>
+        <AgentProductView productId={retainedSelection.id} context={retainedSelection.context} canBook={canBook}
+          onBack={onBack} onViewBookings={onViewBookings} />
+      </Suspense>}
+    </div>
+  </dialog>;
+}
+
 export default function AgentApp({ user, logout, onChangePassword }: { user: User; logout: () => void; onChangePassword: () => void }) {
-  const [selection, setSelection] = useState<{ id: string; context: AgentSearchContext } | null>(null);
-  const [searchState, setSearchState] = useState<AgentSearchState>();
   const [requestedPage, setPage] = useState<AgentPage>(() => agentPageFromPath(window.location.pathname));
+  const [selection, setSelection] = useState(() => activityFromHistory(requestedPage));
+  const [searchState, setSearchState] = useState<AgentSearchState>();
   const canBook = agentCanBook(user.organizationRole);
   const allowed: AgentPage[] = [
     'dashboard', ...(user.organizationRole === 'FINANCE' ? [] : ['marketplace' as const]), 'bookings',
@@ -18,12 +85,53 @@ export default function AgentApp({ user, logout, onChangePassword }: { user: Use
     'reports', 'settings', 'support',
   ];
   const page = allowed.includes(requestedPage) ? requestedPage : 'dashboard';
-  const marketScroll = useRef(0);
+  const routeTransition = useRef<ViewTransition | null>(null);
+  const activityTrigger = useRef<HTMLElement | null>(null);
+  const navigating = useRef(false);
+  const closingActivity = useRef(false);
+
+  const restoreFocus = useCallback(() => {
+    if (navigating.current) return;
+    if (activityTrigger.current?.isConnected) activityTrigger.current.focus({ preventScroll: true });
+    else document.getElementById('agent-page-heading')?.focus({ preventScroll: true });
+  }, []);
 
   useEffect(() => {
     const title = document.title;
-    document.title = "Voya Agent Marketplace";
-    return () => { document.title = title; };
+    document.title = 'Voya Agent Marketplace';
+    return () => {
+      const pending = routeTransition.current;
+      routeTransition.current = null;
+      pending?.skipTransition();
+      document.title = title;
+    };
+  }, []);
+
+  const displayPage = useCallback((next: AgentPage, detail: ActivitySelection | null) => {
+    routeTransition.current?.skipTransition();
+    const update = () => {
+      navigating.current = true;
+      try {
+        flushSync(() => {
+          setPage(next);
+          setSelection(detail);
+        });
+        window.scrollTo(0, 0);
+        if (!detail) document.getElementById('agent-page-heading')?.focus({ preventScroll: true });
+      } finally {
+        navigating.current = false;
+      }
+    };
+    if (!document.startViewTransition || prefersReducedMotion()) {
+      update();
+      return;
+    }
+    const transition = document.startViewTransition(() => {
+      if (routeTransition.current === transition) update();
+    });
+    routeTransition.current = transition;
+    const clear = () => { if (routeTransition.current === transition) routeTransition.current = null; };
+    void transition.finished.then(clear, clear);
   }, []);
 
   useEffect(() => {
@@ -32,31 +140,45 @@ export default function AgentApp({ user, logout, onChangePassword }: { user: Use
       window.history.replaceState({}, '', appPath(agentPaths[page]));
     }
     const onPopState = () => {
-      setPage(agentPageFromPath(window.location.pathname));
-      setSelection(null);
+      closingActivity.current = false;
+      const next = agentPageFromPath(window.location.pathname);
+      const detail = activityFromHistory(next);
+      if (next === page && !routeTransition.current) setSelection(detail);
+      else displayPage(next, detail);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [page]);
+  }, [page, requestedPage, displayPage]);
 
   function navigate(next: AgentPage) {
     if (!allowed.includes(next)) return;
     const path = appPath(agentPaths[next]);
-    if (window.location.pathname !== path) window.history.pushState({}, '', path);
-    setPage(next);
-    setSelection(null);
-    window.scrollTo(0, 0);
+    if (next === page && !routeTransition.current) {
+      document.getElementById('agent-page-heading')?.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (activityFromHistory(page)) window.history.replaceState({}, '', path);
+    else window.history.pushState({}, '', path);
+    displayPage(next, null);
   }
 
-  function showProduct(id: string, context: AgentSearchContext) {
-    marketScroll.current = window.scrollY;
-    setSelection({ id, context });
-    window.scrollTo(0, 0);
+  function showProduct(id: string, context: AgentSearchContext, trigger?: HTMLElement) {
+    activityTrigger.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    const detail = { id, context };
+    window.history.pushState({ agentActivity: detail }, '', window.location.href);
+    setSelection(detail);
   }
 
   function returnToMarketplace() {
-    setSelection(null);
-    requestAnimationFrame(() => window.scrollTo(0, marketScroll.current));
+    if (activityFromHistory(page) && window.history.length > 1) {
+      if (closingActivity.current) return;
+      closingActivity.current = true;
+      window.history.back();
+    } else {
+      window.history.replaceState({}, '', window.location.href);
+      setSelection(null);
+    }
   }
 
   let content: ReactNode;
@@ -66,14 +188,14 @@ export default function AgentApp({ user, logout, onChangePassword }: { user: Use
   else if (page === 'support') content = <PartnerSupportPage agent />;
   else if (page === 'reports') content = <AgentReportsPage />;
   else if (page === 'settings') content = <AgentSettingsPage user={user} canManage={user.organizationRole === 'OWNER'} />;
-  else if (selection) content = <AgentProductView productId={selection.id} context={selection.context} canBook={canBook}
-    onBack={returnToMarketplace} onViewBookings={() => navigate('bookings')} />;
   else content = <AgentMarketplace initial={searchState} onStateChange={setSearchState} onView={showProduct}
     savedKey={user.tenantId + ':' + user.id} />;
 
   return <AgentShell user={user} activeKey={page} allowed={allowed} onNavigate={navigate} onSignOut={logout} onChangePassword={onChangePassword}>
     <Suspense fallback={<Loading />}>
-      <div className="agent-route-reveal" key={page === 'marketplace' ? selection?.id ?? page : page}>{content}</div>
+      <div className="agent-route-reveal" key={page}>{content}</div>
     </Suspense>
+    <ActivityDrawer selection={page === 'marketplace' ? selection : null} canBook={canBook} onBack={returnToMarketplace}
+      onViewBookings={() => navigate('bookings')} restoreFocus={restoreFocus} />
   </AgentShell>;
 }
