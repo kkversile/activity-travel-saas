@@ -85,6 +85,7 @@ html:has(.agent-marketplace-shell) { view-transition-name:none; }
 }
 .agent-detail-reveal { animation:agent-page-in 260ms ease both; }
 @keyframes agent-reveal { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+@keyframes agent-discovery-reveal { from { opacity:0; transform:translateY(16px); } to { opacity:1; transform:none; } }
 
 .agent-menu-dialog { width:min(430px,calc(100% - 24px)); max-height:calc(100dvh - 24px); padding:18px; border:1px solid #526859; border-radius:17px; background:var(--agent-panel); color:var(--agent-ink); }
 html:has(.agent-marketplace-shell :is(.agent-menu-dialog,.agent-activity-dialog)[open]) { overflow:hidden; scrollbar-gutter:stable; }
@@ -171,6 +172,12 @@ html:has(.agent-marketplace-shell :is(.agent-menu-dialog,.agent-activity-dialog)
 .agent-market-hero img { object-fit:cover; object-position:57% 52%; }
 .agent-market-hero::before { content:""; z-index:0; background:linear-gradient(90deg,#10211bef,#12241bca 28%,#14271f4d 66%,transparent),linear-gradient(0deg,#101d18bb,transparent 53%); }
 .agent-market-hero > div { z-index:1; padding:23px clamp(16px,4vw,46px) 51px; }
+.agent-market-hero > div > *,
+.agent-market-search > * { animation:agent-discovery-reveal 340ms var(--agent-motion-ease) both; }
+.agent-market-hero > div > :nth-child(2) { animation-delay:45ms; }
+.agent-market-hero > div > :nth-child(3) { animation-delay:90ms; }
+.agent-market-search > :first-child { animation-delay:135ms; }
+.agent-market-search > :nth-child(2) { animation-delay:180ms; }
 .agent-marketplace-shell .agent-content .agent-market-hero p { margin:0 0 12px; color:#ffdfa7; text-transform:uppercase; letter-spacing:.16em; font-size:.71rem; font-weight:750; }
 .agent-marketplace-shell .agent-content .agent-market-hero h2 { margin:0; color:var(--agent-ink); font:400 clamp(47px,5.4vw,76px)/.98 var(--agent-heading); letter-spacing:-.055em; }
 .agent-market-hero em { color:var(--agent-accent); display:block; }
@@ -203,9 +210,13 @@ html:has(.agent-marketplace-shell :is(.agent-menu-dialog,.agent-activity-dialog)
 .agent-marketplace-shell .agent-availability { display:block; margin-top:2px; }
 .agent-marketplace-shell .agent-content .shared-date-picker-popover { animation:agent-reveal 220ms ease-out; }
 .agent-product-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
-.agent-product-card { min-width:0; display:flex; flex-direction:column; overflow:hidden; background:var(--agent-panel); border:1px solid var(--agent-line); border-radius:16px; animation:agent-reveal 370ms cubic-bezier(.22,.75,.25,1) both; }
-.agent-product-card:nth-child(3n+2) { animation-delay:55ms; }
-.agent-product-card:nth-child(3n) { animation-delay:110ms; }
+.agent-product-card { min-width:0; display:flex; flex-direction:column; overflow:hidden; background:var(--agent-panel); border:1px solid var(--agent-line); border-radius:16px; animation:agent-discovery-reveal 340ms var(--agent-motion-ease) both; }
+.agent-product-card:nth-child(2) { animation-delay:42ms; }
+.agent-product-card:nth-child(3) { animation-delay:84ms; }
+.agent-product-card:nth-child(4) { animation-delay:126ms; }
+.agent-product-card:nth-child(5) { animation-delay:168ms; }
+.agent-product-card:nth-child(6) { animation-delay:210ms; }
+.agent-product-card:nth-child(n+7) { animation-delay:252ms; }
 .agent-card-photo { position:relative; background:#31463a; aspect-ratio:2; overflow:hidden; }
 .agent-marketplace-shell .agent-card-photo .marketplace-photo { width:100%; height:100%; max-width:none; }
 .agent-marketplace-shell .agent-card-photo .marketplace-photo img { width:100%; height:100%; object-fit:cover; transition:transform .4s; }
@@ -250,6 +261,7 @@ html:has(.agent-marketplace-shell :is(.agent-menu-dialog,.agent-activity-dialog)
     --agent-dialog-offset:translateY(16px);
     inset:0; width:100%; border:0; border-radius:0;
   }
+  .agent-marketplace-shell .agent-activity-dialog :is(input, select, textarea) { font-size:16px; }
   .agent-product-grid { grid-template-columns:minmax(0,1fr); }
   .agent-market-hero { min-height:248px; align-items:end; border-radius:17px; }
   .agent-market-hero::before { background:linear-gradient(0deg,#101f18f5 5%,#13291cbe 52%,#15281a1f); }
@@ -272,7 +284,8 @@ html:has(.agent-marketplace-shell :is(.agent-menu-dialog,.agent-activity-dialog)
 }
 @media (prefers-reduced-motion:reduce) {
   .agent-marketplace-shell :is(.agent-route-reveal,.agent-detail-reveal,.agent-product-card,.agent-menu-dialog,.shared-date-picker-popover,
-    .agent-menu-dialog[open] nav .agent-nav-link,.agent-filter-dialog[open] .agent-advanced-fields > *) { animation:none; }
+    .agent-menu-dialog[open] nav .agent-nav-link,.agent-filter-dialog[open] .agent-advanced-fields > *,
+    .agent-market-hero > div > *,.agent-market-search > *) { animation:none; }
   .agent-marketplace-shell :is(.agent-nav-link,.agent-nav-highlight,.agent-card-photo img,.agent-menu-dialog,.agent-activity-dialog),
   .agent-marketplace-shell :is(.agent-menu-dialog,.agent-activity-dialog)::backdrop { transition:none; }
   ::view-transition-group(voya-agent-page),

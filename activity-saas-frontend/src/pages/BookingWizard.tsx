@@ -19,20 +19,37 @@ type TravellerDetails = {
   canSwim: boolean; email: string; phone: string; reviewWhatsApp: boolean; isLead: boolean;
   answers: Record<string, unknown>;
 };
+type Question = { code: string; label: string; helpText?: string | null; type: 'TEXT' | 'NUMBER' | 'BOOLEAN' | 'SELECT'; required: boolean; options?: unknown; appliesPerTraveller: boolean };
+type CheckoutOptions = { requiresPickup?: boolean; pickup?: PickupOffer; questions?: Question[] };
+type PickupDetails = { address: string; landmark: string; phone: string; postalCode: string };
+type AddOn = { id: string; name: string; price: string };
 export type AgentCheckoutDraft = {
   customerName: string; customerEmail: string; guests: TravellerDetails[];
+  revisionId?: string;
+  ratePlanId: string;
+  pickupScope: string;
+  options: CheckoutOptions;
+  answers: Record<string, unknown>;
+  availableAddOns: AddOn[];
+  selections: Record<string, string>;
+  visitorCategory: string;
+  visitorBands: string[];
+  pickup: PickupDetails;
+  pickupOption: PickupOption | '';
 } | null;
-type Question = { code: string; label: string; helpText?: string | null; type: 'TEXT' | 'NUMBER' | 'BOOLEAN' | 'SELECT'; required: boolean; options?: unknown; appliesPerTraveller: boolean };
 
-function expandTravellers(context: Context) { return context.travellers.flatMap((traveller) => Array.from({ length: traveller.quantity }, () => ({ travellerType: traveller.travellerType, quantity: 1 }))); }
-function travellerDraft(context: Context, draft: AgentCheckoutDraft): TravellerDetails[] {
+function travellerDraft(context: Context, draft: AgentCheckoutDraft, keepAnswers: boolean): TravellerDetails[] {
   const guests = new Map<string, TravellerDetails[]>();
   for (const guest of draft?.guests ?? []) {
     const group = guests.get(guest.travellerType) ?? [];
     group.push(guest);
     guests.set(guest.travellerType, group);
   }
-  return expandTravellers(context).map((traveller, index) => {
+  const party = [...context.travellers].sort((left, right) =>
+    Number(right.travellerType === 'ADULT') - Number(left.travellerType === 'ADULT'));
+  const travellers = party.flatMap(({ travellerType, quantity }) =>
+    Array.from({ length: quantity }, () => ({ travellerType, quantity: 1 })));
+  return travellers.map((traveller, index) => {
     const previous = guests.get(traveller.travellerType)?.shift();
     const isLead = index === 0;
     return {
@@ -40,9 +57,30 @@ function travellerDraft(context: Context, draft: AgentCheckoutDraft): TravellerD
       weightKg: previous?.weightKg ?? '', heightCm: previous?.heightCm ?? '', canSwim: previous?.canSwim ?? false,
       email: previous?.email ?? '', phone: previous?.phone ?? '',
       isLead, reviewWhatsApp: Boolean(isLead && previous?.isLead && previous.reviewWhatsApp),
-      answers: {},
+      answers: keepAnswers ? previous?.answers ?? {} : {},
     };
   });
+}
+
+function availableSelections(selections: Record<string, string>, addOns: AddOn[]) {
+  return Object.fromEntries(Object.entries(selections).filter(([id]) => addOns.some(addOn => addOn.id === id)));
+}
+
+function compatibleAnswers(answers: Record<string, unknown>, questions: Question[], perTraveller: boolean) {
+  const compatible = questions.filter(question => question.appliesPerTraveller === perTraveller);
+  return Object.fromEntries(Object.entries(answers).filter(([code, answer]) => {
+    const question = compatible.find(item => item.code === code);
+    if (question?.type === 'SELECT') {
+      return Array.isArray(question.options) && question.options.some(option => String(option) === String(answer));
+    }
+    if (question?.type === 'NUMBER') return typeof answer === 'number' && Number.isFinite(answer);
+    if (question?.type === 'TEXT') return typeof answer === 'string';
+    return question?.type === 'BOOLEAN' && typeof answer === 'boolean';
+  }));
+}
+
+function manualPickupChoice(offer: PickupOffer | undefined, selection: PickupOption | '') {
+  return offer?.distantFee && !offer.pricedByPostalCode && selection ? selection : undefined;
 }
 
 function createAttemptId() {
@@ -56,14 +94,18 @@ function createAttemptId() {
 function policyRange(rule: any) { if (rule.kind === 'THRESHOLD_REFUND') return 'Refund before activity start'; const min = Number(rule.minDaysBefore); const max = rule.maxDaysBefore == null ? null : Number(rule.maxDaysBefore); if (min === 0 && max === 0) return 'On the service day'; if (max == null) return `${min}+ days before service`; return `${min}-${max} days before service`; }
 function policyCharge(rule: any, currency?: string) { if (rule.kind === 'THRESHOLD_REFUND') return refundPolicySummary(rule); return rule.chargeType === 'PERCENTAGE' ? `${rule.chargeValue}% cancellation charge` : `${currency || ''}${rule.chargeValue} cancellation charge`; }
 
-export default function BookingWizard({ product, offer, context, onDone, onViewBookings, embedded = false, onSelectionLock, draftRef }: {
+export default function BookingWizard({ product, offer, context, onDone, onViewBookings, embedded = false, onSelectionLock, draftRef, pickupScope = offer.ratePlanId }: {
   product: any; offer: Offer; context: Context; onDone: () => void; onViewBookings?: () => void;
-  embedded?: boolean; onSelectionLock?: (locked: boolean) => void; draftRef?: RefObject<AgentCheckoutDraft>;
+  embedded?: boolean; onSelectionLock?: (locked: boolean) => void; draftRef?: RefObject<AgentCheckoutDraft>; pickupScope?: string;
 }) {
-  const [name, setName] = useState(() => draftRef?.current?.customerName ?? 'Demo customer');
-  const [email, setEmail] = useState(() => draftRef?.current?.customerEmail ?? 'customer@example.com');
-  const [details, setDetails] = useState(() => travellerDraft(context, draftRef?.current ?? null));
-  const [answers, setAnswers] = useState<Record<string, unknown>>({});
+  const draft = draftRef?.current ?? null;
+  const revisionId: string | undefined = product._listingRevisionId;
+  const bookingDraft = draft && draft.revisionId === revisionId ? draft : null;
+  const samePickup = bookingDraft?.pickupScope === pickupScope;
+  const [name, setName] = useState(() => draft?.customerName ?? 'Demo customer');
+  const [email, setEmail] = useState(() => draft?.customerEmail ?? 'customer@example.com');
+  const [details, setDetails] = useState(() => travellerDraft(context, draft, Boolean(bookingDraft)));
+  const [answers, setAnswers] = useState<Record<string, unknown>>(() => bookingDraft?.answers ?? {});
   const [lastQuote, setLastQuote] = useState<any>(null);
   const [needsPreview, setNeedsPreview] = useState(false);
   const formRevision = useRef(0);
@@ -83,27 +125,34 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
   };
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [created, setCreated] = useState<any>(null); const [priceAccepted, setPriceAccepted] = useState(false); const [policyAccepted, setPolicyAccepted] = useState(false);
   useEffect(() => {
-    if (draftRef) draftRef.current = created ? null : { customerName: name, customerEmail: email, guests: details };
-  }, [draftRef, created, name, email, details]);
-  useEffect(() => {
     if (!embedded || !preview) return;
     policyReview.current?.focus({ preventScroll: true });
     policyReview.current?.scrollIntoView?.({ block: 'start' });
   }, [embedded, preview]);
-  const [availableAddOns, setAvailableAddOns] = useState<Array<{ id: string; name: string; price: string }>>(product.availableAddOns || []);
-  const [selections, setSelections] = useState<Record<string, string>>({});
+  const [availableAddOns, setAvailableAddOns] = useState<AddOn[]>(() => product.availableAddOns ?? bookingDraft?.availableAddOns ?? []);
+  const [selections, setSelections] = useState<Record<string, string>>(() => availableSelections(bookingDraft?.selections ?? {}, availableAddOns));
   const addOns = Object.entries(selections).filter(([, value]) => Number(value) > 0).map(([id, quantity]) => ({ id, quantity: Number(quantity) }));
-  const [visitorCategory, setVisitorCategory] = useState('');
-  const [visitorBands, setVisitorBands] = useState<string[]>([]);
+  const [visitorCategory, setVisitorCategory] = useState(() => bookingDraft?.visitorCategory ?? '');
+  const [visitorBands, setVisitorBands] = useState<string[]>(() => bookingDraft?.ratePlanId === offer.ratePlanId ? bookingDraft.visitorBands : []);
   const [attempt,setAttempt]=useState<Attempt>();
   useAppUpdateBlock(!created || busy ? 'quiet' : false);
   useEffect(() => {
     onSelectionLock?.(busy || Boolean(attempt || created));
     return () => onSelectionLock?.(false);
   }, [busy, attempt, created, onSelectionLock]);
-  const [checkoutOptions, setCheckoutOptions] = useState<{ requiresPickup?: boolean; pickup?: PickupOffer; questions?: Question[] }>({});
-  const [pickupOption, setPickupOption] = useState<PickupOption | ''>('');
-  const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '', postalCode: '' });
+  const [checkoutOptions, setCheckoutOptions] = useState<CheckoutOptions>(() => ({
+    questions: bookingDraft?.options.questions,
+    ...(samePickup && { requiresPickup: bookingDraft.options.requiresPickup, pickup: bookingDraft.options.pickup }),
+  }));
+  const [pickupOption, setPickupOption] = useState<PickupOption | ''>(() => (samePickup && bookingDraft.pickupOption) || '');
+  const [pickup, setPickup] = useState<PickupDetails>(() => draft?.pickup ?? { address: '', landmark: '', phone: '', postalCode: '' });
+  useEffect(() => {
+    if (draftRef) draftRef.current = created ? null : {
+      customerName: name, customerEmail: email, guests: details, revisionId, ratePlanId: offer.ratePlanId,
+      pickupScope, options: checkoutOptions, answers, availableAddOns, selections, visitorCategory, visitorBands, pickup, pickupOption,
+    };
+  }, [draftRef, created, name, email, details, revisionId, offer.ratePlanId,
+    pickupScope, checkoutOptions, answers, availableAddOns, selections, visitorCategory, visitorBands, pickup, pickupOption]);
   const updatePickup = (field: keyof typeof pickup, value: string) => {
     setPickup(current => ({ ...current, [field]: value }));
     invalidatePreview();
@@ -116,7 +165,9 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
   const phoneRequired = questions.some(question => question.code === 'mobile' && question.required);
   const builtInGuestFields = ['traveller_name', 'guest_age', 'guest_weight_kg', 'mobile'];
   const customQuestions = questions.filter(question => !builtInGuestFields.includes(question.code));
-  const pickupInput = checkoutOptions.requiresPickup ? { pickupDetails: pickup, ...(pickupOption ? { pickupOption } : {}) } : {};
+  const pickupInput = checkoutOptions.requiresPickup
+    ? { pickupDetails: pickup, pickupOption: manualPickupChoice(checkoutOptions.pickup, pickupOption) }
+    : {};
   const ageBands = offer.ticketAgeBands ?? [];
   const ticketTypeForGuest = (age: string) => age === '' ? 'Enter age to assign ticket' : ticketForAge(ageBands, Number(age))?.travellerType ?? 'No ticket matches this age';
   const bookingRows = details.map((d) => ({ ...d, age: d.age === '' ? undefined : Number(d.age), weightKg: d.weightKg === "" ? undefined : Number(d.weightKg), heightCm: d.heightCm === "" ? undefined : Number(d.heightCm), email: d.email || undefined, phone: d.phone || undefined }));
@@ -141,7 +192,7 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
       searchAttemptId: offer.selectionContext?.experienceMasterId ? context.searchAttemptId : undefined,
       travellers: details.map(({ travellerType, quantity }) => ({ travellerType, quantity: Number(quantity) })),
       units: context.units, travellerDetails: bookingRows, guestRestrictionsAcknowledged, bookingAnswers: answers,
-      ...pickupInput, addOns, visitorCategory: visitorCategory || undefined,
+      ...pickupInput, addOns, visitorCategory: visitorBands.includes(visitorCategory) ? visitorCategory : undefined,
       sourceQuoteFingerprint: offer.quoteFingerprint,
       sourceFinalAmount: offer.price?.finalAmount == null ? undefined : String(offer.price.finalAmount),
     };
@@ -160,19 +211,44 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
       if (Object.values(selections).some(value => value && (!/^\d+$/.test(value) || Number(value) > 25))) {
         throw new Error('Choose a whole number between 0 and 25 for each add-on.');
       }
+      const selection = bookingSelection();
       const result = await api.request<any>('/agent/bookings/preview', {
-        method: 'POST', body: JSON.stringify(bookingSelection()), signal: controller.signal,
+        method: 'POST', body: JSON.stringify(selection), signal: controller.signal,
       });
       // A response to an earlier selection cannot authorize the edited booking.
       if (controller.signal.aborted || revision !== formRevision.current) return;
-      setAvailableAddOns(result.availableAddOns || []);
-      setSelections(current => Object.fromEntries(Object.entries(current)
-        .filter(([id]) => result.availableAddOns?.some((item: { id: string }) => item.id === id))));
-      setVisitorBands(result.visitorCategories ?? (result.visitorPricingAvailable ? ['INDIAN', 'FOREIGN', ...(result.saarcPricingAvailable ? ['SAARC'] : [])] : []));
-      setCheckoutOptions({ requiresPickup: result.requiresPickup, pickup: result.pickup, questions: result.questions });
+      const currentAddOns = (result.availableAddOns ?? availableAddOns) as AddOn[];
+      const currentSelections = availableSelections(selections, currentAddOns);
+      setAvailableAddOns(currentAddOns);
+      setSelections(currentSelections);
+      const hasVisitorOptions = Array.isArray(result.visitorCategories) || typeof result.visitorPricingAvailable === 'boolean';
+      const supportedVisitorBands = result.visitorPricingAvailable
+        ? ['INDIAN', 'FOREIGN', ...(result.saarcPricingAvailable ? ['SAARC'] : [])] : [];
+      const currentVisitorBands: string[] = hasVisitorOptions
+        ? result.visitorCategories ?? supportedVisitorBands : visitorBands;
+      const currentVisitorCategory = currentVisitorBands.includes(visitorCategory) ? visitorCategory : undefined;
+      setVisitorBands(currentVisitorBands);
+      if (hasVisitorOptions) setVisitorCategory(currentVisitorCategory ?? '');
+      const currentOptions: CheckoutOptions = {
+        questions: result.questions ?? checkoutOptions.questions,
+        ...(typeof result.requiresPickup === 'boolean'
+          ? { requiresPickup: result.requiresPickup, pickup: result.pickup }
+          : { requiresPickup: checkoutOptions.requiresPickup, pickup: checkoutOptions.pickup }),
+      };
+      const currentPickupOption = manualPickupChoice(currentOptions.pickup, pickupOption);
+      setCheckoutOptions(currentOptions);
+      setPickupOption(currentPickupOption ?? '');
+      if (Array.isArray(result.questions)) {
+        setAnswers(current => compatibleAnswers(current, result.questions, false));
+        setDetails(rows => rows.map(guest => ({ ...guest, answers: compatibleAnswers(guest.answers, result.questions, true) })));
+      }
       if (lastQuote?.contextFingerprint !== result.contextFingerprint) setAttempt(undefined);
       setLastQuote(result);
-      setNeedsPreview(false);
+      const selectionChanged = currentVisitorCategory !== selection.visitorCategory ||
+        Boolean(currentOptions.requiresPickup) !== Boolean(selection.pickupDetails) ||
+        currentPickupOption !== selection.pickupOption ||
+        addOns.some(({ id }) => !(id in currentSelections));
+      setNeedsPreview(Boolean(result.eligible && selectionChanged));
     } catch (e) {
       if (!controller.signal.aborted) {
         setNeedsPreview(true);
@@ -281,7 +357,7 @@ export default function BookingWizard({ product, offer, context, onDone, onViewB
     {detail.isLead && detail.phone && <label><input type="checkbox" checked={detail.reviewWhatsApp} onChange={e => setDetail(index, 'reviewWhatsApp', e.target.checked)} /> The guest agreed to WhatsApp review requests, one reminder and reply updates at this number.</label>}{customQuestions.filter((q) => q.appliesPerTraveller).map((question) => <Field key={question.code} label={`${question.label}${question.required ? ' *' : ''}`} hint={question.helpText || undefined}>{renderQuestion(question, detail.answers[question.code], (value) => setTravellerAnswer(index, question.code, value))}</Field>)}</div>)}</div>
     {requirements && <p>Fitness level {requirements.fitness}. {requirements.minAge != null && 'Minimum age ' + requirements.minAge + '.'} {requirements.maxAge != null && ' Maximum age ' + requirements.maxAge + '.'}</p>}
     {Boolean(requirements?.notAllowed?.length) && <label className="acknowledgement"><input type="checkbox" checked={guestRestrictionsAcknowledged} onChange={e => { invalidatePreview(); setGuestRestrictionsAcknowledged(e.target.checked); }} /> I confirm none of these restrictions applies to any traveller. {requirements.notAllowed.join(', ')}.</label>}
-    </Panel>{customQuestions.some((q) => !q.appliesPerTraveller) && <Panel title="Activity questions"><div className="form-grid two">{customQuestions.filter((q) => !q.appliesPerTraveller).map((question) => <Field key={question.code} label={`${question.label}${question.required ? ' *' : ''}`} hint={question.helpText || undefined}>{renderQuestion(question, answers[question.code], (value) => setAnswers((old) => ({ ...old, [question.code]: value })))}</Field>)}</div></Panel>}
+    </Panel>{customQuestions.some((q) => !q.appliesPerTraveller) && <Panel title="Activity questions"><div className="form-grid two">{customQuestions.filter((q) => !q.appliesPerTraveller).map((question) => <Field key={question.code} label={`${question.label}${question.required ? ' *' : ''}`} hint={question.helpText || undefined}>{renderQuestion(question, answers[question.code], (value) => setBookingAnswer(question.code, value))}</Field>)}</div></Panel>}
     <div className="agent-checkout-review">
       {preview && (
         <div ref={policyReview} className="rate-card booking-review" tabIndex={-1}>

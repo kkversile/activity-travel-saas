@@ -1,9 +1,10 @@
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import { useEffect, useRef, useState } from 'react';
 import { api, type AgentBooking, type User } from '../api';
-import { Badge, ErrorBox, Field, Loading, Panel, money, shortDate } from '../components/Ui';
+import { Badge, ErrorBox, Field, Loading, Panel, bookingVisitLabel, money, shortDate } from '../components/Ui';
 import { PaymentHistory } from './BookingPayment';
 import { AgentQueue, AgentQueueDetail, AgentQueuePager } from './AgentQueue';
+import { AgentBookingPayment, bookingLeadTraveller, bookingPartySize, useAgentBookingReference } from './agent-booking-records';
 
 type DashboardData = { totalBookings: number; awaitingAction: number; upcomingNext7Days: number; monthToDate: Record<string, { bookings: number; bookingValue: number; commission: number }>; recentBookings: AgentBooking[]; upcomingBookings: AgentBooking[] };
 type FinanceData = { profile: { tier: string; commissionPercent: string | number; creditLimit: string | number; creditDays: number; walletBalance: string | number; creditOutstanding: string | number; markupAllowedPercent: string | number } | null; ledger: Array<{ id: string; entryType: string; paymentMethod: string; amount: string | number; balanceAfter: string | number; reference?: string | null; reason?: string | null; createdAt: string }> };
@@ -57,6 +58,10 @@ export function AgentFinancePage() {
   const [filters, setFilters] = useState(emptyQueueFilters);
   const [selection, setSelection] = useState<LedgerRow | null>(null);
   const [financeView, setFinanceView] = useState<'payments' | 'wallet'>('payments');
+  const [commission, setCommission] = useState<DashboardData['monthToDate'] | null>(null);
+  const ledgerBookingCode = selection?.reference?.trim();
+  const ledgerBooking = useAgentBookingReference(ledgerBookingCode && /^(AG|VY|WB)-[A-Z0-9-]+$/i.test(ledgerBookingCode)
+    ? ledgerBookingCode : undefined);
   useEffect(() => {
     const controller = new AbortController();
     void api.request<FinanceData>('/agent/finance', { signal: controller.signal }).then(result => {
@@ -64,6 +69,9 @@ export function AgentFinancePage() {
     }).catch(cause => {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
     });
+    void api.request<DashboardData>('/agent/dashboard', { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setCommission(result.monthToDate);
+    }).catch(() => { /* The balance and transaction history remain available. */ });
     return () => controller.abort();
   }, []);
 
@@ -81,19 +89,25 @@ export function AgentFinancePage() {
         .some(value => value?.replaceAll('_', ' ').toLowerCase().includes(term)));
   });
   const walletStart = (walletPage - 1) * walletSize;
+  const commissionAmounts = Object.entries(commission ?? {});
+  const walletDate = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
   return <div className="agent-page-stack">
     <div className="agent-section-heading"><div><h2>Payments &amp; commission</h2><p>Wallet and credit figures reflect the latest recorded account entries.</p></div></div>
-    <div className="agent-kpis agent-kpis-three">
+    <div className="agent-kpis">
       <article><small>Wallet balance</small><strong>{money(profile?.walletBalance || 0, 'INR')}</strong><span>Available account balance</span></article>
       <article><small>Credit outstanding</small><strong>{money(profile?.creditOutstanding || 0, 'INR')}</strong><span>Credit limit {money(profile?.creditLimit || 0, 'INR')}</span></article>
       <article><small>Commission rate</small><strong>{Number(profile?.commissionPercent || 0).toFixed(2)}%</strong><span>{profile?.tier || 'Tier not assigned'} · {profile?.creditDays || 0} credit days</span></article>
+      <article><small>Booked commission · this month</small><strong>{commissionAmounts.length
+        ? commissionAmounts.map(([currency, amount]) => money(amount.commission, currency)).join(' · ') : '—'}</strong>
+        <span>Recorded booking commission, before settlement</span></article>
     </div>
     <div className="agent-result-tools" role="group" aria-label="Payments views">
       <button type="button" className="btn" aria-pressed={financeView === 'payments'} onClick={() => setFinanceView('payments')}>Payment history</button>
       <button type="button" className="btn" aria-pressed={financeView === 'wallet'} onClick={() => setFinanceView('wallet')}>Wallet activity</button>
     </div>
     {financeView === 'payments' ? <PaymentHistory /> : <Panel title="Wallet activity">
+      <p className="agent-history-scope">Shows up to 100 recent wallet entries. Date filters use UTC.</p>
       <form className="agent-queue-filters" onSubmit={event => { event.preventDefault(); setFilters(draft); setWalletPage(1); }}>
         <Field label="Search wallet"><input type="search" value={draft.query}
           onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or keyword" /></Field>
@@ -113,7 +127,7 @@ export function AgentFinancePage() {
       </form>
       <AgentQueue name="Wallet entries" rows={wallet.slice(walletStart, walletStart + walletSize)} rowKey={row => row.id} columns={[
         { label: 'Reference', render: row => <span className="agent-mono">{row.reference || '—'}</span> },
-        { label: 'Date', render: row => labelDate(row.createdAt) },
+        { label: 'Date', render: row => walletDate.format(new Date(row.createdAt)) },
         { label: 'Entry', render: row => <>{roleName(row.entryType)}{row.reason && <small>{row.reason}</small>}</> },
         { label: 'Method', render: row => row.paymentMethod ? roleName(row.paymentMethod) : '—' },
         { label: 'Amount', render: row => money(row.amount, 'INR') },
@@ -124,10 +138,14 @@ export function AgentFinancePage() {
       <AgentQueuePager page={walletPage} size={walletSize} count={wallet.length} onPage={setWalletPage}
         onSize={size => { setWalletSize(size); setWalletPage(1); }} />
       {selection && <AgentQueueDetail title={selection.reference || 'Wallet entry'} onClose={() => setSelection(null)} fields={[
-        ['Entry type', roleName(selection.entryType)], ['Date', labelDate(selection.createdAt)],
+        ['Entry type', roleName(selection.entryType)], ['Date', walletDate.format(new Date(selection.createdAt)) + ' UTC'],
         ['Method', selection.paymentMethod ? roleName(selection.paymentMethod) : '—'],
         ['Amount', money(selection.amount, 'INR')], ['Balance after', money(selection.balanceAfter, 'INR')],
         ['Reason', selection.reason || '—'],
+        ...(ledgerBooking?.booking ? [
+          ['Booking', ledgerBooking.booking.publicCode || ledgerBooking.booking.bookingCode],
+          ['Activity', productName(ledgerBooking.booking)],
+        ] as [string, string][] : []),
       ]} />}
     </Panel>}
   </div>;
@@ -147,6 +165,8 @@ export function AgentReportsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [selection, setSelection] = useState<ReportRow | null>(null);
+  const [recordLookup, setRecordLookup] = useState<{ range: string; bookings: ReadonlyMap<string, AgentBooking> }>();
+  const selectedBooking = useAgentBookingReference(selection?.bookingCode);
   const request = useRef<AbortController>(null);
 
   async function load(next = draft) {
@@ -181,6 +201,27 @@ export function AgentReportsPage() {
   const statusOptions = [...new Set([...Object.keys(data?.byStatus ?? {}), draft.status])].filter(Boolean);
   const rows = (data?.rows || []).filter(row => (!filters.status || row.status === filters.status)
     && (!keyword || [row.bookingCode, reportProduct(row), row.customerName].some(value => value?.toLowerCase().includes(keyword))));
+  const visibleRows = rows.slice((page - 1) * pageSize, page * pageSize);
+  const visibleDates = visibleRows.map(row => row.serviceDate?.slice(0, 10)).filter(Boolean).sort();
+  const visibleRange = visibleDates.length
+    ? new URLSearchParams({ from: visibleDates[0], to: visibleDates.at(-1)!, limit: '100' }).toString()
+    : '';
+  const recordDetails = recordLookup?.range === visibleRange ? recordLookup.bookings : undefined;
+  useEffect(() => {
+    if (!visibleRange) return;
+    const controller = new AbortController();
+    // The report is compact. Enrich the visible page with one scoped request,
+    // and fetch the exact reference when opening a record outside the result.
+    void api.request<AgentBooking[]>('/agent/bookings?' + visibleRange, { signal: controller.signal })
+      .then(bookings => {
+        if (!controller.signal.aborted) {
+          setRecordLookup({ range: visibleRange, bookings: new Map(bookings.map(booking => [booking.bookingCode, booking])) });
+        }
+      })
+      .catch(() => { /* Keep the report available without optional record fields. */ });
+    return () => controller.abort();
+  }, [visibleRange]);
+  const selectionRecord = selectedBooking?.booking ?? (selection ? recordDetails?.get(selection.bookingCode) : undefined);
   const filtered = Boolean(filters.status || keyword);
   const summary = filtered ? rows.reduce<Pick<ReportData, 'byCurrency' | 'byStatus'>>((totals, row) => {
     const currency = reportCurrency(row);
@@ -232,14 +273,18 @@ export function AgentReportsPage() {
         </div>
       </Panel>
       <Panel title="Bookings in selected period">
-        <AgentQueue name="Report bookings" rows={rows.slice((page - 1) * pageSize, page * pageSize)} rowKey={row => row.bookingCode}
+        {data.rows.length >= 10000 && <p>Shows the latest 10,000 bookings in this period. Narrow the date range for a complete report.</p>}
+        <AgentQueue name="Report bookings" rows={visibleRows} rowKey={row => row.bookingCode}
           columns={[
             { label: 'Booking', render: row => <span className="agent-mono">{row.bookingCode}</span> },
             { label: 'Customer', render: row => row.customerName },
+            { label: 'Lead traveller', render: row => bookingLeadTraveller(recordDetails?.get(row.bookingCode)) || '—' },
+            { label: 'Party size', render: row => bookingPartySize(recordDetails?.get(row.bookingCode)) ?? '—' },
             { label: 'Product', render: reportProduct },
             { label: 'Service date', render: row => labelDate(row.serviceDate) },
             { label: 'Value', render: row => money(row.amount, reportCurrency(row)) },
             { label: 'Status', render: row => <Badge value={row.status} /> },
+            { label: 'Payment', render: row => <AgentBookingPayment booking={recordDetails?.get(row.bookingCode)} /> },
             { label: 'Actions', render: row => <button className="btn small" type="button" onClick={() => setSelection(row)}>View details</button> },
           ]} />
         <AgentQueuePager page={page} size={pageSize} count={rows.length} busy={busy} onPage={setPage}
@@ -247,8 +292,12 @@ export function AgentReportsPage() {
       </Panel>
     </>}
     {selection && <AgentQueueDetail title={selection.bookingCode} onClose={() => setSelection(null)} fields={[
-      ['Activity', reportProduct(selection)], ['Traveller', selection.customerName], ['Created', labelDate(selection.createdAt)],
-      ['Service date', labelDate(selection.serviceDate)], ['Booking status', <Badge value={selection.status} />],
+      ['Activity', reportProduct(selection)], ['Option', selectionRecord?.snapshot?.variantSnapshot?.name || '—'],
+      ['Customer', selection.customerName], ['Lead traveller', bookingLeadTraveller(selectionRecord) || '—'],
+      ['Party size', bookingPartySize(selectionRecord) ?? '—'], ['Created', labelDate(selection.createdAt)],
+      ['Service date', selectionRecord ? bookingVisitLabel(selectionRecord) : labelDate(selection.serviceDate)],
+      ['Booking status', <Badge value={selectionRecord?.status || selection.status} />],
+      ['Payment', selectionRecord ? <AgentBookingPayment booking={selectionRecord} /> : selectedBooking ? 'Not recorded' : 'Loading…'],
       ['Booking value', money(selection.amount, reportCurrency(selection))],
       ['Commission', money(selection.economicsSnapshot?.agentCommission ?? 0, reportCurrency(selection))],
     ]} />}

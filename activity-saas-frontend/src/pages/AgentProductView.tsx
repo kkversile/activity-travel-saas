@@ -12,6 +12,7 @@ import './agent-checkout.css';
 
 type Offer = ComponentProps<typeof BookingWizard>['offer'] & ComponentProps<typeof AgentOfferRow>['offer'] & {
   availability?: { availableCapacity?: number };
+  timezone?: string | null;
 };
 
 type Variant = {
@@ -31,6 +32,7 @@ type Variant = {
 
 type Product = {
   id: string;
+  _listingRevisionId?: string;
   name: string;
   experienceMasterId?: string;
   description?: string;
@@ -79,10 +81,10 @@ function AgentActivity({ productId, context, onBack, onViewBookings, canBook }: 
   const [loaded, setLoaded] = useState<{ request: OfferRequest; product: Product }>();
   const [failure, setFailure] = useState<{ request: OfferRequest; message: string }>();
   const [selection, setSelection] = useState<Offer>();
+  const [review, setReview] = useState(false);
   const [checkoutLocked, setCheckoutLocked] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const draft = useRef<AgentCheckoutDraft>(null);
-  const review = Boolean(selection);
   const product = loaded?.product;
   const hasProduct = Boolean(product);
   const current = loaded?.request === request ? loaded.product : undefined;
@@ -135,16 +137,20 @@ function AgentActivity({ productId, context, onBack, onViewBookings, canBook }: 
 
   function changeParty(travellerType: string, raw: string) {
     const quantity = Math.max(0, Math.min(99, Math.floor(Number(raw) || 0)));
-    const travellers = [
-      ...request.context.travellers.filter(row => row.travellerType !== travellerType),
-      ...(quantity ? [{ travellerType, quantity }] : []),
-    ];
-    updateSelection({ travellers });
+    const travellers = request.context.travellers.some(row => row.travellerType === travellerType)
+      ? request.context.travellers.map(row => row.travellerType === travellerType ? { ...row, quantity } : row)
+      : [...request.context.travellers, { travellerType, quantity }];
+    updateSelection({ travellers: travellers.filter(row => row.quantity > 0) });
   }
 
   function backToDetails() {
     setCheckoutLocked(false);
-    setSelection(undefined);
+    setReview(false);
+  }
+
+  function openReview(offer: Offer) {
+    setSelection(offer);
+    setReview(true);
   }
 
   const title = review ? 'Review your offer' : product?.name || 'Activity details';
@@ -157,8 +163,12 @@ function AgentActivity({ productId, context, onBack, onViewBookings, canBook }: 
   const photos = (product.media ?? []).filter(media => media.kind !== 'VIDEO');
   const variants = current?.variants ?? [];
   const offers = variants.flatMap(variant => variant.offers);
-  const first = offers[0];
   const activeOffer = selection && matchingOffer(offers, selection);
+  const preferredOffer = activeOffer ?? offers[0];
+  const pickupScope = activeOffer && variants.find(variant => variant.offers.includes(activeOffer))?.id;
+  const earliestDate = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: activeOffer?.timezone || selection?.timezone || preferredOffer?.timezone || 'Asia/Kolkata',
+  }).format(new Date());
   const partyTypes = new Set(['ADULT', 'CHILD', ...request.context.travellers.map(row => row.travellerType)]);
   const hasTravellers = request.context.travellers.some(({ quantity }) => quantity > 0);
   const noOffer = !refreshing && !error && (!hasTravellers || !offers.length || (review && !activeOffer));
@@ -169,7 +179,7 @@ function AgentActivity({ productId, context, onBack, onViewBookings, canBook }: 
     ['Inclusions', product.inclusions], ['Exclusions', product.exclusions], ['Important information', product.importantInfo],
   ];
 
-  if (review) return <div className="agent-drawer-stage agent-activity-review">
+  if (review) return <div key="review" className="agent-drawer-stage agent-activity-review">
     <div className="agent-drawer-content">
       <button type="button" className="btn agent-activity-back" onClick={backToDetails} disabled={checkoutLocked}>← Activity details</button>
       <h2 ref={heading} id="agent-activity-title" tabIndex={-1}>{title}</h2>
@@ -181,9 +191,11 @@ function AgentActivity({ productId, context, onBack, onViewBookings, canBook }: 
       <div className="agent-review-fields" aria-label="Offer details" aria-busy={refreshing}>
         {request.context.openDated
           ? <div className="field"><span>Ticket type</span><strong>Open-dated</strong></div>
-          : <Field label="Service date"><SharedDatePicker value={request.context.serviceDate}
+          : <Field label="Service date"><SharedDatePicker value={request.context.serviceDate} min={earliestDate}
             confirmSelection disabled={checkoutLocked} ariaLabel="Service date"
-            onChange={serviceDate => updateSelection({ serviceDate })} /></Field>}
+            onChange={serviceDate => {
+              if (serviceDate >= earliestDate && serviceDate !== request.context.serviceDate) updateSelection({ serviceDate });
+            }} /></Field>}
         {[...partyTypes].map(type => <Field key={type} label={type === 'ADULT' ? 'Adults' : type === 'CHILD' ? 'Children' : type.toLowerCase().replaceAll('_', ' ')}>
           <input type="number" inputMode="numeric" min="0" max="99" disabled={checkoutLocked}
             value={request.context.travellers.find(row => row.travellerType === type)?.quantity ?? 0}
@@ -207,13 +219,13 @@ function AgentActivity({ productId, context, onBack, onViewBookings, canBook }: 
     </div>
     {activeOffer && current
       ? <BookingWizard key={offerKey(activeOffer) + ':' + JSON.stringify(request.context)}
-        product={current} offer={activeOffer} context={request.context} embedded
+        product={current} offer={activeOffer} context={request.context} pickupScope={pickupScope || activeOffer.ratePlanId} embedded
         onDone={backToDetails} onViewBookings={onViewBookings} onSelectionLock={setCheckoutLocked} draftRef={draft} />
       : <footer className="agent-drawer-footer"><span>Booking total</span>
         <strong>{refreshing && hasTravellers ? 'Refreshing quote…' : 'Unavailable'}</strong></footer>}
   </div>;
 
-  return <div className="agent-drawer-stage agent-activity-details">
+  return <div key="details" className="agent-drawer-stage agent-activity-details">
     {photos[0] && <div className="agent-activity-photo agent-card-photo">
       <MarketplacePhoto media={photos[0]} productName={product.name} gallery />
     </div>}
@@ -252,7 +264,7 @@ function AgentActivity({ productId, context, onBack, onViewBookings, canBook }: 
             {offer.availability?.availableCapacity != null && !offer.openDated &&
               <small className="agent-availability">Available capacity: {offer.availability.availableCapacity}</small>}
             <AgentOfferRow offer={offer} context={request.context}>
-              {canBook ? <button type="button" className="btn small" onClick={() => setSelection(offer)}>Book this offer</button>
+              {canBook ? <button type="button" className="btn small" onClick={() => openReview(offer)}>Book this offer</button>
                 : <small className="muted">Booking is unavailable for your role.</small>}
             </AgentOfferRow>
           </div>)}
@@ -264,8 +276,8 @@ function AgentActivity({ productId, context, onBack, onViewBookings, canBook }: 
     </div>
     <footer className="agent-drawer-footer">
       <span>{pricing ? <>From <strong>{pricing}</strong></> : 'Live offers'}</span>
-      <button type="button" className="btn primary" disabled={!first || !canBook}
-        onClick={() => first && setSelection(first)}>Choose an offer</button>
+      <button type="button" className="btn primary" disabled={!preferredOffer || !canBook}
+        onClick={() => preferredOffer && openReview(preferredOffer)}>Choose an offer</button>
     </footer>
   </div>;
 }

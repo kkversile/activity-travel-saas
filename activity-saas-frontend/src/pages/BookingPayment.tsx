@@ -209,15 +209,40 @@ type Payment = {
   code?: string;
   amount: string;
   reservation?: { cancellation?: { refund?: { status: string; amount: string } } };
-  events: { amount?:string|null; createdAt: string; state: string; reference: string; method: string }[];
+  events: { amount?: string | null; createdAt: string; state: string; reference: string; method?: string | null }[];
 };
 type PaymentEntry = { row: Payment; event: Payment['events'][number] };
 const emptyPaymentFilters = { query: '', method: '', status: '', from: '', to: '' };
-const paymentLabel = (value: string) => value.replaceAll('_', ' ');
-const paymentDate = (value: string) => new Date(value).toLocaleString('en-IN');
+const paymentLabel = (value?: string | null) => value?.replaceAll('_', ' ') || 'Not recorded';
+const paymentDate = (value: string) => new Date(value).toLocaleString('en-IN', { timeZone: 'UTC' });
+const postedRefund = (state: string) => state === 'REFUNDED' || state === 'PARTIALLY_REFUNDED';
 function paymentAmount({ row, event }: PaymentEntry) {
-  const refund = event.state.includes('REFUND') ? row.reservation?.cancellation?.refund?.amount : undefined;
-  return money(event.amount ?? refund ?? row.amount, 'INR');
+  const refund = row.reservation?.cancellation?.refund;
+  const amount = event.amount ?? (postedRefund(event.state) && refund?.status === 'CONFIRMED' ? refund.amount
+    : event.state.includes('REFUND') ? null : row.amount);
+  return amount == null ? 'Not recorded' : money(amount, 'INR');
+}
+
+function postedPaymentTotals(entries: PaymentEntry[]) {
+  const totals = { captured: 0, refunded: 0, incomplete: false };
+  const counted = new Set<string>();
+  for (const { row, event } of entries) {
+    const refundEvent = postedRefund(event.state);
+    if (counted.has(event.reference) || (!refundEvent && event.state !== 'CAPTURED')) continue;
+    counted.add(event.reference);
+    const persistedRefund = row.reservation?.cancellation?.refund;
+    const amount = event.amount ?? (refundEvent
+      ? persistedRefund?.status === 'CONFIRMED' ? persistedRefund.amount : undefined
+      : row.amount);
+    const paise = amount ? Math.round(Number(amount) * 100) : NaN;
+    if (!Number.isSafeInteger(paise) || paise < 0) {
+      totals.incomplete = true;
+      continue;
+    }
+    if (refundEvent) totals.refunded += paise;
+    else totals.captured += paise;
+  }
+  return totals;
 }
 
 export function PaymentHistory() {
@@ -238,17 +263,19 @@ export function PaymentHistory() {
   }, []);
 
   const entries = (rows ?? []).flatMap(row => row.events.map(event => ({ row, event })));
-  const methods = [...new Set(entries.map(({ event }) => event.method))].sort();
+  const methods = [...new Set(entries.flatMap(({ event }) => event.method ? [event.method] : []))].sort();
   const statuses = [...new Set(entries.map(({ event }) => event.state))].sort();
   const keyword = filters.query.trim().toLowerCase();
   const filtered = entries.filter(({ row, event }) => {
     const date = event.createdAt.slice(0, 10);
     return (!filters.method || event.method === filters.method) && (!filters.status || event.state === filters.status)
       && (!filters.from || date >= filters.from) && (!filters.to || date <= filters.to)
-      && [row.code, row.title, event.reference].some(value => value?.toLowerCase().includes(keyword));
+      && (!keyword || [row.code, row.title, event.reference].some(value => value?.toLowerCase().includes(keyword)));
   });
+  const totals = postedPaymentTotals(filtered);
 
   return <Panel title="Payment history">
+    <p className="agent-history-scope">Shows up to 100 recent orders from the test gateway. Date filters use UTC.</p>
     <form className="agent-queue-filters" onSubmit={event => { event.preventDefault(); setFilters(draft); setPage(1); }}>
       <Field label="Search payment or booking"><input type="search" value={draft.query}
         onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or activity" /></Field>
@@ -267,13 +294,19 @@ export function PaymentHistory() {
     </form>
     {error && <ErrorBox error={error} />}
     {!rows && !error && <p className="agent-empty">Loading transactions…</p>}
+    {rows && <div className="agent-kpis agent-history-totals">
+      <article><small>Payments collected</small><strong>{money(totals.captured / 100, 'INR')}</strong>
+        <span>Captured test payments in this view</span></article>
+      <article><small>Refunds issued</small><strong>{money(totals.refunded / 100, 'INR')}</strong>
+        <span>{totals.incomplete ? 'Some posted amounts were unavailable' : 'Posted test refunds in this view'}</span></article>
+    </div>}
     {rows && !filtered.length && <p className="agent-empty">No payment transactions match these filters.</p>}
     <AgentQueue name="Payment transactions" rows={filtered.slice((page - 1) * size, page * size)}
       rowKey={({ row, event }) => row.id + ':' + event.reference + ':' + event.state}
       columns={[
         { label: 'Reference', render: ({ event }) => <span className="agent-mono">{event.reference}</span> },
         { label: 'Booking', render: ({ row }) => <>{row.code || 'No booking'}<small>{row.title}</small></> },
-        { label: 'Method', render: ({ event }) => <>{paymentLabel(event.method)}<small>{paymentDate(event.createdAt)}</small></> },
+        { label: 'Method', render: ({ event }) => <>{paymentLabel(event.method)}<small>{paymentDate(event.createdAt)} UTC</small></> },
         { label: 'Amount', render: paymentAmount },
         { label: 'Status', render: ({ event }) => <><Badge value={event.state} /><small>Test</small></> },
         { label: 'Actions', render: entry => <button type="button" className="btn small" onClick={() => setSelection(entry)}>View details</button> },
@@ -282,7 +315,7 @@ export function PaymentHistory() {
       onSize={next => { setSize(next); setPage(1); }} />
     {selection && <AgentQueueDetail title={selection.event.reference} onClose={() => setSelection(null)} fields={[
       ['Booking', selection.row.code || 'No booking'], ['Activity', selection.row.title],
-      ['Transaction date', paymentDate(selection.event.createdAt)], ['Method', paymentLabel(selection.event.method)],
+      ['Transaction date', paymentDate(selection.event.createdAt) + ' UTC'], ['Method', paymentLabel(selection.event.method)],
       ['Status', <Badge value={selection.event.state} />], ['Amount', paymentAmount(selection)], ['Gateway', 'Test'],
     ]} />}
   </Panel>;

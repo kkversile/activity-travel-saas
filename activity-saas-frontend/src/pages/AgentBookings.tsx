@@ -8,6 +8,7 @@ import WeatherReschedulePanel from '../components/WeatherReschedulePanel';
 import AgentBookingReschedule from '../components/AgentBookingReschedule';
 import { Badge, ErrorBox, Field, Panel, money } from '../components/Ui';
 import { AgentQueue, AgentQueuePager } from './AgentQueue';
+import { AgentBookingPayment, bookingLeadTraveller, bookingPartySize } from './agent-booking-records';
 
 const cancellable = ['CONFIRMED', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW'];
 const categories = ['CUSTOMER_REQUEST', 'DUPLICATE', 'OTHER'];
@@ -172,13 +173,15 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
     <Panel title={loading ? 'Loading bookings…' : 'Booking list'}>
       <AgentQueue name="Booking list" rows={rows} rowKey={row => row.id} columns={[
         { label: 'Booking', render: row => <><span className="agent-mono">{row.publicCode || row.bookingCode}</span>
-          {row.mockPayment && <small className="booking-test">Test · {row.paymentStatus?.replaceAll('_', ' ') || 'Paid'}</small>}
           {row.snapshot?.productSnapshot?.qaOnlyTestFixture && <small className="qa-fixture-tag">QA only</small>}</> },
         { label: 'Product', render: row => productTitle(row) },
+        { label: 'Lead traveller', render: row => bookingLeadTraveller(row) || '—' },
+        { label: 'Party size', render: row => bookingPartySize(row) ?? '—' },
         { label: 'Service date', render: bookingVisitLabel },
         { label: 'Amount', render: row => money(row.amount || 0, row.currency) },
         { label: 'Mode', render: row => row.bookingMode?.replaceAll('_', ' ') || 'Legacy' },
         { label: 'Status', render: row => <Badge value={row.status} /> },
+        { label: 'Payment', render: row => <AgentBookingPayment booking={row} /> },
         { label: 'Actions', render: row => <div className="agent-row-actions">
           <button className="btn small" onClick={() => void open(row)}>{row.status === 'WEATHER_RESCHEDULING' ? 'Weather options' : 'Details'}</button>
           {canBook && cancellable.includes(row.status) && !row.cancellation && <button className="btn small"

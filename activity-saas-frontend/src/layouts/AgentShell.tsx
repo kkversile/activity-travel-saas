@@ -59,9 +59,9 @@ function useNavHighlight(activeKey: AgentNavKey) {
   return { navigation, highlight };
 }
 
-export default function AgentShell({ user, activeKey, allowed, onNavigate, onSignOut, onChangePassword, children }: {
+export default function AgentShell({ user, activeKey, savedView, allowed, onNavigate, onSignOut, onChangePassword, children }: {
   user: User; activeKey: AgentNavKey; allowed: readonly AgentNavKey[]; onNavigate: (key: AgentNavKey) => void;
-  onSignOut: () => void; onChangePassword: () => void; children: ReactNode;
+  onSignOut: () => void; onChangePassword: () => void; children: ReactNode; savedView?: boolean;
 }) {
   const menu = useRef<HTMLDialogElement>(null);
   const desktopHighlight = useNavHighlight(activeKey);
@@ -71,6 +71,14 @@ export default function AgentShell({ user, activeKey, allowed, onNavigate, onSig
   const home = allowed.includes('marketplace') ? 'marketplace' : 'dashboard';
   const desktop = allowed.filter((key) => key === 'dashboard' || key === 'marketplace' || key === 'bookings');
   const mobile: AgentNavKey[] = [home, 'bookings'];
+
+  useLayoutEffect(() => {
+    const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+    const content = viewport?.content;
+    if (!viewport || !content || content.includes('viewport-fit=')) return;
+    viewport.content = content + ', viewport-fit=cover';
+    return () => { viewport.content = content; };
+  }, []);
 
   function follow(event: MouseEvent<HTMLAnchorElement>, key: AgentNavKey) {
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0) return;
@@ -90,7 +98,10 @@ export default function AgentShell({ user, activeKey, allowed, onNavigate, onSig
     onClick={() => menu.current?.showModal()}><NavIcon name="more" />More</button>;
 
   return <div className="agent-shell agent-marketplace-shell">
-    <a className="agent-skip" href="#agent-content">Skip to content</a>
+    <a className="agent-skip" href="#agent-content" onClick={(event) => {
+      event.preventDefault();
+      document.getElementById('agent-content')?.focus();
+    }}>Skip to content</a>
     <header className="agent-store-header">
       <div className="agent-frame agent-store-navbar">
         <a className="agent-store-brand" href={appPath(agentPaths[home])} onClick={(event) => follow(event, home)}>
@@ -107,7 +118,9 @@ export default function AgentShell({ user, activeKey, allowed, onNavigate, onSig
     </header>
 
     <main className="agent-frame agent-store-main" id="agent-content" tabIndex={-1}>
-      <h1 id="agent-page-heading" tabIndex={-1} className={activeKey === 'marketplace' ? 'agent-sr-only' : 'agent-store-title'}>{labels[activeKey]}</h1>
+      <h1 id="agent-page-heading" tabIndex={-1} className={activeKey === 'marketplace' ? 'agent-sr-only' : 'agent-store-title'}>
+        {activeKey === 'marketplace' && savedView ? 'Saved activities' : labels[activeKey]}
+      </h1>
       <div className="agent-content">{children}</div>
     </main>
 

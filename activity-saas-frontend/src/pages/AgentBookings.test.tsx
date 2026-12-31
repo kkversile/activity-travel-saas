@@ -141,6 +141,23 @@ describe('Agent cancellation and refund details', () => {
 });
 
 describe('Agent booking search and paging', () => {
+  it('shows the recorded lead, party size, and payment separately from booking status', async () => {
+    vi.spyOn(api, 'request').mockResolvedValue([
+      { ...booking, paymentStatus: 'CAPTURED', travellers: [
+        { fullName: 'Child Guest', travellerType: 'CHILD' },
+        { fullName: 'Lead Guest', travellerType: 'ADULT', isLead: true },
+      ], snapshot: { ...booking.snapshot!, travellerSummary: { ADULT: 2, CHILD: 1 } } },
+      { ...booking, id: 'booking-2', publicCode: 'AG-26110013' },
+    ]);
+    render(<AgentBookings />);
+
+    const recorded = within(await screen.findByRole('row', { name: /AG-26110012/ }));
+    expect(recorded.getByText('Lead Guest')).toBeVisible();
+    expect(recorded.getByText('3')).toBeVisible();
+    expect(recorded.getByText('CAPTURED')).toBeVisible();
+    expect(within(screen.getByRole('row', { name: /AG-26110013/ })).getByText('Not recorded')).toBeVisible();
+  });
+
   it('keeps Next disabled when the matching results fill exactly one page', async () => {
     const results = Array.from({ length: 10 }, (_, index) => ({
       ...booking, id: 'booking-' + index, publicCode: 'AG-' + index,

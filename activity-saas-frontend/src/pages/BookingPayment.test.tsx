@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { Checkout } from './BookingPayment';
+import { api } from '../api';
+import { Checkout, PaymentHistory } from './BookingPayment';
 
 it('requires a deliberate gateway outcome and never collects credentials', () => {
   const submit = vi.fn();
@@ -27,4 +28,32 @@ it('requires a deliberate gateway outcome and never collects credentials', () =>
 it('keeps checkout disabled before pricing and policy acknowledgement', () => {
   render(<Checkout amount="₹935" busy={false} disabled onSubmit={vi.fn()} />);
   expect(screen.getByRole('button').hasAttribute('disabled')).toBe(true);
+});
+
+it('counts only captured payments and posted refunds in the test history totals', async () => {
+  const request = vi.spyOn(api, 'request').mockResolvedValue([{
+    id: 'order', title: 'Morning walk', amount: '900',
+    reservation: { cancellation: { refund: { amount: '450', status: 'CONFIRMED' } } },
+    events: [
+      { reference: 'cap', state: 'CAPTURED', method: 'UPI', amount: '900', createdAt: '2026-03-15T16:00:00Z' },
+      { reference: 'refund', state: 'PARTIALLY_REFUNDED', method: 'UPI', amount: '450', createdAt: '2026-03-16T16:00:00Z' },
+      { reference: 'retry', state: 'REFUND_FAILED', method: null, createdAt: '2026-03-15T18:00:00Z' },
+      { reference: 'pending', state: 'PENDING', method: 'UPI', createdAt: '2026-03-15T14:00:00Z' },
+    ],
+  }]);
+  try {
+    render(<PaymentHistory />);
+    const collected = (await screen.findByText('Payments collected')).closest('article')!;
+    const refunded = screen.getByText('Refunds issued').closest('article')!;
+    expect(within(collected).getByText('₹900.00')).toBeVisible();
+    expect(within(refunded).getByText('₹450.00')).toBeVisible();
+    expect(screen.getByText(/up to 100 recent orders/)).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText('Transaction date from'), { target: { value: '2026-03-16' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    expect(within(collected).getByText('₹0.00')).toBeVisible();
+    expect(within(refunded).getByText('₹450.00')).toBeVisible();
+  } finally {
+    request.mockRestore();
+  }
 });

@@ -44,7 +44,7 @@ describe('Selected traveller prices', () => {
     await screen.findByText('Diwali discount');
     expect(screen.getByText('Standard price from ' + money(935))).toBeVisible();
     expectDiscount();
-    fireEvent.click(screen.getByRole('button', { name: 'View details' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View details for Tea garden walk' }));
     expect(onView).toHaveBeenCalledWith(product.id, expect.objectContaining(context), expect.any(HTMLElement));
     search.unmount();
     render(<AgentProductView productId={product.id} context={onView.mock.calls[0][1]} canBook onBack={vi.fn()} />);
@@ -61,7 +61,7 @@ describe('Selected traveller prices', () => {
     await screen.findByText('Diwali discount');
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Adults' }), { target: { value: '1' } });
     expect(screen.queryByText('Diwali discount')).not.toBeInTheDocument();
-    expect(screen.queryByText('View details')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View details for Tea garden walk' })).not.toBeInTheDocument();
   });
 
   it('shows one total and no discount messaging when no promotion applies', () => {

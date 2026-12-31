@@ -284,6 +284,30 @@
 
 @media (max-height: 430px) {
   .agent-drawer-footer {
-    position: static;
+    gap: 6px;
+    padding-block: 6px max(6px, env(safe-area-inset-bottom));
   }
+
+  .agent-drawer-footer .btn {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .agent-activity-photo,
+  .agent-activity-details > .agent-drawer-content > *,
+  .agent-activity-review > .agent-drawer-content > *,
+  .agent-checkout-success {
+    animation: agent-checkout-reveal 300ms cubic-bezier(.2,.7,.2,1) both;
+  }
+
+  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(2) { animation-delay: 55ms; }
+  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(3) { animation-delay: 110ms; }
+  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(4) { animation-delay: 165ms; }
+  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(n+5) { animation-delay: 220ms; }
+}
+
+@keyframes agent-checkout-reveal {
+  from { opacity: 0; transform: translateY(19px); }
+  to { opacity: 1; transform: none; }
 }

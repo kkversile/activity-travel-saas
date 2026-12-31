@@ -5,7 +5,7 @@ import { durationRange } from '../components/product-wizard/duration';
 import MarketplacePhoto, { type MarketplaceMedia } from '../components/MarketplacePhoto';
 import type AgentOfferRow from '../components/AgentOfferRow';
 import AgentPriceBreakdown from '../components/AgentPriceBreakdown';
-import { Badge, ErrorBox, Field, Loading, money, shortDate } from '../components/Ui';
+import { ErrorBox, Field, Loading, money, shortDate } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import './agent-marketplace-controls.css';
 
@@ -15,10 +15,11 @@ export type AgentSearchContext = {
   units?: number; searchAttemptId?: string;
 };
 type SearchOffer = ComponentProps<typeof AgentOfferRow>['offer'] & {
-  ratePlanId: string; sessionId?: string; name?: string;
+  ratePlanId: string; sessionId?: string; name?: string; startsAt?: string;
 };
 type SearchProduct = {
   id: string; name: string; shortDescription?: string; coverMedia?: MarketplaceMedia | null;
+  searchAttemptId?: string;
   starRating?: number | string | null; minDurationMinutes?: number; maxDurationMinutes?: number;
   destination: { city?: string; state?: string; country?: string };
   startingPrices?: { amount: number | string; currency: string }[];
@@ -30,8 +31,10 @@ export type AgentSearchState = AgentSearchContext & {
   destination: string; query: string; category: string; subType: string; durationMin: string; durationMax: string;
   priceMin: string; priceMax: string; currency: string; bookingMode: string; pickupIncluded: string;
   minRating: string; privateShared: string; childSuitable: boolean; sort: string;
-  results?: { count: number; products: SearchProduct[] };
+  results?: SearchResults;
 };
+
+type SearchResults = { count: number; products: SearchProduct[] };
 
 function initialState(): AgentSearchState {
   const day = new Date();
@@ -42,8 +45,78 @@ function initialState(): AgentSearchState {
     bookingMode: '', pickupIncluded: '', minRating: '', privateShared: '', childSuitable: false, sort: 'RELEVANCE' };
 }
 
-const categories = [['', 'All activities'], ['ACTIVITY', 'Activities'], ['GUIDED_TOUR', 'Guided walks'], ['TICKET_ONLY', 'Attraction tickets']];
-const sorts = [['RELEVANCE', 'Recommended'], ['PRICE_ASC', 'Price low to high'], ['PRICE_DESC', 'Price high to low'],
+const categories = [
+  { value: '', label: 'All activities' },
+  { value: 'ACTIVITY', label: 'Activities' },
+  { value: 'GUIDED_TOUR', label: 'Guided walks', openDated: false },
+  { value: 'TICKET_ONLY', label: 'Attraction tickets', openDated: true },
+];
+const productTypes = [
+  ['ACTIVITY', 'Activities'], ['MEALS', 'Meals'], ['TRANSFER', 'Transfers'],
+  ['PACKAGE_ADDON', 'Package add-ons'], ['OTHERS', 'Other'],
+];
+// Use the same legacy subtype aliases as the vendor product wizard. Only product enum
+// members are safe in the API's category field, which also compares against Prisma ProductType.
+const guidedSubtypes = ['GUIDED_TOUR', 'GUIDED_EXPERIENCE', 'SIGHTSEEING'];
+const attractionSubtypes = ['ATTRACTION', 'TICKET_ONLY'];
+const partySearchDelay = 300;
+const offerLimit = 50;
+
+function categoryFilters(category: string, subType: string): { category?: string; subType?: string }[] {
+  const type = category.trim().toUpperCase();
+  const explicitSubtype = subType.trim().toUpperCase();
+  if (!type || productTypes.some(([value]) => value === type)) {
+    return [{ category: type || undefined, subType: explicitSubtype || undefined }];
+  }
+
+  const aliases = guidedSubtypes.includes(type) ? guidedSubtypes
+    : attractionSubtypes.includes(type) ? attractionSubtypes : [type];
+  return aliases
+    .filter((alias) => !explicitSubtype || alias === explicitSubtype)
+    .map((alias) => ({ subType: alias }));
+}
+
+function rankMarketplaceCards(products: SearchProduct[], sort: string, preferredCurrency = 'INR') {
+  if (sort === 'PRICE_ASC' || sort === 'PRICE_DESC') {
+    const compareCurrency = (left: string, right: string) =>
+      Number(right === preferredCurrency) - Number(left === preferredCurrency) || left.localeCompare(right);
+    const cardPrice = (product: SearchProduct) => {
+      const prices = new Map<string, number>();
+      const addMinimum = (currency: string, amount: number) => {
+        if (Number.isFinite(amount)) prices.set(currency, Math.min(prices.get(currency) ?? Infinity, amount));
+      };
+      for (const price of product.startingPrices ?? []) addMinimum(price.currency, Number(price.amount));
+      if (!prices.size) {
+        for (const offer of lowestOffers(product.variants.flatMap((variant) => variant.offers))) {
+          addMinimum(offer.price?.currency || 'INR', Number(offer.price?.finalAmount));
+        }
+      }
+      const currency = [...prices.keys()].sort(compareCurrency)[0];
+      return currency ? { currency, amount: prices.get(currency)! } : undefined;
+    };
+    const direction = sort === 'PRICE_ASC' ? 1 : -1;
+    return products.map((product) => ({ product, price: cardPrice(product) })).sort((left, right) => {
+      if (!left.price) return right.price ? 1 : 0;
+      if (!right.price) return -1;
+      return compareCurrency(left.price.currency, right.price.currency) || direction * (left.price.amount - right.price.amount);
+    }).map(({ product }) => product);
+  }
+  if (sort === 'RATING') return [...products].sort((left, right) => Number(right.starRating ?? 0) - Number(left.starRating ?? 0));
+  if (sort === 'EARLIEST_SESSION') {
+    const earliestSession = (product: SearchProduct) => Math.min(...product.variants.flatMap((variant) =>
+      variant.offers.map((offer) => Date.parse(offer.startsAt || offer.serviceDate)).filter(Number.isFinite)));
+    return [...products].sort((left, right) => earliestSession(left) - earliestSession(right));
+  }
+  return products;
+}
+
+function offerModeLabel(mode: string) {
+  if (mode === 'INSTANT') return 'Instant confirmation';
+  if (mode === 'VENDOR_CONFIRMATION') return 'Vendor confirmation';
+  if (mode === 'MANUAL_ON_REQUEST') return 'On request';
+  return mode.replaceAll('_', ' ');
+}
+const sorts = [['RELEVANCE', 'Recommended'], ['PRICE_ASC', 'Starting price low to high'], ['PRICE_DESC', 'Starting price high to low'],
   ['RATING', 'Top rated'], ['EARLIEST_SESSION', 'Earliest session']];
 
 const emptyFilters = {
@@ -91,18 +164,21 @@ function lowestOffers(offers: SearchOffer[]) {
   return [...currencies.values()];
 }
 
-export default function AgentMarketplace({ onView, initial, onStateChange, savedKey }: {
+export default function AgentMarketplace({ onView, initial, onStateChange, savedKey, savedView, onSavedViewChange }: {
   onView: (id: string, context: AgentSearchContext, trigger?: HTMLElement) => void;
   initial?: AgentSearchState;
   onStateChange?: (state: AgentSearchState) => void;
   savedKey?: string;
+  savedView?: boolean;
+  onSavedViewChange?: (saved: boolean) => void;
 }) {
   const [state, setState] = useState<AgentSearchState>(initial ?? initialState);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [currencies, setCurrencies] = useState<string[]>([]);
   const [saved, setSaved] = useState(() => loadSaved(savedKey));
-  const [savedOnly, setSavedOnly] = useState(false);
+  const [localSavedView, setLocalSavedView] = useState(false);
+  const savedOnly = savedView ?? localSavedView;
   const [savedQuotes, setSavedQuotes] = useState<{
     contextKey: string; searchAttemptId: string; products: SearchProduct[];
   }>();
@@ -110,34 +186,64 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
   const filters = useRef<HTMLDialogElement>(null);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
   const requestVersion = useRef(0);
+  const searchController = useRef<AbortController>(null);
+  const partyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const initialSearch = useRef(state);
 
   useEffect(() => { api.request<string[]>('/marketplace/currencies').then(setCurrencies).catch(() => setCurrencies([])); }, []);
 
   const search = useCallback(async (criteria: AgentSearchState, revealResults = false) => {
     const sequence = ++requestVersion.current;
-    const context: AgentSearchContext = {
-      ...quoteContext(criteria), searchAttemptId: crypto.randomUUID(),
+    clearTimeout(partyTimer.current);
+    searchController.current?.abort();
+    const controller = new AbortController();
+    searchController.current = controller;
+    const context = quoteContext(criteria);
+    const filters = categoryFilters(criteria.category, criteria.subType);
+    const serviceFilters = {
+      destination: criteria.destination.trim() || undefined, query: criteria.query.trim() || undefined,
+      durationMin: criteria.durationMin ? Number(criteria.durationMin) : undefined,
+      durationMax: criteria.durationMax ? Number(criteria.durationMax) : undefined,
+      priceMin: criteria.currency && criteria.priceMin ? Number(criteria.priceMin) : undefined,
+      priceMax: criteria.currency && criteria.priceMax ? Number(criteria.priceMax) : undefined,
+      currency: criteria.currency || undefined, bookingMode: criteria.bookingMode || undefined,
+      pickupIncluded: criteria.pickupIncluded === '' ? undefined : criteria.pickupIncluded === 'true',
+      minRating: criteria.minRating ? Number(criteria.minRating) : undefined,
+      privateShared: criteria.privateShared || undefined, childSuitable: criteria.childSuitable, sort: criteria.sort, limit: offerLimit,
     };
     setBusy(true);
     setError('');
     try {
-      const results = await api.request<NonNullable<AgentSearchState['results']>>('/marketplace/search', {
-        method: 'POST', body: JSON.stringify({
-          ...context, destination: criteria.destination.trim() || undefined, query: criteria.query.trim() || undefined,
-          category: criteria.category.trim() || undefined, subType: criteria.subType.trim() || undefined,
-          durationMin: criteria.durationMin ? Number(criteria.durationMin) : undefined,
-          durationMax: criteria.durationMax ? Number(criteria.durationMax) : undefined,
-          priceMin: criteria.currency && criteria.priceMin ? Number(criteria.priceMin) : undefined,
-          priceMax: criteria.currency && criteria.priceMax ? Number(criteria.priceMax) : undefined,
-          currency: criteria.currency || undefined, bookingMode: criteria.bookingMode || undefined,
-          pickupIncluded: criteria.pickupIncluded === '' ? undefined : criteria.pickupIncluded === 'true',
-          minRating: criteria.minRating ? Number(criteria.minRating) : undefined,
-          privateShared: criteria.privateShared || undefined, childSuitable: criteria.childSuitable, sort: criteria.sort, limit: 50,
-        }),
-      });
-      if (requestVersion.current !== sequence) return;
-      const next = { ...criteria, ...context, results };
+      const batches = await Promise.all(filters.map(async (categoryFilter) => {
+        // Each alias has its own server-side allocation. Retain its attempt ID on every
+        // result so opening details uses the same quote and experience-selection lock.
+        const searchAttemptId = crypto.randomUUID();
+        const result = await api.request<SearchResults>('/marketplace/search', {
+          method: 'POST', signal: controller.signal,
+          body: JSON.stringify({ ...context, ...serviceFilters, ...categoryFilter, searchAttemptId }),
+        });
+        return { result, searchAttemptId };
+      }));
+      if (requestVersion.current !== sequence || controller.signal.aborted) return;
+
+      // The API does not return a comparable relevance score for products, so keep
+      // the relative order within each batch and interleave their ranked results.
+      const longestBatch = Math.max(0, ...batches.map(({ result }) => result.products.length));
+      const byId = new Map<string, SearchProduct>();
+      let duplicates = 0;
+      for (let index = 0; index < longestBatch; index++) {
+        for (const { result, searchAttemptId } of batches) {
+          const product = result.products[index];
+          if (!product) continue;
+          if (byId.has(product.id)) duplicates++;
+          else byId.set(product.id, { ...product, searchAttemptId });
+        }
+      }
+      const results = {
+        count: batches.reduce((sum, { result }) => sum + result.count, 0) - duplicates,
+        products: rankMarketplaceCards([...byId.values()], criteria.sort, criteria.currency || undefined).slice(0, offerLimit),
+      };
+      const next = { ...criteria, ...context, searchAttemptId: undefined, results };
       setState(next);
       onStateChange?.(next);
       if (revealResults) {
@@ -150,7 +256,9 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
         });
       }
     } catch (cause) {
-      if (requestVersion.current === sequence) setError(cause instanceof Error ? cause.message : String(cause));
+      if (requestVersion.current === sequence && !controller.signal.aborted) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
       if (requestVersion.current === sequence) setBusy(false);
     }
@@ -158,7 +266,11 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
 
   useEffect(() => {
     if (!initialSearch.current.results) void search(initialSearch.current);
-    return () => { requestVersion.current++; };
+    return () => {
+      requestVersion.current++;
+      searchController.current?.abort();
+      clearTimeout(partyTimer.current);
+    };
   }, [search]);
 
   const adults = state.travellers.find(({ travellerType }) => travellerType === 'ADULT')?.quantity ?? 0;
@@ -174,7 +286,7 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
     setSavedQuotes(undefined);
     api.request<NonNullable<AgentSearchState['results']>>('/marketplace/search', {
       method: 'POST', signal: controller.signal,
-      body: JSON.stringify({ ...JSON.parse(savedContextKey), searchAttemptId, limit: 50 }),
+      body: JSON.stringify({ ...JSON.parse(savedContextKey), searchAttemptId, limit: offerLimit }),
     }).then((results) => {
       if (!controller.signal.aborted) setSavedQuotes({ contextKey: savedContextKey, searchAttemptId, products: results.products ?? [] });
     }).catch(() => {
@@ -185,20 +297,39 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
 
   function update(next: Partial<AgentSearchState>) {
     requestVersion.current++;
+    searchController.current?.abort();
+    clearTimeout(partyTimer.current);
     setBusy(false);
     setError('');
     setState((current) => ({ ...current, ...next, results: undefined, searchAttemptId: undefined }));
   }
 
   function changeParty(adultCount: number, childCount: number) {
-    update({ travellers: [
+    const travellers = [
       { travellerType: 'ADULT', quantity: adultCount }, { travellerType: 'CHILD', quantity: childCount },
-    ] });
+    ];
+    update({ travellers });
+    if (savedOnly || adultCount < 1 || childCount < 0 || ![adultCount, childCount].every(Number.isInteger)
+      || (!state.openDated && !state.serviceDate)) return;
+    setBusy(true);
+    partyTimer.current = setTimeout(() => { void search({ ...state, travellers }); }, partySearchDelay);
+  }
+
+  function changeSavedView(next: boolean) {
+    if (next === savedOnly) return;
+    if (savedView === undefined) setLocalSavedView(next);
+    onSavedViewChange?.(next);
+  }
+
+  function resetSearch() {
+    const next = initialState();
+    update(next);
+    void search(next, true);
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSavedOnly(false);
+    changeSavedView(false);
     void search(state, true);
   }
 
@@ -209,8 +340,11 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
   function applyFilters(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     filters.current?.close();
-    setSavedOnly(false);
-    void search(filterValues, true);
+    changeSavedView(false);
+    const mode = categories.find(({ value }) => value === filterValues.category)?.openDated;
+    const criteria = { ...filterValues, openDated: mode ?? filterValues.openDated };
+    update(criteria);
+    void search(criteria, true);
   }
 
   function toggleSaved({ id, name, destination, coverMedia }: SavedActivity) {
@@ -228,6 +362,19 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
     }, trigger);
   }
 
+  function chooseCategory(value: string, openDated?: boolean) {
+    if (value === state.category) return;
+    changeQuoteContext({ category: value, subType: '', openDated: openDated ?? state.openDated });
+  }
+
+  function changeTicketType(openDated: boolean) {
+    const categoryMode = categories.find(({ value }) => value === state.category)?.openDated;
+    changeQuoteContext({
+      openDated,
+      category: categoryMode == null || categoryMode === openDated ? state.category : '',
+    });
+  }
+
   function changeQuoteContext(changes: Partial<AgentSearchState>) {
     const next = { ...state, ...changes };
     update(changes);
@@ -239,49 +386,53 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
   const visible = savedOnly ? saved.map((bookmark) => {
     const product = currentSavedQuotes?.products.find((candidate) => candidate.id === bookmark.id);
     return { summary: product ?? bookmark, product, searchAttemptId: product ? currentSavedQuotes?.searchAttemptId : undefined };
-  }) : (results?.products ?? []).map((product) => ({ summary: product, product, searchAttemptId: state.searchAttemptId }));
+  }) : (results?.products ?? []).map((product) => ({
+    summary: product, product, searchAttemptId: product.searchAttemptId ?? state.searchAttemptId,
+  }));
   const activeFilters = countFilters(state);
 
   return <div className="agent-market">
-    <section className="agent-market-hero">
-      <img src={hero} alt="" fetchPriority="high" />
-      <div>
-        <p>Voya Agent Marketplace</p>
-        <h2>Find your clients’ <em>next adventure.</em></h2>
-        <span>Explore published activities, compare available options, and review agent quotes.</span>
-      </div>
-      <small title="Munnar – Tea Plantations by Ingo Mehling, CC BY-SA 4.0">Munnar, Kerala</small>
-    </section>
+    {!savedOnly && <>
+      <section className="agent-market-hero">
+        <img src={hero} alt="" fetchPriority="high" />
+        <div>
+          <p>Voya Agent Marketplace</p>
+          <h2>Find your clients’ <em>next adventure.</em></h2>
+          <span>Explore published activities, compare available options, and review agent quotes.</span>
+        </div>
+        <small title="Munnar – Tea Plantations by Ingo Mehling, CC BY-SA 4.0">Munnar, Kerala</small>
+      </section>
 
-    <form id="agent-market-search" className="agent-market-search" onSubmit={submit}>
-      <div className="agent-search-main">
-        <Field label="Destination"><input value={state.destination}
-          onChange={(event) => update({ destination: event.target.value })} placeholder="City or state" /></Field>
-        <Field label="Activity or keyword"><input type="search" value={state.query}
-          onChange={(event) => update({ query: event.target.value })} placeholder="Product or option" /></Field>
-        <button className="btn primary" type="submit" disabled={busy || !readyToSearch}>
-          {busy ? 'Searching…' : 'Search activities'}
-        </button>
-      </div>
-      <div className="agent-search-context">
-        <Field label="Ticket type"><select value={state.openDated ? 'open' : 'dated'}
-          onChange={(event) => changeQuoteContext({ openDated: event.target.value === 'open' })}>
-          <option value="dated">Specific date</option><option value="open">Open-dated tickets</option>
-        </select></Field>
-        {!state.openDated && <Field label="Service date"><SharedDatePicker confirmSelection ariaLabel="Service date" value={state.serviceDate}
-          onChange={(serviceDate) => changeQuoteContext({ serviceDate })} placeholder="Service date" /></Field>}
-        <Field label="Adults"><input type="number" min="1" required value={adults}
-          onChange={(event) => changeParty(Number(event.target.value), children)} /></Field>
-        <Field label="Children"><input type="number" min="0" value={children}
-          onChange={(event) => changeParty(adults, Number(event.target.value))} /></Field>
-      </div>
-    </form>
+      <form id="agent-market-search" className="agent-market-search" onSubmit={submit}>
+        <div className="agent-search-main">
+          <Field label="Destination"><input value={state.destination}
+            onChange={(event) => update({ destination: event.target.value })} placeholder="City or state" /></Field>
+          <Field label="Activity or keyword"><input type="search" value={state.query}
+            onChange={(event) => update({ query: event.target.value })} placeholder="Product or option" /></Field>
+          <button className="btn primary" type="submit" disabled={busy || !readyToSearch}>
+            {busy ? 'Searching…' : 'Search activities'}
+          </button>
+        </div>
+        <div className="agent-search-context">
+          <Field label="Ticket type"><select value={state.openDated ? 'open' : 'dated'}
+            onChange={(event) => changeTicketType(event.target.value === 'open')}>
+            <option value="dated">Specific date</option><option value="open">Open-dated tickets</option>
+          </select></Field>
+          {!state.openDated && <Field label="Service date"><SharedDatePicker confirmSelection ariaLabel="Service date" value={state.serviceDate}
+            onChange={(serviceDate) => changeQuoteContext({ serviceDate })} placeholder="Service date" /></Field>}
+          <Field label="Adults"><input type="number" min="1" required value={adults}
+            onChange={(event) => changeParty(Number(event.target.value), children)} /></Field>
+          <Field label="Children"><input type="number" min="0" value={children}
+            onChange={(event) => changeParty(adults, Number(event.target.value))} /></Field>
+        </div>
+      </form>
+    </>}
 
     <section className="agent-market-results" aria-labelledby="agent-explore-title">
-      <div className="agent-filter-chips" aria-label="Activity categories">
-        {categories.map(([value, label]) => <button type="button" className="btn" key={value} aria-pressed={state.category === value}
-          onClick={() => { if (state.category !== value) { const next = { ...state, category: value }; update({ category: value }); if (adults > 0) void search(next); } }}>{label}</button>)}
-      </div>
+      {!savedOnly && <div className="agent-filter-chips" aria-label="Activity categories">
+        {categories.map(({ value, label, openDated }) => <button type="button" className="btn" key={value}
+          aria-pressed={state.category === value} onClick={() => chooseCategory(value, openDated)}>{label}</button>)}
+      </div>}
 
       <div className="agent-results-heading">
         <div><h2 ref={resultsHeading} tabIndex={-1} id="agent-explore-title">{savedOnly ? 'Saved activities' : 'Explore activities'}</h2>
@@ -293,17 +444,19 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
             </p>}
         </div>
         <div className="agent-result-tools">
-          <button type="button" className="btn" aria-pressed={savedOnly} onClick={() => setSavedOnly(!savedOnly)}>Saved{saved.length ? ' · ' + saved.length : ''}</button>
-          <button type="button" className="btn" aria-haspopup="dialog" data-active={activeFilters > 0 || undefined}
-            onClick={() => { setFilterValues(state); filters.current?.showModal(); }}>
-            Filters{activeFilters ? ' · ' + activeFilters : ''}
-          </button>
-          <select aria-label="Sort activities" value={state.sort} onChange={(event) => {
-            const sort = event.target.value;
-            const next = { ...state, sort };
-            update({ sort });
-            if (adults > 0) void search(next);
-          }}>{sorts.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+          {savedOnly ? <button type="button" className="btn" onClick={() => changeSavedView(false)}>Back to marketplace</button> : <>
+            <button type="button" className="btn" onClick={() => changeSavedView(true)}>Saved{saved.length ? ' · ' + saved.length : ''}</button>
+            <button type="button" className="btn" aria-haspopup="dialog" data-active={activeFilters > 0 || undefined}
+              onClick={() => { setFilterValues(state); filters.current?.showModal(); }}>
+              Filters{activeFilters ? ' · ' + activeFilters : ''}
+            </button>
+            <select aria-label="Sort activities" value={state.sort} onChange={(event) => {
+              const sort = event.target.value;
+              const next = { ...state, sort };
+              update({ sort });
+              if (adults > 0) void search(next);
+            }}>{sorts.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+          </>}
         </div>
       </div>
 
@@ -321,7 +474,9 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
         return <article className="agent-product-card" key={summary.id}>
           <div className="agent-card-photo">
             <MarketplacePhoto media={summary.coverMedia} productName={name} />
-            {modes.length === 1 && <div className="agent-card-mode"><Badge value={modes[0]!} /></div>}
+            {modes.length === 1 && <div className="agent-card-mode">
+              <span className={'badge ' + modes[0]!.toLowerCase().replaceAll('_', '-')}>{offerModeLabel(modes[0]!)}</span>
+            </div>}
             <button type="button" className="agent-bookmark" aria-pressed={isSaved}
               aria-label={(isSaved ? 'Remove from saved: ' : 'Save: ') + name}
               onClick={() => toggleSaved(summary)}>
@@ -345,10 +500,14 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
             {savedOnly && !product && <p className="muted">{shouldQuoteSaved && !currentSavedQuotes
               ? 'Checking live availability…' : 'Check current dates and availability.'}</p>}
             {(savedOnly || offers.length > 0) && <button type="button" className="btn small agent-card-detail"
-              disabled={!readyToSearch} onClick={(event) => openProduct(summary, event.currentTarget, searchAttemptId)}>View details</button>}
+              aria-label={'View details for ' + name} disabled={!readyToSearch}
+              onClick={(event) => openProduct(summary, event.currentTarget, searchAttemptId)}>View details</button>}
           </div>
         </article>;
-      })}</div> : <div className="agent-empty">{savedOnly ? 'No activities saved yet.' : 'No eligible offers match these search filters.'}</div>)}
+      })}</div> : <div className="agent-empty">
+        <p>{savedOnly ? 'No activities saved yet.' : 'No eligible offers match these search filters.'}</p>
+        {!savedOnly && <button className="btn" type="button" onClick={resetSearch}>Reset search</button>}
+      </div>)}
     </section>
 
     <dialog ref={filters} className="agent-menu-dialog agent-filter-dialog" aria-labelledby="agent-filters-title">
@@ -362,7 +521,11 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
         </Field>
         <label className="check-row agent-filter-instant"><input type="checkbox" checked={filterValues.bookingMode === 'INSTANT'}
           onChange={(e) => editFilters({ bookingMode: e.target.checked ? 'INSTANT' : '' })} /> Instant confirmation only</label>
-        <Field label="Category"><input value={filterValues.category} onChange={(e) => editFilters({ category: e.target.value })} placeholder="Any category" /></Field>
+        <Field label="Category"><select value={filterValues.category} onChange={(e) => editFilters({ category: e.target.value })}>
+          <option value="">Any category</option>
+          <option value="GUIDED_TOUR">Guided walks</option><option value="TICKET_ONLY">Attraction tickets</option>
+          {productTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select></Field>
         <Field label="Sub-type"><input value={filterValues.subType} onChange={(e) => editFilters({ subType: e.target.value })} placeholder="Any sub-type" /></Field>
         <Field label="Units"><input type="number" min="1" step="1" value={filterValues.units ?? ''} onChange={(e) => editFilters({ units: e.target.value ? Number(e.target.value) : undefined })} /></Field>
         <Field label="Minimum duration (min)"><input type="number" min="0" value={filterValues.durationMin} onChange={(e) => editFilters({ durationMin: e.target.value })} /></Field>

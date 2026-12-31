@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api';
 import BookingWizard from './BookingWizard';
+import AgentProductView from './AgentProductView';
 
 afterEach(() => vi.restoreAllMocks());
 it('refreshes the open-dated allowance when another checkout buys the last ticket', async () => {
@@ -89,4 +90,87 @@ it('sends the pickup PIN and invalidates the quote when the address changes', as
   expect(packed).not.toHaveProperty('pickupOption');
   fireEvent.change(postalCode, { target: { value: '685612' } });
   expect(screen.queryByRole('button', { name: 'Create booking' })).not.toBeInTheDocument();
+});
+
+const extras = [{ id: 'photo', name: 'Photo package', price: '200.00' }];
+const sessions = [
+  { ratePlanId: 'plan', sessionId: 'early', serviceDate: '2027-01-02', localStartTime: '21:30', price: { finalAmount: 1000, currency: 'INR' } },
+  { ratePlanId: 'plan', sessionId: 'late', serviceDate: '2027-01-02', localStartTime: '22:30', price: { finalAmount: 1100, currency: 'INR' } },
+];
+const mixedParty = [{ travellerType: 'ADULT', quantity: 2 }, { travellerType: 'CHILD', quantity: 1 }];
+const walk = {
+  id: 'walk', _listingRevisionId: 'revision', name: 'Tea Garden Walk', destination: { city: 'Munnar' },
+  availableAddOns: extras, variants: [{ id: 'variant', name: 'Walk', offers: sessions }],
+};
+
+it('keeps the second session selected when the agent goes back to activity details', async () => {
+  vi.spyOn(api, 'request').mockResolvedValue(walk);
+  render(<AgentProductView productId={walk.id} context={{ serviceDate: '2027-01-02', travellers: mixedParty }}
+    canBook onBack={vi.fn()} />);
+  fireEvent.click((await screen.findAllByRole('button', { name: 'Book this offer' }))[1]);
+  expect(screen.getByRole('combobox', { name: 'Session' })).toHaveValue('plan:late');
+  fireEvent.click(screen.getByRole('button', { name: /Activity details/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Choose an offer' }));
+  expect(screen.getByRole('combobox', { name: 'Session' })).toHaveValue('plan:late');
+});
+
+it('keeps the adult lead and compatible inputs when a mixed party changes session', async () => {
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+    if (!path.endsWith('/preview')) return walk as never;
+    const selection = JSON.parse(String(init?.body));
+    return {
+      eligible: Boolean(selection.pickupOption),
+      requiresPickup: true, pickup: { standardAreas: 'Munnar town', distantFee: '180.00' },
+      visitorCategories: ['INDIAN', 'FOREIGN'], availableAddOns: extras,
+      questions: [
+        { code: 'mobile', label: 'Phone', appliesPerTraveller: false, required: true, type: 'TEXT' },
+        { code: 'personal_food', label: 'Meal note', appliesPerTraveller: true, required: false, type: 'TEXT' },
+        { code: 'departure', label: 'Departure note', appliesPerTraveller: false, required: false, type: 'TEXT' },
+      ],
+      price: { finalAmount: 1300, currency: 'INR' },
+      cancellationPolicy: [],
+      contextFingerprint: selection.sessionId,
+    } as never;
+  });
+  render(<AgentProductView productId={walk.id} context={{ serviceDate: '2027-01-02', travellers: mixedParty }}
+    canBook onBack={vi.fn()} />);
+  fireEvent.click((await screen.findAllByRole('button', { name: 'Book this offer' }))[0]);
+  const preview = () => screen.getByRole('button', { name: 'Preview current price & policy' });
+  fireEvent.click(preview());
+  fireEvent.change(await screen.findByRole('combobox', { name: /Pickup area/ }), { target: { value: 'DISTANT' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Pickup address *' }), { target: { value: 'Visitor Centre' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Pickup landmark *' }), { target: { value: 'East gate' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Pickup phone *' }), { target: { value: '9876543210' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Visitor category' }), { target: { value: 'FOREIGN' } });
+  fireEvent.change(screen.getByRole('spinbutton', { name: /Photo package/ }), { target: { value: '1' } });
+  fireEvent.change(screen.getAllByRole('textbox', { name: 'Full name' })[0], { target: { value: 'Adult lead' } });
+  fireEvent.change(screen.getAllByRole('textbox', { name: 'Full name' })[2], { target: { value: 'Child guest' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Phone *' }), { target: { value: '9123456789' } });
+  fireEvent.change(screen.getAllByRole('textbox', { name: 'Meal note' })[2], { target: { value: 'No nuts' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Departure note' }), { target: { value: 'Train arrival' } });
+  fireEvent.click(preview());
+  fireEvent.click(await screen.findByRole('checkbox', { name: /reviewed and accept/ }));
+  expect(screen.getByRole('button', { name: 'Create booking' })).toBeEnabled();
+
+  fireEvent.change(screen.getByRole('spinbutton', { name: 'Adults' }), { target: { value: '1' } });
+  expect(await screen.findByDisplayValue('Adult lead')).toBeVisible();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Session' }), { target: { value: 'plan:late' } });
+  const lead = screen.getByText('ADULT 1 · Lead').closest('.rate-card')!;
+  expect(within(lead as HTMLElement).getByRole('textbox', { name: 'Phone *' })).toHaveValue('9123456789');
+  expect(screen.getByDisplayValue('Child guest')).toBeVisible();
+  expect(screen.getByRole('textbox', { name: 'Pickup address *' })).toHaveValue('Visitor Centre');
+  expect(screen.queryByRole('button', { name: 'Create booking' })).not.toBeInTheDocument();
+
+  fireEvent.click(preview());
+  await screen.findByText('Ready to book');
+  expect(screen.getByRole('button', { name: 'Create booking' })).toBeDisabled();
+  expect(JSON.parse(String(request.mock.lastCall?.[1]?.body))).toMatchObject({
+    sessionId: 'late', visitorCategory: 'FOREIGN', pickupOption: 'DISTANT',
+    pickupDetails: { address: 'Visitor Centre', landmark: 'East gate', phone: '9876543210' },
+    addOns: [{ id: 'photo', quantity: 1 }], bookingAnswers: { departure: 'Train arrival' },
+    travellerDetails: [
+      { travellerType: 'ADULT', fullName: 'Adult lead', isLead: true, phone: '9123456789' },
+      { travellerType: 'CHILD', fullName: 'Child guest', isLead: false, answers: { personal_food: 'No nuts' } },
+    ],
+  });
 });
