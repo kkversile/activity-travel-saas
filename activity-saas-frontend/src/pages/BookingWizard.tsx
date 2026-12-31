@@ -28,7 +28,7 @@ function createAttemptId() {
 function policyRange(rule: any) { if (rule.kind === 'THRESHOLD_REFUND') return 'Refund before activity start'; const min = Number(rule.minDaysBefore); const max = rule.maxDaysBefore == null ? null : Number(rule.maxDaysBefore); if (min === 0 && max === 0) return 'On the service day'; if (max == null) return `${min}+ days before service`; return `${min}-${max} days before service`; }
 function policyCharge(rule: any, currency?: string) { if (rule.kind === 'THRESHOLD_REFUND') return refundPolicySummary(rule); return rule.chargeType === 'PERCENTAGE' ? `${rule.chargeValue}% cancellation charge` : `${currency || ''}${rule.chargeValue} cancellation charge`; }
 
-export default function BookingWizard({ product, offer, context, onDone }: { product: any; offer: Offer; context: Context; onDone: () => void }) {
+export default function BookingWizard({ product, offer, context, onDone, onViewBookings }: { product: any; offer: Offer; context: Context; onDone: () => void; onViewBookings?: () => void }) {
   const initial = useMemo(() => expandTravellers(context).map((t, index) => ({ ...t, fullName: '', age: '', weightKg: '', heightCm: '', canSwim: false, email: '', phone: '', reviewWhatsApp: false, isLead: index === 0, answers: {} as Record<string, unknown> })), [context]);
   const [name, setName] = useState('Demo customer'); const [email, setEmail] = useState('customer@example.com'); const [details, setDetails] = useState(initial);
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
@@ -171,7 +171,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
           <h3>{created.publicCode || created.bookingCode}</h3>
           <AgentPriceBreakdown price={confirmedPrice} context={pricedParty} />
           <BookingAddOnLines items={created.snapshot?.addOns ?? (matchesPreview ? price?.addOns : undefined)} currency={confirmedPrice.currency} />
-          <button className="btn primary" onClick={onDone}>Back to product</button>
+          <div className="agent-row-actions">{onViewBookings && <button className="btn primary" onClick={onViewBookings}>View my bookings</button>}<button className={onViewBookings ? "btn" : "btn primary"} onClick={onDone}>Back to product</button></div>
         </div>
       </Panel>
     );

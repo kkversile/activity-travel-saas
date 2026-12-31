@@ -50,7 +50,7 @@ describe('Selected traveller prices', () => {
     render(<AgentProductView productId={product.id} context={onView.mock.calls[0][1]} canBook onBack={vi.fn()} />);
     await screen.findByRole('button', { name: 'Book this offer' });
     expect(request).toHaveBeenLastCalledWith('/marketplace/products/product/view',
-      { method: 'POST', body: JSON.stringify(context) });
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(context) }));
     expect(screen.getByText('Standard price from ' + money(935))).toBeVisible();
     expectDiscount();
   });

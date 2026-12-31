@@ -1,6 +1,6 @@
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import { bookingVisitLabel } from "../components/Ui";
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type AgentBooking } from '../api';
 import './booking-payment.css';
 import AgentVoucherPanel from '../components/AgentVoucherPanel';
@@ -10,7 +10,6 @@ import { Badge, ErrorBox, Field, Loading, Panel, shortDate, money } from '../com
 
 const cancellable = ['CONFIRMED', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW'];
 const categories = ['CUSTOMER_REQUEST', 'DUPLICATE', 'OTHER'];
-const pageSize = 50;
 type CancellationResult = Partial<AgentBooking> & { financialState: string; refund?: NonNullable<AgentBooking['cancellation']>['refund'] };
 function productTitle(booking: AgentBooking) { return (booking.snapshot?.productSnapshot as any)?.productName || '—'; }
 function saveCsv(rows: AgentBooking[]) {
@@ -25,17 +24,22 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
   const [status, setStatus] = useState(''); const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [query, setQuery] = useState(''); const [page, setPage] = useState(1); const [hasNext, setHasNext] = useState(false);
   const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ bookingId: string; message: string } | null>(null);
+  const [pageSize, setPageSize] = useState(10);
+  const requestId = useRef(0);
   const notice = feedback && feedback.bookingId === selected?.id ? feedback.message : '';
 
   async function load(nextPage = page) {
+    const id = ++requestId.current;
     setLoading(true); setError('');
     try {
       const params = new URLSearchParams({ page: String(nextPage), limit: String(pageSize) });
       if (status) params.set('status', status); if (from) params.set('from', from); if (to) params.set('to', to); if (query.trim()) params.set('q', query.trim());
-      const result = await api.request<AgentBooking[]>(`/agent/bookings?${params}`); setRows(result); setHasNext(result.length === pageSize); setPage(nextPage);
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setLoading(false); }
+      const result = await api.request<AgentBooking[]>(`/agent/bookings?${params}`); if (id !== requestId.current) return;
+      setRows(result); setHasNext(result.length === pageSize); setPage(nextPage);
+    } catch (e) { if (id === requestId.current) setError(e instanceof Error ? e.message : String(e)); }
+    finally { if (id === requestId.current) setLoading(false); }
   }
-  useEffect(() => { void load(1); }, [status, from, to]);
+  useEffect(() => { void load(1); }, [status, from, to, pageSize]);
   useEffect(() => {
     if (!selected || preview || !(selected.status === 'PENDING_VENDOR_CONFIRMATION' ||
         (selected.cancellation?.refund?.autoReason && selected.cancellation.refund.status === 'PENDING'))) return;
@@ -84,7 +88,7 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
 
     <Panel><div className="agent-booking-filters"><Field label="Search booking or customer"><input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void load(1)} placeholder="Booking code or customer name" /></Field><Field label="Status"><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="">All statuses</option>{['NEW', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW', 'CONFIRMED', 'WEATHER_RESCHEDULING', 'REDEEMED', 'COMPLETED', 'CANCELLED', 'VENDOR_REJECTED', 'MANUAL_REJECTED', 'EXPIRED'].map((item) => <option key={item}>{item}</option>)}</select></Field><Field label="Service date from"><SharedDatePicker ariaLabel="Service date from" placeholder="Service date from" clearable value={from} onChange={nextDate => setFrom(nextDate)} /></Field><Field label="Service date to"><SharedDatePicker ariaLabel="Service date to" placeholder="Service date to" clearable value={to} onChange={nextDate => setTo(nextDate)} /></Field><button className="btn primary" disabled={loading} onClick={() => void load(1)}>Search</button></div></Panel>
     {error && !selected && <ErrorBox error={error} />}
-    <Panel title={loading ? 'Loading bookings…' : `${rows.length} booking${rows.length === 1 ? '' : 's'} · page ${page}`}><div className="agent-table-wrap"><table className="agent-table"><thead><tr><th>Booking</th><th>Product</th><th>Service date</th><th>Amount</th><th>Mode</th><th>Status</th><th>Actions</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td><span className="agent-mono">{(row.publicCode || row.bookingCode)}</span>{row.mockPayment && <small className="booking-test">Test · {row.paymentStatus?.replaceAll('_',' ')||'Paid'}</small>}{row.snapshot?.productSnapshot?.qaOnlyTestFixture && <small className="qa-fixture-tag">QA only</small>}</td><td>{productTitle(row)}</td><td>{bookingVisitLabel(row)}</td><td>{money(row.amount || 0, row.currency)}</td><td>{row.bookingMode?.replaceAll('_', ' ') || 'Legacy'}</td><td><Badge value={row.status} /></td><td><div className="agent-row-actions"><button className="btn small" onClick={() => void open(row)}>{row.status === 'WEATHER_RESCHEDULING' ? 'Weather options' : 'Details'}</button>{canBook && cancellable.includes(row.status) && !row.cancellation && <button className="btn small" onClick={() => void openCancellation(row)}>Cancel</button>}</div></td></tr>)}</tbody></table></div>{!rows.length && <div className="agent-empty">No bookings match these filters.</div>}<div className="agent-pagination"><button className="btn small" disabled={page <= 1 || loading} onClick={() => void load(page - 1)}>Previous</button><span>Page {page}</span><button className="btn small" disabled={!hasNext || loading} onClick={() => void load(page + 1)}>Next</button></div></Panel>
+    <Panel title={loading ? 'Loading bookings…' : `${rows.length} booking${rows.length === 1 ? '' : 's'} · page ${page}`}><div className="agent-table-wrap"><table className="agent-table"><thead><tr><th>Booking</th><th>Product</th><th>Service date</th><th>Amount</th><th>Mode</th><th>Status</th><th>Actions</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td><span className="agent-mono">{(row.publicCode || row.bookingCode)}</span>{row.mockPayment && <small className="booking-test">Test · {row.paymentStatus?.replaceAll('_',' ')||'Paid'}</small>}{row.snapshot?.productSnapshot?.qaOnlyTestFixture && <small className="qa-fixture-tag">QA only</small>}</td><td>{productTitle(row)}</td><td>{bookingVisitLabel(row)}</td><td>{money(row.amount || 0, row.currency)}</td><td>{row.bookingMode?.replaceAll('_', ' ') || 'Legacy'}</td><td><Badge value={row.status} /></td><td><div className="agent-row-actions"><button className="btn small" onClick={() => void open(row)}>{row.status === 'WEATHER_RESCHEDULING' ? 'Weather options' : 'Details'}</button>{canBook && cancellable.includes(row.status) && !row.cancellation && <button className="btn small" onClick={() => void openCancellation(row)}>Cancel</button>}</div></td></tr>)}</tbody></table></div>{!rows.length && <div className="agent-empty">No bookings match these filters.</div>}<div className="agent-pagination"><label>Rows per page <select value={pageSize} onChange={(event) => setPageSize(Number(event.target.value))}>{[10, 25, 50].map(size => <option key={size}>{size}</option>)}</select></label><button className="btn small" disabled={page <= 1 || loading} onClick={() => void load(page - 1)}>Previous</button><span>Page {page}</span><button className="btn small" disabled={!hasNext || loading} onClick={() => void load(page + 1)}>Next</button></div></Panel>
     {selected && <div className="modal-backdrop" onClick={closeModal}><div className="voucher-modal booking-detail" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}><div className="modal-head"><div><h3>{(selected.publicCode || selected.bookingCode)}</h3><p><Badge value={selected.status} /> · {selected.bookingMode?.replaceAll('_', ' ') || 'Legacy'} · {bookingVisitLabel(selected)}</p></div><button className="btn small" onClick={closeModal}>Close</button></div>{error && <ErrorBox error={error} />}{notice && <div className="alert success">{notice}</div>}<h4>{productTitle(selected)} · {(selected.snapshot?.variantSnapshot as any)?.name || ''}</h4>{selected.snapshot?.productSnapshot?.qaOnlyTestFixture && <div className="qa-fixture-notice" role="status"><strong>QA only · insurance unverified</strong><span>This booking used an explicitly marked demo document and temporary QA override.</span></div>}<p><b>Price:</b> {money(selected.amount || 0, selected.currency)}</p>{selected.weatherReschedule && <WeatherReschedulePanel key={selected.weatherReschedule.id} bookingId={selected.id} amount={Number(selected.amount)} currency={selected.currency} method={selected.paymentMethod} refundStatus={selected.cancellation?.refund?.status} offer={selected.weatherReschedule} canBook={canBook} onChanged={async (action) => {
       const updated = await api.request<AgentBooking>(`/agent/bookings/${selected.id}`);
       setSelected(current => current?.id === updated.id ? updated : current);

@@ -1,7 +1,7 @@
 import { useAppUpdateBlock } from '../updates/updateBlockers';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { money, Panel } from '../components/Ui';
+import { ErrorBox, Field, money, Panel } from '../components/Ui';
 import './booking-payment.css';
 
 export type Result = 'CAPTURE' | 'FAIL' | 'PEND';
@@ -212,58 +212,67 @@ type Payment = {
 };
 export function PaymentHistory() {
   const [rows, setRows] = useState<Payment[]>([]);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [method, setMethod] = useState('');
+  const [status, setStatus] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [page, setPage] = useState(1);
+  const [size, setSize] = useState(10);
+
   useEffect(() => {
-    void api
-      .request<Payment[]>('/agent/payment-history')
-      .then((r) => {
-        if (Array.isArray(r)) setRows(r);
-      })
-      .catch(() => {});
+    let active = true;
+    void api.request<Payment[]>('/agent/payment-history').then((result) => {
+      if (active && Array.isArray(result)) setRows(result);
+    }).catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); });
+    return () => { active = false; };
   }, []);
-  if (!rows.length) return null;
-  return (
-    <Panel title="Booking payments">
-      <div className="agent-table-wrap">
-        <table className="agent-table">
-          <thead>
-            <tr>
-              <th>Booking</th>
-              <th>Activity</th>
-              <th>Method</th>
-              <th>Amount</th>
-              <th>Status</th>
-              <th>Reference</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.flatMap((row) =>
-              row.events.map((e) => (
-                <tr key={e.reference}>
-                  <td>
-                    {row.code || 'No booking'}
-                    <br />
-                    <small>{new Date(e.createdAt).toLocaleString('en-IN')}</small>
-                  </td>
-                  <td>{row.title}</td>
-                  <td>{e.method.replaceAll('_', ' ')}</td>
-                  <td>
-                    {money(
-                      e.amount ?? (e.state.includes('REFUND')
-                        ? (row.reservation?.cancellation?.refund?.amount ?? row.amount)
-                        : row.amount),
-                      'INR',
-                    )}
-                  </td>
-                  <td>
-                    {e.state.replaceAll('_', ' ')} <small>Test</small>
-                  </td>
-                  <td title={e.reference}>{e.reference.slice(0, 21)}…</td>
-                </tr>
-              )),
-            )}
-          </tbody>
-        </table>
-      </div>
-    </Panel>
-  );
+
+  const entries = rows.flatMap((row) => row.events.map((event) => ({ row, event })));
+  const methods = [...new Set(entries.map(({ event }) => event.method))].sort();
+  const statuses = [...new Set(entries.map(({ event }) => event.state))].sort();
+  const keyword = search.trim().toLowerCase();
+  const filtered = entries.filter(({ row, event }) => {
+    const date = event.createdAt.slice(0, 10);
+    return (!method || event.method === method) && (!status || event.state === status)
+      && (!from || date >= from) && (!to || date <= to)
+      && [row.code, row.title, event.reference].some((value) => value?.toLowerCase().includes(keyword));
+  });
+  const last = Math.max(1, Math.ceil(filtered.length / size));
+  const current = Math.min(page, last);
+  const label = (value: string) => value.replaceAll('_', ' ');
+
+  return <Panel title="Payment history">
+    <div className="agent-booking-filters">
+      <Field label="Search payment or booking"><input type="search" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Reference or activity" /></Field>
+      <Field label="Payment method"><select value={method} onChange={(e) => { setMethod(e.target.value); setPage(1); }}>
+        <option value="">All methods</option>{methods.map((item) => <option key={item} value={item}>{label(item)}</option>)}
+      </select></Field>
+      <Field label="Payment status"><select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
+        <option value="">All statuses</option>{statuses.map((item) => <option key={item} value={item}>{label(item)}</option>)}
+      </select></Field>
+      <Field label="Transaction date from"><input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} /></Field>
+      <Field label="Transaction date to"><input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} /></Field>
+    </div>
+    {error && <ErrorBox error={error} />}
+    <div className="agent-table-wrap"><table className="agent-table">
+      <thead><tr><th>Booking</th><th>Activity</th><th>Method</th><th>Amount</th><th>Status</th><th>Reference</th></tr></thead>
+      <tbody>{filtered.slice((current - 1) * size, current * size).map(({ row, event }) => <tr key={event.reference}>
+        <td>{row.code || 'No booking'}<br /><small>{new Date(event.createdAt).toLocaleString('en-IN')}</small></td>
+        <td>{row.title}</td><td>{label(event.method)}</td>
+        <td>{money(event.amount ?? (event.state.includes('REFUND') ? row.reservation?.cancellation?.refund?.amount ?? row.amount : row.amount), 'INR')}</td>
+        <td>{label(event.state)} <small>Test</small></td><td>{event.reference}</td>
+      </tr>)}</tbody>
+    </table></div>
+    {!filtered.length && !error && <div className="agent-empty">No payment transactions match these filters.</div>}
+    <div className="agent-pagination">
+      <label>Rows per page <select value={size} onChange={(e) => { setSize(Number(e.target.value)); setPage(1); }}>
+        {[10, 25, 50].map((item) => <option key={item}>{item}</option>)}
+      </select></label>
+      <button className="btn small" disabled={current <= 1} onClick={() => setPage(current - 1)}>Previous</button>
+      <span role="status">Page {current} of {last} · {filtered.length} transactions</span>
+      <button className="btn small" disabled={current >= last} onClick={() => setPage(current + 1)}>Next</button>
+    </div>
+  </Panel>;
 }
