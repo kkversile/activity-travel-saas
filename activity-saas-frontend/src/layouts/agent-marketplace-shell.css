@@ -166,7 +166,9 @@
   .agent-search-main .field { grid-column:1; }
   .agent-search-main .btn { grid-column:2; grid-row:1 / 3; align-self:center; max-width:112px; }
   .agent-search-context { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .agent-product-layout { grid-template-columns:1fr; }
+  .agent-product-layout { grid-template-columns:minmax(0,1fr); }
+  .agent-product-layout > *, .agent-product-layout .form-grid > * { min-width:0; overflow-wrap:anywhere; }
+  .agent-product-layout .form-grid { grid-template-columns:minmax(0,1fr); }
   .agent-result-tools { width:100%; }
   .agent-marketplace-shell .agent-result-tools select { max-width:none; min-width:0; flex:1 1 110px; }
 }
