@@ -4,6 +4,7 @@ import { api, type AgentBooking, type User } from '../api';
 import { Badge, ErrorBox, Field, Loading, Panel, bookingVisitLabel, money, shortDate } from '../components/Ui';
 import { PaymentHistory } from './BookingPayment';
 import { AgentQueue, AgentQueueDetail, AgentQueuePager } from './AgentQueue';
+import { useAgentDateRangeValidation } from './agent-date-range';
 import { AgentBookingPayment, bookingLeadTraveller, bookingPartySize, useAgentBookingReference } from './agent-booking-records';
 
 type DashboardData = { totalBookings: number; awaitingAction: number; upcomingNext7Days: number; monthToDate: Record<string, { bookings: number; bookingValue: number; commission: number }>; recentBookings: AgentBooking[]; upcomingBookings: AgentBooking[] };
@@ -18,7 +19,6 @@ type TeamData = { members: TeamMember[]; invitations: TeamInvitation[] };
 const roleOptions = ['CATALOGUE', 'OPERATIONS', 'FINANCE', 'VIEWER'];
 const roleName = (value?: string | null) => (value || 'Member').replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
 function productName(booking: AgentBooking) { return (booking.snapshot?.productSnapshot as any)?.productName || (booking as any).productName || 'Experience'; }
-function localDateValue(date: Date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; }
 function downloadCsv(filename: string, rows: unknown[][]) {
   const csv = rows.map((row) => row.map((cell) => `"${String(cell ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n');
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
@@ -96,6 +96,7 @@ export function AgentFinancePage({ active = true }: { active?: boolean } = {}) {
   const [filters, setFilters] = useState(emptyQueueFilters);
   const [selection, setSelection] = useState<LedgerRow | null>(null);
   const [financeView, setFinanceView] = useState<'payments' | 'wallet'>('payments');
+  const walletDateRange = useAgentDateRangeValidation(draft);
   const walletHeading = useRef<HTMLHeadingElement>(null);
   const [commission, setCommission] = useState<DashboardData['monthToDate'] | null>(null);
   const ledgerBookingCode = selection?.reference?.trim();
@@ -151,7 +152,12 @@ export function AgentFinancePage({ active = true }: { active?: boolean } = {}) {
     </div>
     {financeView === 'wallet' && <Panel title="Wallet activity">
       <p className="agent-history-scope">Shows up to 100 recent wallet entries. Date filters use UTC.</p>
-      <form className="agent-queue-filters" onSubmit={event => { event.preventDefault(); setFilters(draft); setWalletPage(1); }}>
+      <form className="agent-queue-filters" onSubmit={event => {
+        event.preventDefault();
+        if (!walletDateRange.validate()) return;
+        setFilters(draft);
+        setWalletPage(1);
+      }}>
         <Field label="Search wallet"><input type="search" value={draft.query}
           onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or keyword" /></Field>
         <Field label="Entry type"><select value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value })}>
@@ -159,11 +165,12 @@ export function AgentFinancePage({ active = true }: { active?: boolean } = {}) {
         </select></Field>
         <Field label="Transaction date from"><input type="date" value={draft.from}
           onChange={event => setDraft({ ...draft, from: event.target.value })} /></Field>
-        <Field label="Transaction date to"><input type="date" value={draft.to}
+        <Field label="Transaction date to" error={walletDateRange.endDateError}><input type="date" value={draft.to}
           onChange={event => setDraft({ ...draft, to: event.target.value })} /></Field>
         <div className="agent-queue-actions">
           <button type="submit" className="btn primary">Apply filters</button>
           <button type="button" className="btn" onClick={() => {
+            walletDateRange.reset();
             setDraft(emptyQueueFilters); setFilters(emptyQueueFilters); setWalletPage(1);
           }}>Clear</button>
         </div>
@@ -195,14 +202,9 @@ export function AgentFinancePage({ active = true }: { active?: boolean } = {}) {
   </div>;
 }
 
-function initialReportFilters() {
-  const now = new Date();
-  return { ...emptyQueueFilters, from: localDateValue(new Date(now.getFullYear(), now.getMonth(), 1)), to: localDateValue(now) };
-}
-
 export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
-  const [draft, setDraft] = useState(initialReportFilters);
-  const [filters, setFilters] = useState(draft);
+  const [draft, setDraft] = useState(emptyQueueFilters);
+  const [filters, setFilters] = useState(emptyQueueFilters);
   const [data, setData] = useState<ReportData | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -214,6 +216,7 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
   const selectedBooking = useAgentBookingReference(selection?.bookingCode);
   const request = useRef<AbortController>(null);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
+  const dateRange = useAgentDateRangeValidation(draft);
   useEffect(() => { if (!active) setSelection(null); }, [active]);
 
   async function load(next = draft) {
@@ -296,7 +299,10 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
 
   return <div className="agent-page-stack">
     <div className="agent-section-heading"><div><h2>Booking reports</h2><p>Workspace booking and commission totals for the selected creation period.</p></div></div>
-    <Panel><form className="agent-queue-filters" onSubmit={event => { event.preventDefault(); void load(); }}>
+    <Panel><form className="agent-queue-filters" onSubmit={event => {
+      event.preventDefault();
+      if (dateRange.validate()) void load();
+    }}>
       <Field label="Search booking, activity or traveller"><input type="search" value={draft.query}
         onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or keyword" /></Field>
       <Field label="Status"><select value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value })}>
@@ -304,11 +310,15 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
       </select></Field>
       <Field label="Created from"><SharedDatePicker ariaLabel="Created from" placeholder="Created from" clearable
         value={draft.from} onChange={from => setDraft({ ...draft, from })} /></Field>
-      <Field label="Created to"><SharedDatePicker ariaLabel="Created to" placeholder="Created to" clearable
+      <Field label="Created to" error={dateRange.endDateError}><SharedDatePicker ariaLabel="Created to" placeholder="Created to" clearable
         value={draft.to} onChange={to => setDraft({ ...draft, to })} /></Field>
       <div className="agent-queue-actions">
         <button type="submit" className="btn primary" disabled={busy}>Apply filters</button>
-        <button type="button" className="btn" onClick={() => { setDraft(emptyQueueFilters); void load(emptyQueueFilters); }}>Clear</button>
+        <button type="button" className="btn" onClick={() => {
+          dateRange.reset();
+          setDraft(emptyQueueFilters);
+          void load(emptyQueueFilters);
+        }}>Clear</button>
         <button type="button" className="btn" disabled={busy || !rows.length} onClick={() => downloadCsv('agent-booking-report.csv',
           [['Booking', 'Customer', 'Product', 'Service date', 'Created at', 'Currency', 'Amount', 'Commission', 'Status'],
             ...rows.map(row => [row.bookingCode, row.customerName, reportProduct(row), row.serviceDate, row.createdAt,

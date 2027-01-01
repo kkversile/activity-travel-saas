@@ -308,17 +308,29 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .agent-activity-photo,
-  .agent-activity-details > .agent-drawer-content > *,
-  .agent-activity-review > .agent-drawer-content > *,
-  .agent-checkout-success {
-    animation: agent-checkout-reveal 300ms cubic-bezier(.2,.7,.2,1) both;
+  .agent-activity-dialog :is(
+    .agent-activity-photo,
+    .agent-activity-details > .agent-drawer-content > *,
+    .agent-activity-review > .agent-drawer-content > *,
+    .agent-checkout-success
+  ) {
+    animation: agent-checkout-reveal 340ms cubic-bezier(.22, .75, .25, 1) backwards;
   }
 
-  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(2) { animation-delay: 55ms; }
-  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(3) { animation-delay: 110ms; }
-  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(4) { animation-delay: 165ms; }
-  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(n+5) { animation-delay: 220ms; }
+  .agent-activity-details > .agent-activity-photo + .agent-drawer-content {
+    --agent-photo-reveal-delay: 55ms;
+  }
+
+  .agent-activity-dialog :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > * {
+    animation-delay: min(330ms, var(--agent-photo-reveal-delay, 0ms) + var(--agent-section-reveal-delay, 0ms));
+  }
+
+  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(2) { --agent-section-reveal-delay: 55ms; }
+  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(3) { --agent-section-reveal-delay: 110ms; }
+  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(4) { --agent-section-reveal-delay: 165ms; }
+  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(5) { --agent-section-reveal-delay: 220ms; }
+  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(6) { --agent-section-reveal-delay: 275ms; }
+  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(n+7) { --agent-section-reveal-delay: 330ms; }
 }
 
 @keyframes agent-checkout-reveal {

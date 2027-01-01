@@ -20,6 +20,44 @@ const booking: AgentBooking = {
   },
 };
 
+it('loads reports without a date filter and keeps the results when the submitted range is reversed', async () => {
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path.startsWith('/agent/reports')) return {
+      totalBookings: 1, byStatus: { CONFIRMED: 1 }, byCurrency: {},
+      rows: [{ ...booking, createdAt: '2026-03-14T16:00:00Z' }],
+    } as never;
+    return [] as never;
+  });
+
+  render(<AgentReportsPage />);
+  await screen.findByText('VY-RESERVED');
+  expect(request.mock.calls[0][0]).toBe('/agent/reports');
+  expect(screen.getByRole('button', { name: 'Created from' })).toHaveTextContent('Created from');
+  expect(screen.getByRole('button', { name: 'Created to' })).toHaveTextContent('Created to');
+
+  function chooseDay(label: string, day: string) {
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    const calendar = within(screen.getByRole('dialog', { name: label + ' calendar' }));
+    fireEvent.change(calendar.getByLabelText(label + ' year'), { target: { value: '2026' } });
+    fireEvent.change(calendar.getByLabelText(label + ' month'), { target: { value: '2' } });
+    fireEvent.click(calendar.getByRole('button', { name: day }));
+  }
+
+  chooseDay('Created from', '15');
+  chooseDay('Created to', '14');
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('Choose an end date on or after the start date.');
+  expect(screen.getByRole('button', { name: 'Created to' })).toHaveAccessibleDescription('Choose an end date on or after the start date.');
+  expect(screen.getByText('VY-RESERVED')).toBeVisible();
+  expect(request.mock.calls.filter(([path]) => path.startsWith('/agent/reports'))).toHaveLength(1);
+
+  chooseDay('Created to', '15');
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+  expect(request).toHaveBeenCalledWith('/agent/reports?from=2026-03-15&to=2026-03-15', expect.any(Object));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await screen.findByText('VY-RESERVED');
+});
+
 it('joins report details by exact booking reference even when the visible range cannot be enriched', async () => {
   const request = vi.spyOn(api, 'request').mockImplementation(async path => {
     if (path.startsWith('/agent/reports')) return {

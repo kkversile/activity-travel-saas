@@ -19,7 +19,7 @@ export function AgentQueue<T>({ name, columns, rows, rowKey }: {
         <th key={label} scope="col" role="columnheader">{label}</th>
       )}</tr></thead>
       <tbody role="rowgroup">{rows.map((row, index) => <tr role="row" key={rowKey(row)}
-        style={{ '--agent-record-delay': Math.min(index, 6) * 42 + 'ms' } as CSSProperties}>
+        style={{ '--agent-record-delay': Math.min(index, 6) * 30 + 'ms' } as CSSProperties}>
         {columns.map(({ label, render }) => <td key={label} role="cell" className={label === 'Actions' ? 'agent-record-actions-cell' : undefined}>
           <span className="agent-record-label" aria-hidden="true">{label}</span>
           <div className="agent-record-value">{render(row)}</div>

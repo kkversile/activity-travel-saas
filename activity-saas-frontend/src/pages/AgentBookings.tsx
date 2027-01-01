@@ -8,6 +8,7 @@ import WeatherReschedulePanel from '../components/WeatherReschedulePanel';
 import AgentBookingReschedule from '../components/AgentBookingReschedule';
 import { Badge, ErrorBox, Field, Panel, money } from '../components/Ui';
 import { AgentQueue, AgentQueuePager, AgentRecordDialog } from './AgentQueue';
+import { useAgentDateRangeValidation } from './agent-date-range';
 import { AgentBookingPayment, bookingLeadTraveller, bookingPartySize } from './agent-booking-records';
 
 const cancellable = ['CONFIRMED', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW'];
@@ -52,6 +53,7 @@ export default function AgentBookings({ canBook = false, viewState }: {
   const [rows, setRows] = useState<AgentBooking[]>([]); const [selected, setSelected] = useState<AgentBooking | null>(null); const [preview, setPreview] = useState<any>(null); const [cancellationKey, setCancellationKey] = useState<string | null>(null);
   const [category, setCategory] = useState(categories[0]); const [reason, setReason] = useState(''); const [acknowledged, setAcknowledged] = useState(false);
   const [filters, setFilters] = useState<BookingFilters>(restored?.filters ?? emptyFilters);
+  const dateRange = useAgentDateRangeValidation(filters);
   const [applied, setApplied] = useState<BookingFilters>(restored?.applied ?? emptyFilters);
   const [page, setPage] = useState(restored?.page ?? 1);
   const [count, setCount] = useState(0);
@@ -201,7 +203,10 @@ export default function AgentBookings({ canBook = false, viewState }: {
       <div><h2>My bookings</h2><p>Search and follow bookings created by your Agent workspace.</p></div>
       <button className="btn" onClick={() => saveCsv(rows)} disabled={loading || !rows.length}>Export current page</button>
     </div>
-    <Panel><form className="agent-queue-filters" onSubmit={event => { event.preventDefault(); applyFilters(filters); }}>
+    <Panel><form className="agent-queue-filters" onSubmit={event => {
+      event.preventDefault();
+      if (dateRange.validate()) applyFilters(filters);
+    }}>
       <Field label="Search booking, activity or traveller"><input type="search" value={filters.query}
         onChange={event => setFilters({ ...filters, query: event.target.value })} placeholder="Reference or keyword" /></Field>
       <Field label="Status"><select value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}>
@@ -210,11 +215,15 @@ export default function AgentBookings({ canBook = false, viewState }: {
       </select></Field>
       <Field label="Service date from"><SharedDatePicker ariaLabel="Service date from" placeholder="Service date from" clearable
         value={filters.from} onChange={from => setFilters({ ...filters, from })} /></Field>
-      <Field label="Service date to"><SharedDatePicker ariaLabel="Service date to" placeholder="Service date to" clearable
+      <Field label="Service date to" error={dateRange.endDateError}><SharedDatePicker ariaLabel="Service date to" placeholder="Service date to" clearable
         value={filters.to} onChange={to => setFilters({ ...filters, to })} /></Field>
       <div className="agent-queue-actions">
         <button className="btn primary" type="submit" disabled={loading}>Apply filters</button>
-        <button className="btn" type="button" onClick={() => { setFilters(emptyFilters); applyFilters(emptyFilters); }}>Clear</button>
+        <button className="btn" type="button" onClick={() => {
+          dateRange.reset();
+          setFilters(emptyFilters);
+          applyFilters(emptyFilters);
+        }}>Clear</button>
       </div>
     </form></Panel>
     {error && !selected && <ErrorBox error={error} />}

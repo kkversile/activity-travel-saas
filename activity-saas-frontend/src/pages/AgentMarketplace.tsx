@@ -489,7 +489,10 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
         const offers = variants.flatMap((variant) => variant.offers);
         const modes = [...new Set(offers.map((offer) => offer.bookingMode).filter(Boolean))];
         const groups = [...new Set(variants.map((variant) => variant.privateShared).filter(Boolean))];
+        const duration = durationRange(product?.minDurationMinutes, product?.maxDurationMinutes);
         const quotes = lowestOffers(offers);
+        const startingPrices = product?.startingPrices ?? [];
+        const canOpen = savedOnly || offers.length > 0;
         const name = summary.name || 'Saved activity';
         const isSaved = saved.some((item) => item.id === summary.id);
         return <article className="agent-product-card" key={summary.id}>
@@ -510,19 +513,25 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
             <div className="agent-card-meta"><span>{[summary.destination?.city, summary.destination?.state].filter(Boolean).join(', ')}</span>
               {product && <span>{product.starRating ? '★ ' + product.starRating : 'Unrated'}</span>}</div>
             <h3>{name}</h3>
-            {product?.minDurationMinutes && <p className="muted">{durationRange(product.minDurationMinutes, product.maxDurationMinutes ?? product.minDurationMinutes)}</p>}
-            {groups.length > 0 && <p className="muted agent-card-group">{groups.join(' · ')}</p>}
-            {Boolean(product?.startingPrices?.length) && <p className="agent-starting-price">Standard price from {product?.startingPrices?.map((price) => money(price.amount, price.currency)).join(' / ')}</p>}
-            {product?.qaOnlyTestFixture && <div className="qa-fixture-notice" role="status"><strong>QA only · insurance unverified</strong></div>}
-            {quotes.length > 0 && <div className="agent-card-quote">
-              {new Set(offers.map(({ price }) => price?.currency + ':' + price?.finalAmount)).size > 1 && <small>Lowest current offer</small>}
-              {quotes.map((offer) => <AgentPriceBreakdown key={offer.price?.currency ?? ''} price={offer.price} context={state} />)}
+            {(duration || groups.length > 0) && <div className="agent-card-facts muted">
+              {duration && <span>{duration}</span>}
+              {groups.length > 0 && <span className="agent-card-group">{groups.join(' · ')}</span>}
             </div>}
-            {savedOnly && !product && <p className="muted">{shouldQuoteSaved && !currentSavedQuotes
+            {product?.qaOnlyTestFixture && <div className="qa-fixture-notice" role="status"><strong>QA only · insurance unverified</strong></div>}
+            {savedOnly && !product && <p className="agent-card-status muted">{shouldQuoteSaved && !currentSavedQuotes
               ? 'Checking live availability…' : 'Check current dates and availability.'}</p>}
-            {(savedOnly || offers.length > 0) && <button type="button" className="btn small agent-card-detail"
-              aria-label={'View details for ' + name} disabled={!readyToSearch}
-              onClick={(event) => openProduct(summary, event.currentTarget, searchAttemptId)}>View details</button>}
+            {(startingPrices.length > 0 || quotes.length > 0 || canOpen) && <div className="agent-card-footer">
+              <div className="agent-card-price">
+                {startingPrices.length > 0 && <p className="agent-starting-price">Standard price from {startingPrices.map((price) => money(price.amount, price.currency)).join(' / ')}</p>}
+                {quotes.length > 0 && <div className="agent-card-quote">
+                  {new Set(offers.map(({ price }) => price?.currency + ':' + price?.finalAmount)).size > 1 && <small>Lowest current offer</small>}
+                  {quotes.map((offer) => <AgentPriceBreakdown key={offer.price?.currency ?? ''} price={offer.price} context={state} />)}
+                </div>}
+              </div>
+              {canOpen && <button type="button" className="btn small agent-card-detail"
+                aria-label={'View details for ' + name} disabled={!readyToSearch}
+                onClick={(event) => openProduct(summary, event.currentTarget, searchAttemptId)}>View details</button>}
+            </div>}
           </div>
         </article>;
       })}</div> : <div className="agent-empty">

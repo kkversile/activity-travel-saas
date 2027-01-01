@@ -53,6 +53,27 @@ it('counts only captured payments and posted refunds in the test history totals'
     fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
     expect(within(collected).getByText('₹0.00')).toBeVisible();
     expect(within(refunded).getByText('₹450.00')).toBeVisible();
+
+    const endDate = screen.getByLabelText('Transaction date to');
+    fireEvent.change(endDate, { target: { value: '2026-03-15' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose an end date on or after the start date.');
+    expect(endDate).toHaveAttribute('aria-invalid', 'true');
+    expect(endDate).toHaveAccessibleDescription('Choose an end date on or after the start date.');
+    expect(within(refunded).getByText('₹450.00')).toBeVisible();
+    expect(screen.queryByText('No payment transactions match these filters.')).not.toBeInTheDocument();
+
+    fireEvent.change(endDate, { target: { value: '2026-03-16' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(refunded).getByText('₹450.00')).toBeVisible();
+
+    fireEvent.change(endDate, { target: { value: '2026-03-15' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(endDate).toHaveValue('');
+    expect(within(collected).getByText('₹900.00')).toBeVisible();
   } finally {
     request.mockRestore();
   }

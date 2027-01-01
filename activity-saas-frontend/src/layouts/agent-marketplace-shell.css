@@ -6,6 +6,7 @@
   --agent-ink:#faf4e8;
   --agent-muted:#bdc7ba;
   --agent-accent:#f6cb89;
+  --agent-on-accent:#222b1f;
   --voya-page:var(--agent-bg);
   --voya-surface:var(--agent-panel);
   --voya-surface-text:var(--agent-ink);
@@ -15,7 +16,10 @@
   --voya-text:var(--agent-ink);
   --voya-muted:var(--agent-muted);
   --voya-primary:var(--agent-accent);
-  --voya-primary-ink:#1b281f;
+  --voya-primary-ink:var(--agent-on-accent);
+  --voya-on-primary:var(--agent-on-accent);
+  --voya-primary-text:var(--agent-on-accent);
+  --voya-action-text:var(--agent-on-accent);
   --voya-warning:var(--agent-accent);
   --voya-color-scheme:dark;
   --console-page:var(--agent-bg);
@@ -30,7 +34,7 @@
   --console-raised-text:var(--agent-ink);
   --console-border:var(--agent-line);
   --console-primary:var(--agent-accent);
-  --console-primary-text:#1b281f;
+  --console-primary-text:var(--agent-on-accent);
   --agent-gutter:clamp(16px,4vw,56px);
   --agent-heading:Georgia,"Times New Roman",serif;
   --agent-motion-ease:cubic-bezier(.22,.75,.25,1);
@@ -201,9 +205,9 @@ html:has(.agent-marketplace-shell :is(.agent-menu-dialog,.agent-activity-dialog)
 .agent-marketplace-shell :is(.agent-search-main,.agent-search-context,.agent-advanced-fields) .field { margin:0; min-width:0; }
 .agent-marketplace-shell .agent-content :is(.btn,input:not([type=checkbox]),select,.shared-date-picker-trigger) { min-height:44px; }
 .agent-marketplace-shell .agent-content .btn.primary,.agent-marketplace-shell .agent-menu-dialog .btn.primary {
-  background:var(--agent-accent) !important; border-color:var(--agent-accent) !important; color:#202b20 !important;
+  background:var(--agent-accent) !important; border-color:var(--agent-accent) !important; color:var(--agent-on-accent) !important;
 }
-.agent-marketplace-shell .agent-content .btn.primary:hover:not(:disabled),.agent-marketplace-shell .agent-menu-dialog .btn.primary:hover:not(:disabled) { background:#ffdaa3 !important; color:#202b20 !important; }
+.agent-marketplace-shell .agent-content .btn.primary:hover:not(:disabled),.agent-marketplace-shell .agent-menu-dialog .btn.primary:hover:not(:disabled) { background:#ffdaa3 !important; color:var(--agent-on-accent) !important; }
 .agent-marketplace-shell :is(.agent-advanced-fields,.agent-search-main,.agent-search-context) :is(input:not([type=checkbox]),select) { width:100%; }
 .agent-marketplace-shell .agent-menu-dialog :is(input:not([type=checkbox]),select) { background:#182820; border:1px solid var(--agent-line); color:var(--agent-ink); padding:9px; border-radius:8px; min-height:44px; }
 .agent-advanced-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }

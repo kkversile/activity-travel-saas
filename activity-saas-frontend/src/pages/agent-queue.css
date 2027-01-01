@@ -86,8 +86,8 @@ html:has(.agent-marketplace-shell .agent-record-detail[open]) { overflow: hidden
   .agent-record-detail[data-closing]::backdrop {
     animation: agent-record-backdrop-exit 180ms ease-in both;
   }
-  .agent-records tbody tr {
-    animation: agent-record-enter 280ms ease-out both;
+  .agent-marketplace-shell .agent-records tbody tr {
+    animation: agent-record-enter 340ms cubic-bezier(.22, .75, .25, 1) backwards;
     animation-delay: var(--agent-record-delay, 0ms);
   }
   .agent-record-detail[open]:not([data-closing]) .agent-record-detail-inner > :is(header, dl) {

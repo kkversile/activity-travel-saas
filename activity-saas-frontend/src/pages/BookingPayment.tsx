@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { Badge, ErrorBox, Field, money, Panel } from '../components/Ui';
 import { AgentQueue, AgentQueueDetail, AgentQueuePager } from './AgentQueue';
+import { useAgentDateRangeValidation } from './agent-date-range';
 import './booking-payment.css';
 
 export type Result = 'CAPTURE' | 'FAIL' | 'PEND';
@@ -254,6 +255,7 @@ export function PaymentHistory({ active = true }: { active?: boolean } = {}) {
   const [size, setSize] = useState(10);
   const [selection, setSelection] = useState<PaymentEntry | null>(null);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
+  const dateRange = useAgentDateRangeValidation(draft);
 
   useEffect(() => { if (!active) setSelection(null); }, [active]);
 
@@ -279,7 +281,12 @@ export function PaymentHistory({ active = true }: { active?: boolean } = {}) {
 
   return <Panel title="Payment history">
     <p className="agent-history-scope">Shows up to 100 recent orders from the test gateway. Date filters use UTC.</p>
-    <form className="agent-queue-filters" onSubmit={event => { event.preventDefault(); setFilters(draft); setPage(1); }}>
+    <form className="agent-queue-filters" onSubmit={event => {
+      event.preventDefault();
+      if (!dateRange.validate()) return;
+      setFilters(draft);
+      setPage(1);
+    }}>
       <Field label="Search payment or booking"><input type="search" value={draft.query}
         onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or activity" /></Field>
       <Field label="Payment method"><select value={draft.method} onChange={event => setDraft({ ...draft, method: event.target.value })}>
@@ -289,10 +296,16 @@ export function PaymentHistory({ active = true }: { active?: boolean } = {}) {
         <option value="">All statuses</option>{statuses.map(status => <option key={status} value={status}>{paymentLabel(status)}</option>)}
       </select></Field>
       <Field label="Transaction date from"><input type="date" value={draft.from} onChange={event => setDraft({ ...draft, from: event.target.value })} /></Field>
-      <Field label="Transaction date to"><input type="date" value={draft.to} onChange={event => setDraft({ ...draft, to: event.target.value })} /></Field>
+      <Field label="Transaction date to" error={dateRange.endDateError}><input type="date" value={draft.to}
+        onChange={event => setDraft({ ...draft, to: event.target.value })} /></Field>
       <div className="agent-queue-actions">
         <button type="submit" className="btn primary">Apply filters</button>
-        <button type="button" className="btn" onClick={() => { setDraft(emptyPaymentFilters); setFilters(emptyPaymentFilters); setPage(1); }}>Clear</button>
+        <button type="button" className="btn" onClick={() => {
+          dateRange.reset();
+          setDraft(emptyPaymentFilters);
+          setFilters(emptyPaymentFilters);
+          setPage(1);
+        }}>Clear</button>
       </div>
     </form>
     {error && <ErrorBox error={error} />}
