@@ -7,7 +7,7 @@ export function routePath(pathname: string) { return APP_BASE_PATH && (pathname 
 
 export type AgentPage = AgentNavKey;
 export const agentPaths: Record<AgentPage, string> = { dashboard: '/agent/dashboard', marketplace: '/agent/marketplace', bookings: '/agent/bookings', payments: '/agent/payments', reports: '/agent/reports', settings: '/agent/settings', support: '/agent/support' };
-export function agentPageFromPath(pathname: string): AgentPage { const path = routePath(pathname); return (Object.entries(agentPaths).find(([, value]) => value === path)?.[0] as AgentPage | undefined) || 'marketplace'; }
+export function agentPageFromPath(pathname: string): AgentPage { const path = routePath(pathname).replace(/\/$/, ''); return (Object.entries(agentPaths).find(([, value]) => value === path)?.[0] as AgentPage | undefined) || 'marketplace'; }
 export function agentCanBook(role: User['organizationRole']): boolean { return role === 'OWNER' || role === 'CATALOGUE' || role === 'OPERATIONS'; }
 
 export type AdminPage = 'reports' | 'catalogue' | 'locations' | 'dashboard' | 'users' | 'approvals' | 'agents' | 'vendors' | 'products' | 'matching' | 'review' | 'commercial' | 'eligibility' | 'bookings' | 'refunds' | 'fulfilment' | 'settlements' | 'quality' | 'demand' | 'distribution' | 'buybox' | 'settings' | 'audit' | 'promotions' | 'support' | 'guestReviews' | 'developer';

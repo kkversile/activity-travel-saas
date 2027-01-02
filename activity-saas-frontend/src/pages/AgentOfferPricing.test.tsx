@@ -44,13 +44,13 @@ describe('Selected traveller prices', () => {
     await screen.findByText('Diwali discount');
     expect(screen.getByText('Standard price from ' + money(935))).toBeVisible();
     expectDiscount();
-    fireEvent.click(screen.getByRole('button', { name: 'View details' }));
-    expect(onView).toHaveBeenCalledWith(product.id, expect.objectContaining(context));
+    fireEvent.click(screen.getByRole('button', { name: 'View details for Tea garden walk' }));
+    expect(onView).toHaveBeenCalledWith(product.id, expect.objectContaining(context), expect.any(HTMLElement));
     search.unmount();
     render(<AgentProductView productId={product.id} context={onView.mock.calls[0][1]} canBook onBack={vi.fn()} />);
     await screen.findByRole('button', { name: 'Book this offer' });
     expect(request).toHaveBeenLastCalledWith('/marketplace/products/product/view',
-      { method: 'POST', body: JSON.stringify(context) });
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(context) }));
     expect(screen.getByText('Standard price from ' + money(935))).toBeVisible();
     expectDiscount();
   });
@@ -61,7 +61,7 @@ describe('Selected traveller prices', () => {
     await screen.findByText('Diwali discount');
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Adults' }), { target: { value: '1' } });
     expect(screen.queryByText('Diwali discount')).not.toBeInTheDocument();
-    expect(screen.queryByText('View details')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View details for Tea garden walk' })).not.toBeInTheDocument();
   });
 
   it('shows one total and no discount messaging when no promotion applies', () => {
@@ -81,6 +81,7 @@ describe('Agent checkout prices', () => {
     quoteFingerprint: 'quote', cancellationPolicyFingerprint: 'policy', contextFingerprint: 'context' };
   const previewButton = () => screen.getByRole('button', { name: 'Preview current price & policy' });
   const createButton = () => screen.getByRole('button', { name: 'Create booking' });
+  const enterCustomerName = () => fireEvent.change(screen.getByRole('textbox', { name: 'Customer name' }), { target: { value: 'Demo Guest' } });
 
   it('carries the same quote through Book this offer, guest entry, policy review and confirmation', async () => {
     const request = vi.spyOn(api, 'request').mockResolvedValueOnce(product).mockResolvedValueOnce(preview)
@@ -88,6 +89,7 @@ describe('Agent checkout prices', () => {
         economics: { promotion: offer.price.promotion } });
     render(<AgentProductView productId={product.id} context={context} canBook onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Book this offer' }));
+    enterCustomerName();
     expectDiscount();
     const names = screen.getAllByRole('textbox', { name: 'Full name' });
     fireEvent.change(names[0], { target: { value: 'Demo One' } });
@@ -110,6 +112,37 @@ describe('Agent checkout prices', () => {
     });
   });
 
+  it('re-quotes edited parties and sessions and carries over contact details without accepting an old policy', async () => {
+    const first = { ...offer, sessionId: 'am-session', localStartTime: '09:00' };
+    const second = { ...offer, sessionId: 'pm-session', localStartTime: '14:00' };
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+      if (path.endsWith('/preview')) return preview as never;
+      const { travellers } = JSON.parse(String(init?.body));
+      const price = { currency: 'INR', finalAmount: '390.00' };
+      return { ...product, variants: [{ ...product.variants[0], offers: travellers[0].quantity === 2
+        ? [first, second] : [{ ...first, price }, { ...second, price: { ...price, finalAmount: '460.00' } }] }] } as never;
+    });
+    render(<AgentProductView productId={product.id} context={context} canBook onBack={vi.fn()} />);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Book this offer' }))[0]);
+    enterCustomerName();
+    fireEvent.change(screen.getAllByRole('textbox', { name: 'Full name' })[0], { target: { value: 'Demo Guest' } });
+    fireEvent.click(previewButton());
+    fireEvent.click(await screen.findByRole('checkbox', { name: /reviewed and accept/ }));
+    expect(createButton()).toBeEnabled();
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Adults' }), { target: { value: '1' } });
+    expect(await screen.findByLabelText('Total price')).toHaveTextContent(money(390));
+    expect(screen.getByRole('textbox', { name: 'Full name' })).toHaveValue('Demo Guest');
+    expect(screen.queryByRole('button', { name: 'Create booking' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Session' }), { target: { value: 'rate:pm-session' } });
+    expect(screen.getByLabelText('Total price')).toHaveTextContent(money(460));
+    fireEvent.click(previewButton());
+    await screen.findByText('Ready to book');
+    expect(createButton()).toBeDisabled();
+    expect(JSON.parse(String(request.mock.lastCall?.[1]?.body))).toMatchObject({
+      sessionId: 'pm-session', travellers: [{ travellerType: 'ADULT', quantity: 1 }], sourceFinalAmount: '460.00',
+    });
+  });
+
   it('ignores an earlier quote that arrives after the agent edits a guest', async () => {
     let finish!: (quote: typeof preview) => void;
     const pending = new Promise<typeof preview>(resolve => { finish = resolve; });
@@ -129,6 +162,7 @@ describe('Agent checkout prices', () => {
     });
     render(<BookingWizard product={product} offer={offer} context={context} onDone={vi.fn()} />);
     expectDiscount();
+    enterCustomerName();
     fireEvent.click(previewButton());
     await screen.findByText('Ready to book');
     expect(screen.getByText('Total for 1 adult, 1 child')).toBeVisible();
@@ -151,6 +185,7 @@ describe('Agent checkout prices', () => {
       .mockResolvedValueOnce(withExtra).mockResolvedValueOnce({ publicCode: 'AG-200', status: 'CONFIRMED',
         amount: 317, currency: 'INR', economics: { promotion: { ...withExtra.price.promotion, name: 'Saved campaign' } } });
     render(<BookingWizard product={product} offer={offer} context={context} onDone={vi.fn()} />);
+    enterCustomerName();
     fireEvent.click(previewButton());
     const input = await screen.findByRole('spinbutton', { name: /Photo/ });
     fireEvent.change(input, { target: { value: '1' } });

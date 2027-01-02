@@ -1,0 +1,6 @@
+.agent-marketplace-shell .agent-queue-filters .field[data-invalid-field] > .field-error {
+  color: #ffb7a5 !important;
+  font-size: .875rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}

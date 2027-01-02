@@ -1,36 +1,247 @@
-.agent-checkout-price {
-  position: sticky;
-  top: 76px;
-  z-index: 5;
+.agent-drawer-stage {
+  --voya-surface-text: var(--agent-ink, #faf4e8);
+  --voya-surface-muted: var(--agent-muted, #bdc7ba);
+  --voya-raised-text: var(--agent-ink, #faf4e8);
+  --voya-raised-muted: var(--agent-muted, #bdc7ba);
+  --voya-action-text: #1b281f;
+  --voya-primary-text: #1b281f;
+  --voya-action-gradient: var(--agent-accent, #f6cb89);
+  --voya-action-border: var(--agent-accent, #f6cb89);
+  --voya-success: #b9ebcb;
+  --voya-success-soft: #344c3c;
+  --voya-warning: #ffdfa7;
+  --voya-warning-soft: #493722;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 20px;
-  margin: 0 0 16px;
-  padding: 12px 18px;
-  background: var(--agent-panel);
+  flex-direction: column;
+  min-height: 100%;
+  min-width: 0;
+  color: var(--voya-surface-text);
+}
+
+.agent-drawer-content {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 19px 23px;
+  overflow-wrap: anywhere;
+}
+
+.agent-drawer-content :is(h2, h3, p) {
+  margin: 0;
+}
+
+.agent-drawer-content > h2 {
+  color: var(--voya-surface-text);
+  font: 400 clamp(31px, 5vw, 37px)/1.12 var(--agent-heading, Georgia, serif);
+  letter-spacing: -.035em;
+}
+
+.agent-drawer-content h2[tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.agent-drawer-content .muted,
+.agent-activity-eyebrow,
+.agent-drawer-price-label,
+.agent-drawer-stage .agent-availability {
+  color: var(--voya-surface-muted);
+}
+
+.agent-activity-eyebrow {
+  padding-right: 38px;
+  font-size: 12px;
+  letter-spacing: .075em;
+  text-transform: uppercase;
+}
+
+.agent-activity-photo {
+  width: 100%;
+  height: clamp(181px, 34dvh, 300px);
+  flex: none;
+  aspect-ratio: auto;
+}
+
+.agent-activity-back {
+  justify-self: start;
+  margin-right: 42px;
+}
+
+.agent-drawer-content .panel {
+  min-width: 0;
+  margin: 0;
+}
+
+.agent-drawer-content .panel-body > :is(p, div, ul) + :is(p, div, ul) {
+  margin-top: 9px;
+}
+
+.agent-drawer-content .panel-body ul {
+  margin-block: 5px 10px;
+  padding-inline-start: 19px;
+}
+
+.agent-checkout-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.agent-checkout-issues {
+  margin: 0;
+  padding-inline-start: 19px;
+}
+
+.agent-drawer-stage .agent-activity-offer {
+  display: grid;
+  gap: 3px;
+  margin-top: 5px;
+  padding: 10px 12px;
   border: 1px solid var(--agent-line);
-  border-radius: 12px;
-  box-shadow: 0 3px 10px rgb(16 59 53 / 7%);
-}
-
-.agent-checkout-price .agent-offer-price {
-  display: flex;
-  flex: 1 1 420px;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px 16px;
-  font-size: 14px;
-}
-
-.agent-checkout-price .agent-offer-promotion {
+  border-radius: 9px;
+  background: var(--agent-bg);
   min-width: 0;
 }
 
+.agent-marketplace-shell .agent-activity-details .agent-activity-offer .agent-offer-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.agent-activity-offer .agent-offer-time {
+  grid-column: 1 / -1;
+}
+
+.agent-activity-offer .btn {
+  justify-self: end;
+  white-space: normal;
+}
+
+.agent-review-listing {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--agent-line);
+  border-radius: 9px;
+  background: var(--agent-bg);
+}
+
+.agent-review-listing .marketplace-photo {
+  width: 65px;
+  height: 54px;
+  flex: none;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.agent-review-listing .marketplace-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.agent-review-listing p {
+  margin-top: 4px;
+  color: var(--voya-surface-muted);
+}
+
+.agent-review-fields,
+.agent-checkout-body .form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.agent-review-fields > :last-child {
+  grid-column: 1 / -1;
+}
+
+.agent-review-fields > *,
+.agent-checkout-body :is(.form-grid > *, .listing-list, .rate-card) {
+  min-width: 0;
+}
+
+.agent-review-fields .shared-date-picker {
+  min-width: 0;
+}
+
+.agent-drawer-stage :is(input:not([type=checkbox]), select, .shared-date-picker-trigger) {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  color: var(--voya-surface-text);
+  background: var(--agent-bg, #15231e);
+  border: 1px solid var(--agent-line, #405348);
+}
+
+.agent-drawer-stage .btn {
+  min-height: 44px;
+}
+
+.agent-drawer-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: auto;
+  padding: 12px 23px max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--agent-line, #405348);
+  background: var(--agent-panel, #1d2e27);
+  color: var(--voya-surface-text);
+}
+
+.agent-drawer-footer > span {
+  min-width: 0;
+  color: var(--voya-surface-muted);
+}
+
+.agent-drawer-footer > span strong {
+  display: block;
+  color: var(--agent-accent, #f6cb89);
+  font-size: 18px;
+}
+
+.agent-drawer-footer .btn {
+  min-height: 48px;
+  white-space: normal;
+}
+
+.agent-checkout-price {
+  flex: 1 1 116px;
+  min-width: 0;
+  font-size: 13px;
+}
+
 .agent-checkout-price small {
-  flex-basis: 100%;
-  color: var(--agent-muted);
+  color: var(--voya-surface-muted);
+}
+
+.agent-checkout-price .agent-offer-amounts strong {
+  color: var(--agent-accent, #f6cb89);
+  line-height: 1.35;
+}
+
+.agent-checkout-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-checkout-body {
+  padding-top: 0;
 }
 
 .agent-checkout-review,
@@ -40,69 +251,100 @@
   min-width: 0;
 }
 
-.agent-checkout-review > button {
-  justify-self: end;
+.agent-checkout-review .policy-copy {
+  line-height: 1.5;
 }
 
-.agent-checkout-review .acknowledgement {
+.agent-checkout-body .acknowledgement {
   display: flex;
   align-items: start;
   gap: 8px;
 }
 
-.agent-checkout-review .acknowledgement input[type=checkbox] {
+.agent-checkout-body .acknowledgement input[type="checkbox"] {
   flex: none;
   width: 16px;
   height: 16px;
   margin: 2px 0 0;
 }
 
-.agent-content:has(.agent-checkout-price) :is(input, select, button) {
-  scroll-margin-top: 180px;
+.agent-checkout-body :is(input, select, button) {
+  scroll-margin: 12px 0 128px;
 }
 
-.agent-checkout-submit {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  border-top: 1px solid var(--agent-line);
-  padding-top: 14px;
-}
-
-.agent-checkout-submit span {
-  margin-right: auto;
-  font-size: 12px;
-  color: var(--agent-muted);
+.agent-checkout-success {
+  margin: 64px 23px 23px;
 }
 
 @media (max-width: 760px) {
-  .agent-checkout-price {
-    top: 56px;
-    padding: 10px 12px;
+  .agent-drawer-content {
+    padding-inline: 16px;
   }
 
-  .agent-checkout-price .agent-offer-price {
-    flex-basis: 100%;
-    gap: 2px 10px;
-  }
-
-  .agent-checkout-price .agent-offer-promotion {
-    flex-basis: 100%;
-    justify-content: space-between;
-  }
-
-  .agent-checkout-review {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .agent-checkout-review .booking-review {
-    overflow-wrap: anywhere;
+  .agent-drawer-footer {
+    padding-inline: 16px;
   }
 }
 
-@media (max-height: 480px) {
-  .agent-checkout-price {
-    position: static;
+@media (max-width: 395px) {
+  .agent-checkout-actions {
+    justify-content: start;
   }
+
+  .agent-checkout-body .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-height: 430px) {
+  .agent-drawer-footer {
+    gap: 6px;
+    padding-block: 6px max(6px, env(safe-area-inset-bottom));
+  }
+
+  .agent-drawer-footer .btn {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .agent-activity-dialog :where(
+    .agent-activity-photo,
+    .agent-activity-details > .agent-drawer-content > *,
+    .agent-activity-review > .agent-drawer-content > :is(h2, h2 + p, .agent-review-listing, .agent-review-fields),
+    .agent-activity-review > .agent-checkout-body > :is(.agent-checkout-fields, .agent-checkout-review),
+    .agent-checkout-success
+  ) {
+    animation: agent-checkout-reveal 340ms cubic-bezier(.22, .75, .25, 1) backwards;
+  }
+
+  .agent-activity-details:has(> .agent-activity-photo) {
+    --agent-photo-reveal-delay: 55ms;
+  }
+
+  .agent-activity-details > .agent-drawer-content > * {
+    animation-delay: calc(var(--agent-photo-reveal-delay, 0ms) + 165ms);
+  }
+
+  .agent-activity-details > .agent-drawer-content > :is(.agent-activity-eyebrow, h2, p, .qa-fixture-notice) {
+    animation-delay: var(--agent-photo-reveal-delay, 0ms);
+  }
+
+  .agent-activity-details > .agent-drawer-content > .agent-activity-overview {
+    animation-delay: calc(var(--agent-photo-reveal-delay, 0ms) + 55ms);
+  }
+
+  .agent-activity-details > .agent-drawer-content > .agent-activity-notes {
+    animation-delay: calc(var(--agent-photo-reveal-delay, 0ms) + 110ms);
+  }
+
+  .agent-activity-review > .agent-drawer-content > .agent-review-listing { animation-delay: 55ms; }
+  .agent-activity-review > .agent-drawer-content > .agent-review-fields { animation-delay: 110ms; }
+  .agent-activity-review > .agent-checkout-body > .agent-checkout-fields { animation-delay: 165ms; }
+  .agent-activity-review > .agent-checkout-body > .agent-checkout-review { animation-delay: 220ms; }
+}
+
+@keyframes agent-checkout-reveal {
+  from { opacity: 0; transform: translateY(19px); }
+  to { opacity: 1; transform: none; }
 }

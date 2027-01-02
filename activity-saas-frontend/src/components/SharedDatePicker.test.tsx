@@ -28,6 +28,28 @@ describe('SharedDatePicker', () => {
     expect(trigger).toHaveFocus();
   });
 
+  it('only commits an agent calendar day after Done', () => {
+    const onChange = vi.fn();
+    render(<SharedDatePicker confirmSelection value="2026-10-01" onChange={onChange} ariaLabel="Activity date" />);
+    const trigger = screen.getByRole('button', { name: 'Activity date' });
+
+    fireEvent.click(trigger);
+    const calendar = screen.getByRole('dialog', { name: 'Activity date calendar' });
+    fireEvent.click(within(calendar).getByRole('button', { name: '15' }));
+    expect(within(calendar).getByRole('button', { name: '15' })).toHaveAttribute('aria-pressed', 'true');
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(within(calendar).getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.click(trigger);
+    const reopened = screen.getByRole('dialog', { name: 'Activity date calendar' });
+    const firstDay = reopened.querySelector('[data-day="2026-10-01"]');
+    expect(firstDay).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(reopened).getByRole('button', { name: '16' }));
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Done' }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('2026-10-16');
+    expect(trigger).toHaveFocus();
+  });
+
   it('blocks dates outside min and max bounds', () => {
     render(<SharedDatePicker value="2026-10-15" onChange={vi.fn()} min="2026-10-10" max="2026-10-20" placeholder="Service date" />);
 

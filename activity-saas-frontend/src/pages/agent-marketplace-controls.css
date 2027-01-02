@@ -1,0 +1,100 @@
+.agent-market-results #agent-explore-title {
+  scroll-margin-top: 90px;
+}
+
+.agent-market-results #agent-explore-title:focus {
+  outline: none;
+}
+
+.agent-result-tools button[data-active] {
+  border-color: var(--agent-accent);
+}
+
+.agent-card-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.agent-card-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.agent-card-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  gap: 8px;
+  margin-top: auto;
+  border-top: 1px solid var(--agent-line);
+  padding-top: 8px;
+}
+
+.agent-card-price {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.agent-card-content :is(.agent-starting-price, .agent-card-status) {
+  margin: 0;
+}
+
+.agent-card-content .agent-card-quote > small {
+  color: var(--agent-muted);
+}
+
+.agent-card-content .agent-card-detail {
+  flex: none;
+  white-space: nowrap;
+}
+
+.agent-card-content .agent-card-group {
+  text-transform: lowercase;
+}
+
+.agent-card-content .agent-card-group::first-letter {
+  text-transform: uppercase;
+}
+
+.agent-marketplace-shell .agent-filter-dialog footer {
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.agent-filter-instant {
+  align-self: end;
+  min-height: 44px;
+}
+
+.agent-marketplace-shell .agent-calendar-dialog {
+  width: min(430px, calc(100% - 24px));
+}
+
+.agent-calendar-dialog .shared-date-picker-toolbar,
+.agent-calendar-dialog .shared-date-picker-heading {
+  padding: 0 0 10px;
+}
+
+.agent-calendar-dialog .shared-date-picker-grid button {
+  min-height: 42px;
+}
+
+.agent-calendar-dialog footer {
+  gap: 8px;
+  padding-top: 8px;
+}
+
+@media (max-width: 760px) {
+  .agent-marketplace-shell .agent-calendar-dialog {
+    width: min(100%, 470px);
+  }
+
+  .agent-marketplace-shell .agent-product-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

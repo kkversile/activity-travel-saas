@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, type AgentBooking } from '../api';
-import AgentBookings from './AgentBookings';
+import AgentBookings, { type AgentBookingsViewState } from './AgentBookings';
 
 const booking: AgentBooking = {
   id: 'booking-1', bookingCode: 'VY-BOOKING', publicCode: 'AG-26110012', recordType: 'CANONICAL', status: 'CONFIRMED',
@@ -45,12 +45,12 @@ describe('Agent cancellation and refund details', () => {
       if (path.endsWith('/weather/rain/reschedule')) { moved = true; return {} as never; }
       if (path.endsWith('/weather/rain'))
         return { sessions: [{ id: 'next', serviceDate: '2026-11-21', timezone: 'Asia/Kolkata' }] } as never;
-      if (path.includes(other.publicCode!) || path.endsWith('/booking-2')) return (path.includes('?') ? [other] : other) as never;
+      if (path.endsWith('/booking-2')) return other as never;
       if (path.endsWith('/voucher')) return {} as never;
       const current = moved
         ? { ...booking, weatherReschedule: { ...offer, status: 'RESCHEDULED' } }
         : { ...booking, status: 'WEATHER_RESCHEDULING', weatherReschedule: offer };
-      return (path.includes('/bookings?') ? [current] : current) as never;
+      return (path.includes('/bookings?') ? [current, other] : current) as never;
     });
     render(<AgentBookings canBook />);
     fireEvent.click(await screen.findByRole('button', { name: 'Weather options' }));
@@ -59,8 +59,8 @@ describe('Agent cancellation and refund details', () => {
     const dialog = within(screen.getByRole('dialog'));
     expect(await dialog.findByText(/New date confirmed/)).toBeVisible();
     fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
-    fireEvent.change(screen.getByLabelText('Search booking or customer'), { target: { value: other.publicCode } });
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.change(screen.getByLabelText('Search booking, activity or traveller'), { target: { value: other.publicCode } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
     expect(await screen.findByText(other.publicCode!)).toBeVisible();
     expect(screen.queryByText(/New date confirmed/)).not.toBeInTheDocument();
   });
@@ -137,5 +137,127 @@ describe('Agent cancellation and refund details', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('REFUNDED'));
     expect(screen.getByRole('status')).toHaveTextContent('CONFIRMED');
     expect(screen.queryByRole('button', { name: 'Download voucher' })).not.toBeInTheDocument();
+  });
+});
+
+describe('Agent booking search and paging', () => {
+  it('uses the API status for Expired, then resets and focuses search on Clear', async () => {
+    const expired = { ...booking, id: 'expired', publicCode: 'AG-EXPIRED', status: 'CONFIRMATION_EXPIRED' };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path =>
+      (new URLSearchParams(path.split('?')[1]).get('status') === 'CONFIRMATION_EXPIRED' ? [expired] : [booking]) as never);
+    render(<AgentBookings />);
+    await screen.findByText('AG-26110012');
+
+    const status = screen.getByRole('combobox', { name: 'Status' });
+    const expiredOption = within(status).getByRole('option', { name: 'Expired' });
+    expect(expiredOption).toHaveValue('CONFIRMATION_EXPIRED');
+    expect(within(status).getByRole('option', { name: 'No show' })).toHaveValue('NO_SHOW');
+    expect(within(status).getByRole('option', { name: 'Fulfilled' })).toHaveValue('FULFILLED');
+    fireEvent.change(status, { target: { value: 'CONFIRMATION_EXPIRED' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+
+    expect(await screen.findByText('AG-EXPIRED')).toBeVisible();
+    expect(request).toHaveBeenCalledWith(expect.stringContaining('status=CONFIRMATION_EXPIRED'),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }));
+
+    const search = screen.getByRole('searchbox', { name: 'Search booking, activity or traveller' });
+    fireEvent.change(search, { target: { value: 'AG-EXPIRED' } });
+    const clear = screen.getByRole('button', { name: 'Clear' });
+    clear.focus();
+    fireEvent.click(clear);
+
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue('');
+    expect(status).toHaveValue('');
+    expect(await screen.findByText('AG-26110012')).toBeVisible();
+    expect(search).toHaveFocus();
+  });
+
+  it('restores a filtered page and moves focus to the new results on page changes', async () => {
+    const results = Array.from({ length: 14 }, (_, index) => ({
+      ...booking, id: 'booking-' + index, publicCode: 'AG-' + index,
+    }));
+    const request = vi.spyOn(api, 'request').mockResolvedValue(results);
+    const viewState: { current: AgentBookingsViewState | null } = { current: null };
+    const firstView = render(<AgentBookings viewState={viewState} />);
+    await screen.findByText('AG-0');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Status' }), { target: { value: 'CONFIRMED' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    await screen.findByText('AG-0');
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('AG-10');
+    expect(screen.getByRole('heading', { name: 'Booking list' })).toHaveFocus();
+    firstView.unmount();
+
+    render(<AgentBookings viewState={viewState} />);
+    expect(await screen.findByText('AG-10')).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Status' })).toHaveValue('CONFIRMED');
+    expect(screen.getByRole('button', { name: 'Page 2' })).toHaveAttribute('aria-current', 'page');
+    expect(request).toHaveBeenLastCalledWith(expect.stringContaining('status=CONFIRMED'), expect.any(Object));
+  });
+
+  it('names the booking modal and restores focus to the opener on Escape', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async path =>
+      (path.includes('?') ? [booking] : path.endsWith('/voucher') ? { currentVoucher: null } : booking) as never);
+    render(<AgentBookings />);
+    const opener = await screen.findByRole('button', { name: 'Details' });
+    opener.focus();
+    fireEvent.click(opener);
+
+    const detail = await screen.findByRole('dialog', { name: 'AG-26110012' });
+    expect(detail).toHaveAttribute('open');
+    expect(within(detail).getByRole('button', { name: 'Close' })).toHaveFocus();
+    fireEvent(detail, new Event('cancel', { cancelable: true }));
+    expect(screen.queryByRole('dialog', { name: 'AG-26110012' })).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  });
+
+  it('shows the recorded lead, party size, and payment separately from booking status', async () => {
+    vi.spyOn(api, 'request').mockResolvedValue([
+      { ...booking, paymentStatus: 'CAPTURED', travellers: [
+        { fullName: 'Child Guest', travellerType: 'CHILD' },
+        { fullName: 'Lead Guest', travellerType: 'ADULT', isLead: true },
+      ], snapshot: { ...booking.snapshot!, travellerSummary: { ADULT: 2, CHILD: 1 } } },
+      { ...booking, id: 'booking-2', publicCode: 'AG-26110013' },
+    ]);
+    render(<AgentBookings />);
+
+    const recorded = within(await screen.findByRole('row', { name: /AG-26110012/ }));
+    expect(recorded.getByText('Lead Guest')).toBeVisible();
+    expect(recorded.getByText('3')).toBeVisible();
+    expect(recorded.getByText('CAPTURED')).toBeVisible();
+    expect(within(screen.getByRole('row', { name: /AG-26110013/ })).getByText('Not recorded')).toBeVisible();
+  });
+
+  it('keeps Next disabled when the matching results fill exactly one page', async () => {
+    const results = Array.from({ length: 10 }, (_, index) => ({
+      ...booking, id: 'booking-' + index, publicCode: 'AG-' + index,
+    }));
+    vi.spyOn(api, 'request').mockResolvedValue(results);
+    render(<AgentBookings />);
+
+    expect(await screen.findByText('Showing 1–10 of 10 · Page 1 of 1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+  });
+
+  it('searches by activity name across the existing API pages', async () => {
+    const results = Array.from({ length: 100 }, (_, index) => ({
+      ...booking, id: 'booking-' + index, publicCode: 'AG-' + index,
+    }));
+    const target = {
+      ...booking, id: 'target', publicCode: 'AG-TARGET',
+      snapshot: { ...booking.snapshot!, productSnapshot: { productName: 'Munnar Tea Terrace Walk' } },
+    };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path =>
+      (new URLSearchParams(path.split('?')[1]).get('page') === '2' ? [target] : results) as never);
+    render(<AgentBookings />);
+    await screen.findByText('AG-0');
+    fireEvent.change(screen.getByLabelText('Search booking, activity or traveller'), { target: { value: 'munnar' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+
+    expect(await screen.findByText('AG-TARGET')).toBeInTheDocument();
+    expect(screen.queryByText('AG-0')).not.toBeInTheDocument();
+    expect(request.mock.calls.some(([path]) => path.includes('page=2'))).toBe(true);
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
   });
 });
