@@ -65,6 +65,7 @@ export default function AgentBookings({ canBook = false, viewState }: {
   const pendingDetail = useRef<AbortController>(null);
   const detailTrigger = useRef<HTMLButtonElement>(null);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const cache = useRef<BookingBatch>({ rows: [], next: 1, complete: false });
   const notice = feedback && feedback.bookingId === selected?.id ? feedback.message : '';
 
@@ -207,7 +208,7 @@ export default function AgentBookings({ canBook = false, viewState }: {
       event.preventDefault();
       if (dateRange.validate()) applyFilters(filters);
     }}>
-      <Field label="Search booking, activity or traveller"><input type="search" value={filters.query}
+      <Field label="Search booking, activity or traveller"><input ref={searchInput} type="search" value={filters.query}
         onChange={event => setFilters({ ...filters, query: event.target.value })} placeholder="Reference or keyword" /></Field>
       <Field label="Status"><select value={filters.status} onChange={event => setFilters({ ...filters, status: event.target.value })}>
         <option value="">All statuses</option>
@@ -223,6 +224,7 @@ export default function AgentBookings({ canBook = false, viewState }: {
           dateRange.reset();
           setFilters(emptyFilters);
           applyFilters(emptyFilters);
+          searchInput.current?.focus();
         }}>Clear</button>
       </div>
     </form></Panel>

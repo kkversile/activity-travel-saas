@@ -59,6 +59,18 @@ it('loads reports without a date filter and keeps the results when the submitted
   expect(request).toHaveBeenCalledWith('/agent/reports?from=2026-03-15&to=2026-03-15', expect.any(Object));
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   await screen.findByText('VY-RESERVED');
+
+  const search = screen.getByRole('searchbox', { name: 'Search booking, activity or traveller' });
+  fireEvent.change(search, { target: { value: 'VY-RESERVED' } });
+  const clear = screen.getByRole('button', { name: 'Clear' });
+  clear.focus();
+  fireEvent.click(clear);
+
+  expect(search).toHaveValue('');
+  expect(search).toHaveFocus();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Apply filters' })).toBeEnabled());
+  expect(screen.getByText('VY-RESERVED')).toBeVisible();
+  expect(search).toHaveFocus();
 });
 
 it('replays retained report rows after each successful Apply and leaves them alone on failure', async () => {
@@ -220,5 +232,14 @@ it('keeps each finance view’s filters and current page when switching tabs', a
   expect(screen.getByText('event-10')).toBeVisible();
   expect(request.mock.calls.filter(([path]) => path === '/agent/payment-history')).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: 'Wallet activity' }));
-  expect(screen.getByRole('searchbox', { name: 'Search wallet' })).toHaveValue('AG-999');
+  const walletSearch = screen.getByRole('searchbox', { name: 'Search wallet' });
+  expect(walletSearch).toHaveValue('AG-999');
+
+  const clear = screen.getByRole('button', { name: 'Clear' });
+  clear.focus();
+  fireEvent.click(clear);
+
+  expect(walletSearch).toHaveValue('');
+  expect(walletSearch).toHaveFocus();
+  expect(paymentSearch).toHaveValue('Morning');
 });

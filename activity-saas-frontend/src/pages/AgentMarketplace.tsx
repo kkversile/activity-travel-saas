@@ -429,8 +429,15 @@ export default function AgentMarketplace({ onView, initial, onStateChange, saved
             onChange={(event) => update({ destination: event.target.value })} placeholder="City or state" /></Field>
           <Field label="Activity or keyword"><input type="search" value={state.query}
             onChange={(event) => update({ query: event.target.value })} placeholder="Product or option" /></Field>
-          <button className="btn primary" type="submit" disabled={busy || !readyToSearch}>
-            {busy ? 'Searching…' : 'Search activities'}
+          <button className="btn primary agent-search-submit" type="submit" disabled={busy || !readyToSearch}
+            aria-label={busy ? 'Searching…' : 'Search activities'}>
+            <span className="agent-search-submit-full">{busy ? 'Searching…' : 'Search activities'}</span>
+            <span className="agent-search-submit-compact" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <circle cx="11" cy="11" r="6" /><path d="m16 16 4 4" />
+              </svg>
+              {busy ? 'Searching…' : 'Search'}
+            </span>
           </button>
         </div>
         <div className="agent-search-context">

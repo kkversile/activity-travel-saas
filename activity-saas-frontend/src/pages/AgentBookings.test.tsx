@@ -141,7 +141,7 @@ describe('Agent cancellation and refund details', () => {
 });
 
 describe('Agent booking search and paging', () => {
-  it('uses the API status for Expired and exposes the other live statuses', async () => {
+  it('uses the API status for Expired, then resets and focuses search on Clear', async () => {
     const expired = { ...booking, id: 'expired', publicCode: 'AG-EXPIRED', status: 'CONFIRMATION_EXPIRED' };
     const request = vi.spyOn(api, 'request').mockImplementation(async path =>
       (new URLSearchParams(path.split('?')[1]).get('status') === 'CONFIRMATION_EXPIRED' ? [expired] : [booking]) as never);
@@ -159,6 +159,18 @@ describe('Agent booking search and paging', () => {
     expect(await screen.findByText('AG-EXPIRED')).toBeVisible();
     expect(request).toHaveBeenCalledWith(expect.stringContaining('status=CONFIRMATION_EXPIRED'),
       expect.objectContaining({ signal: expect.any(AbortSignal) }));
+
+    const search = screen.getByRole('searchbox', { name: 'Search booking, activity or traveller' });
+    fireEvent.change(search, { target: { value: 'AG-EXPIRED' } });
+    const clear = screen.getByRole('button', { name: 'Clear' });
+    clear.focus();
+    fireEvent.click(clear);
+
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue('');
+    expect(status).toHaveValue('');
+    expect(await screen.findByText('AG-26110012')).toBeVisible();
+    expect(search).toHaveFocus();
   });
 
   it('restores a filtered page and moves focus to the new results on page changes', async () => {

@@ -256,6 +256,7 @@ export function PaymentHistory({ active = true }: { active?: boolean } = {}) {
   const [replayAnimation, setReplayAnimation] = useState(false);
   const [selection, setSelection] = useState<PaymentEntry | null>(null);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const dateRange = useAgentDateRangeValidation(draft);
 
   useEffect(() => { if (!active) setSelection(null); }, [active]);
@@ -289,7 +290,7 @@ export function PaymentHistory({ active = true }: { active?: boolean } = {}) {
       setReplayAnimation(previous => !previous);
       setPage(1);
     }}>
-      <Field label="Search payment or booking"><input type="search" value={draft.query}
+      <Field label="Search payment or booking"><input ref={searchInput} type="search" value={draft.query}
         onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or activity" /></Field>
       <Field label="Payment method"><select value={draft.method} onChange={event => setDraft({ ...draft, method: event.target.value })}>
         <option value="">All methods</option>{methods.map(method => <option key={method} value={method}>{paymentLabel(method)}</option>)}
@@ -307,6 +308,7 @@ export function PaymentHistory({ active = true }: { active?: boolean } = {}) {
           setDraft(emptyPaymentFilters);
           setFilters(emptyPaymentFilters);
           setPage(1);
+          searchInput.current?.focus();
         }}>Clear</button>
       </div>
     </form>

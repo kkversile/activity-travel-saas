@@ -98,6 +98,7 @@ export function AgentFinancePage({ active = true }: { active?: boolean } = {}) {
   const [financeView, setFinanceView] = useState<'payments' | 'wallet'>('payments');
   const walletDateRange = useAgentDateRangeValidation(draft);
   const walletHeading = useRef<HTMLHeadingElement>(null);
+  const walletSearch = useRef<HTMLInputElement>(null);
   const [commission, setCommission] = useState<DashboardData['monthToDate'] | null>(null);
   const ledgerBookingCode = selection?.reference?.trim();
   const ledgerBooking = useAgentBookingReference(ledgerBookingCode && /^(AG|VY|WB)-[A-Z0-9-]+$/i.test(ledgerBookingCode)
@@ -158,7 +159,7 @@ export function AgentFinancePage({ active = true }: { active?: boolean } = {}) {
         setFilters(draft);
         setWalletPage(1);
       }}>
-        <Field label="Search wallet"><input type="search" value={draft.query}
+        <Field label="Search wallet"><input ref={walletSearch} type="search" value={draft.query}
           onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or keyword" /></Field>
         <Field label="Entry type"><select value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value })}>
           <option value="">All entries</option>{entryTypes.map(type => <option key={type} value={type}>{roleName(type)}</option>)}
@@ -172,6 +173,7 @@ export function AgentFinancePage({ active = true }: { active?: boolean } = {}) {
           <button type="button" className="btn" onClick={() => {
             walletDateRange.reset();
             setDraft(emptyQueueFilters); setFilters(emptyQueueFilters); setWalletPage(1);
+            walletSearch.current?.focus();
           }}>Clear</button>
         </div>
       </form>
@@ -217,6 +219,7 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
   const selectedBooking = useAgentBookingReference(selection?.bookingCode);
   const request = useRef<AbortController>(null);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const dateRange = useAgentDateRangeValidation(draft);
   useEffect(() => { if (!active) setSelection(null); }, [active]);
 
@@ -305,7 +308,7 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
       event.preventDefault();
       if (dateRange.validate()) void load(draft, true);
     }}>
-      <Field label="Search booking, activity or traveller"><input type="search" value={draft.query}
+      <Field label="Search booking, activity or traveller"><input ref={searchInput} type="search" value={draft.query}
         onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or keyword" /></Field>
       <Field label="Status"><select value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value })}>
         <option value="">All statuses</option>{statusOptions.map(status => <option key={status} value={status}>{roleName(status)}</option>)}
@@ -320,6 +323,7 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
           dateRange.reset();
           setDraft(emptyQueueFilters);
           void load(emptyQueueFilters);
+          searchInput.current?.focus();
         }}>Clear</button>
         <button type="button" className="btn" disabled={busy || !rows.length} onClick={() => downloadCsv('agent-booking-report.csv',
           [['Booking', 'Customer', 'Product', 'Service date', 'Created at', 'Currency', 'Amount', 'Commission', 'Status'],

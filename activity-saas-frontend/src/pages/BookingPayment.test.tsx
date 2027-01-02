@@ -76,7 +76,13 @@ it('counts only captured payments and posted refunds in the test history totals'
 
     fireEvent.change(endDate, { target: { value: '2026-03-15' } });
     fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    const search = screen.getByRole('searchbox', { name: 'Search payment or booking' });
+    fireEvent.change(search, { target: { value: 'Morning walk' } });
+    const clear = screen.getByRole('button', { name: 'Clear' });
+    clear.focus();
+    fireEvent.click(clear);
+    expect(search).toHaveValue('');
+    expect(search).toHaveFocus();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(endDate).toHaveValue('');
     expect(within(collected).getByText('₹900.00')).toBeVisible();
