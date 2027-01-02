@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, type AgentBooking } from '../api';
 import { AgentFinancePage, AgentReportsPage } from './AgentPortalPages';
@@ -59,6 +59,39 @@ it('loads reports without a date filter and keeps the results when the submitted
   expect(request).toHaveBeenCalledWith('/agent/reports?from=2026-03-15&to=2026-03-15', expect.any(Object));
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   await screen.findByText('VY-RESERVED');
+});
+
+it('replays retained report rows after each successful Apply and leaves them alone on failure', async () => {
+  let rejectReport = false;
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (!path.startsWith('/agent/reports')) return [] as never;
+    if (rejectReport) throw new Error('Reports temporarily unavailable');
+    return {
+      totalBookings: 1, byStatus: { CONFIRMED: 1 }, byCurrency: {},
+      rows: [{ ...booking, createdAt: '2026-03-14T16:00:00Z' }],
+    } as never;
+  });
+
+  render(<AgentReportsPage />);
+  const row = (await screen.findByText('VY-RESERVED')).closest('tr')!;
+  const group = row.parentElement;
+  const apply = screen.getByRole('button', { name: 'Apply filters' });
+  expect(group).not.toHaveAttribute('data-replay-animation');
+
+  fireEvent.click(apply);
+  await waitFor(() => expect(group).toHaveAttribute('data-replay-animation', 'true'));
+  expect(screen.getByText('VY-RESERVED').closest('tr')).toBe(row);
+
+  rejectReport = true;
+  fireEvent.click(apply);
+  expect(await screen.findByText('Reports temporarily unavailable')).toBeVisible();
+  expect(group).toHaveAttribute('data-replay-animation', 'true');
+  expect(screen.getByText('VY-RESERVED').closest('tr')).toBe(row);
+
+  rejectReport = false;
+  fireEvent.click(apply);
+  await waitFor(() => expect(group).not.toHaveAttribute('data-replay-animation'));
+  expect(screen.getByText('VY-RESERVED').closest('tr')).toBe(row);
 });
 
 it('joins report details by exact booking reference even when the visible range cannot be enriched', async () => {

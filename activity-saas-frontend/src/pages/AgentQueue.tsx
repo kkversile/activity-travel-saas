@@ -98,7 +98,7 @@ export function AgentRecordDialog({ title, detail, children, onClose, returnFocu
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const closing = useRef<number>(null);
+  const closing = useRef<Promise<Animation>>(null);
   const titleId = useId();
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -106,7 +106,7 @@ export function AgentRecordDialog({ title, detail, children, onClose, returnFocu
     element?.showModal();
     closeButton.current?.focus({ preventScroll: true });
     return () => {
-      if (closing.current != null) window.clearTimeout(closing.current);
+      closing.current = null;
       if (element?.open) element.close();
       if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
     };
@@ -115,13 +115,21 @@ export function AgentRecordDialog({ title, detail, children, onClose, returnFocu
   const requestClose = () => {
     const element = dialog.current;
     if (!element || closeDisabled || closing.current != null) return;
-    if (!window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) {
+    element.dataset.closing = 'true';
+    const opacityTransition = element.getAnimations?.().find(animation =>
+      'transitionProperty' in animation && animation.transitionProperty === 'opacity');
+    if (!opacityTransition) {
       onClose();
       return;
     }
-    element.dataset.closing = 'true';
+
     element.inert = true;
-    closing.current = window.setTimeout(onClose, 180);
+    const finished = opacityTransition.finished;
+    closing.current = finished;
+    const completeClose = () => {
+      if (closing.current === finished) onClose();
+    };
+    void finished.then(completeClose, completeClose);
   };
 
   return <dialog ref={dialog} className={`agent-record-detail ${className}`} aria-labelledby={titleId}
@@ -136,7 +144,7 @@ export function AgentRecordDialog({ title, detail, children, onClose, returnFocu
         <div><h3 id={titleId}>{title}</h3>{detail}</div>
         <button ref={closeButton} type="button" className="btn small" disabled={closeDisabled} onClick={requestClose}>{closeLabel}</button>
       </header>
-      {children}
+      <div className="agent-record-detail-body">{children}</div>
     </div>
   </dialog>;
 }

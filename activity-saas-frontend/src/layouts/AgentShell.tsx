@@ -129,7 +129,7 @@ export default function AgentShell({ user, activeKey, savedView, allowed, onNavi
       {mobile.map((key) => link(key, true))}{more(mobile)}
     </nav>
 
-    <dialog className="agent-menu-dialog" ref={menu} aria-labelledby="agent-menu-title"
+    <dialog className="agent-menu-dialog agent-page-menu" ref={menu} aria-labelledby="agent-menu-title"
       onClick={(event) => {
         const dialog = event.currentTarget;
         if (event.target !== dialog) return;

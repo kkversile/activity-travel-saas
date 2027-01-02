@@ -210,6 +210,7 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
   const [error, setError] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [replayAnimation, setReplayAnimation] = useState(false);
   const [selection, setSelection] = useState<ReportRow | null>(null);
   const [travellerLookup, setTravellerLookup] = useState<ReportTravellerLookup>();
   const [recordLookup, setRecordLookup] = useState<{ range: string; bookings: ReadonlyMap<string, AgentBooking> }>();
@@ -219,7 +220,7 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
   const dateRange = useAgentDateRangeValidation(draft);
   useEffect(() => { if (!active) setSelection(null); }, [active]);
 
-  async function load(next = draft) {
+  async function load(next = draft, replayRows = false) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -240,6 +241,7 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
       setFilters(next);
       setTravellerLookup(travellers);
       setPage(1);
+      if (replayRows) setReplayAnimation(previous => !previous);
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -301,7 +303,7 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
     <div className="agent-section-heading"><div><h2>Booking reports</h2><p>Workspace booking and commission totals for the selected creation period.</p></div></div>
     <Panel><form ref={dateRange.formRef} className="agent-queue-filters" onSubmit={event => {
       event.preventDefault();
-      if (dateRange.validate()) void load();
+      if (dateRange.validate()) void load(draft, true);
     }}>
       <Field label="Search booking, activity or traveller"><input type="search" value={draft.query}
         onChange={event => setDraft({ ...draft, query: event.target.value })} placeholder="Reference or keyword" /></Field>
@@ -346,6 +348,7 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
         {data.rows.length >= 10000 && <p>Shows the latest 10,000 bookings in this period. Narrow the date range for a complete report.</p>}
         {travellerLookup?.incomplete && <p role="status">Some booking records were unavailable. Traveller search may omit matches.</p>}
         <AgentQueue name="Report bookings" rows={visibleRows} rowKey={row => row.bookingCode}
+          replayAnimation={replayAnimation}
           columns={[
             { label: 'Booking', render: row => <span className="agent-mono">{row.bookingCode}</span> },
             { label: 'Customer', render: row => row.customerName },
