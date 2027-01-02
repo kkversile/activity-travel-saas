@@ -308,29 +308,40 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .agent-activity-dialog :is(
+  .agent-activity-dialog :where(
     .agent-activity-photo,
     .agent-activity-details > .agent-drawer-content > *,
-    .agent-activity-review > .agent-drawer-content > *,
+    .agent-activity-review > .agent-drawer-content > :is(h2, h2 + p, .agent-review-listing, .agent-review-fields),
+    .agent-activity-review > .agent-checkout-body > :is(.agent-checkout-fields, .agent-checkout-review),
     .agent-checkout-success
   ) {
     animation: agent-checkout-reveal 340ms cubic-bezier(.22, .75, .25, 1) backwards;
   }
 
-  .agent-activity-details > .agent-activity-photo + .agent-drawer-content {
+  .agent-activity-details:has(> .agent-activity-photo) {
     --agent-photo-reveal-delay: 55ms;
   }
 
-  .agent-activity-dialog :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > * {
-    animation-delay: min(330ms, var(--agent-photo-reveal-delay, 0ms) + var(--agent-section-reveal-delay, 0ms));
+  .agent-activity-details > .agent-drawer-content > * {
+    animation-delay: calc(var(--agent-photo-reveal-delay, 0ms) + 165ms);
   }
 
-  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(2) { --agent-section-reveal-delay: 55ms; }
-  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(3) { --agent-section-reveal-delay: 110ms; }
-  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(4) { --agent-section-reveal-delay: 165ms; }
-  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(5) { --agent-section-reveal-delay: 220ms; }
-  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(6) { --agent-section-reveal-delay: 275ms; }
-  :is(.agent-activity-details, .agent-activity-review) > .agent-drawer-content > :nth-child(n+7) { --agent-section-reveal-delay: 330ms; }
+  .agent-activity-details > .agent-drawer-content > :is(.agent-activity-eyebrow, h2, p, .qa-fixture-notice) {
+    animation-delay: var(--agent-photo-reveal-delay, 0ms);
+  }
+
+  .agent-activity-details > .agent-drawer-content > .agent-activity-overview {
+    animation-delay: calc(var(--agent-photo-reveal-delay, 0ms) + 55ms);
+  }
+
+  .agent-activity-details > .agent-drawer-content > .agent-activity-notes {
+    animation-delay: calc(var(--agent-photo-reveal-delay, 0ms) + 110ms);
+  }
+
+  .agent-activity-review > .agent-drawer-content > .agent-review-listing { animation-delay: 55ms; }
+  .agent-activity-review > .agent-drawer-content > .agent-review-fields { animation-delay: 110ms; }
+  .agent-activity-review > .agent-checkout-body > .agent-checkout-fields { animation-delay: 165ms; }
+  .agent-activity-review > .agent-checkout-body > .agent-checkout-review { animation-delay: 220ms; }
 }
 
 @keyframes agent-checkout-reveal {

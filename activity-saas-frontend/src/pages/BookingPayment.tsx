@@ -253,6 +253,7 @@ export function PaymentHistory({ active = true }: { active?: boolean } = {}) {
   const [filters, setFilters] = useState(emptyPaymentFilters);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(10);
+  const [replayAnimation, setReplayAnimation] = useState(false);
   const [selection, setSelection] = useState<PaymentEntry | null>(null);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
   const dateRange = useAgentDateRangeValidation(draft);
@@ -281,10 +282,11 @@ export function PaymentHistory({ active = true }: { active?: boolean } = {}) {
 
   return <Panel title="Payment history">
     <p className="agent-history-scope">Shows up to 100 recent orders from the test gateway. Date filters use UTC.</p>
-    <form className="agent-queue-filters" onSubmit={event => {
+    <form ref={dateRange.formRef} className="agent-queue-filters" onSubmit={event => {
       event.preventDefault();
       if (!dateRange.validate()) return;
       setFilters(draft);
+      setReplayAnimation(previous => !previous);
       setPage(1);
     }}>
       <Field label="Search payment or booking"><input type="search" value={draft.query}
@@ -319,6 +321,7 @@ export function PaymentHistory({ active = true }: { active?: boolean } = {}) {
     <h3 ref={resultsHeading} tabIndex={-1}>Payment transactions</h3>
     {rows && !filtered.length && <p className="agent-empty">No payment transactions match these filters.</p>}
     <AgentQueue name="Payment transactions" rows={filtered.slice((page - 1) * size, page * size)}
+      replayAnimation={replayAnimation}
       rowKey={({ row, event }) => row.id + ':' + event.reference + ':' + event.state}
       columns={[
         { label: 'Reference', render: ({ event }) => <span className="agent-mono">{event.reference}</span> },

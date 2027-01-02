@@ -152,7 +152,7 @@ export function AgentFinancePage({ active = true }: { active?: boolean } = {}) {
     </div>
     {financeView === 'wallet' && <Panel title="Wallet activity">
       <p className="agent-history-scope">Shows up to 100 recent wallet entries. Date filters use UTC.</p>
-      <form className="agent-queue-filters" onSubmit={event => {
+      <form ref={walletDateRange.formRef} className="agent-queue-filters" onSubmit={event => {
         event.preventDefault();
         if (!walletDateRange.validate()) return;
         setFilters(draft);
@@ -299,7 +299,7 @@ export function AgentReportsPage({ active = true }: { active?: boolean } = {}) {
 
   return <div className="agent-page-stack">
     <div className="agent-section-heading"><div><h2>Booking reports</h2><p>Workspace booking and commission totals for the selected creation period.</p></div></div>
-    <Panel><form className="agent-queue-filters" onSubmit={event => {
+    <Panel><form ref={dateRange.formRef} className="agent-queue-filters" onSubmit={event => {
       event.preventDefault();
       if (dateRange.validate()) void load();
     }}>

@@ -240,10 +240,10 @@ function AgentActivity({ productId, context, onBack, onViewBookings, onSubmissio
         <strong>QA only · public liability insurance unverified</strong>
         <span>This listing uses a marked demo document and a temporary QA commercial override.</span>
       </div>}
-      <Panel title="About the activity"><p>{product.description}</p>
+      <Panel title="About the activity" className="agent-activity-overview"><p>{product.description}</p>
         <div className="chips">{product.highlights?.map(item => <span className="chip" key={item}>{item}</span>)}</div>
       </Panel>
-      {restrictions.some(([, items]) => items?.length) && <Panel title="What travellers should know">
+      {restrictions.some(([, items]) => items?.length) && <Panel title="What travellers should know" className="agent-activity-notes">
         {restrictions.map(([label, items]) => items?.length ? <div key={label}>
           <b>{label}</b><ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul>
         </div> : null)}

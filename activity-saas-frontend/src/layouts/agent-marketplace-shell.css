@@ -222,7 +222,10 @@ html:has(.agent-marketplace-shell :is(.agent-menu-dialog,.agent-activity-dialog)
 .agent-results-heading p { margin:5px 0 0; }
 .agent-result-tools { flex-wrap:wrap; }
 .agent-marketplace-shell .agent-result-tools select { width:auto; max-width:175px; min-width:0; }
-.agent-marketplace-shell .agent-search-main input::placeholder { color:var(--agent-muted); opacity:1; }
+.agent-marketplace-shell .agent-search-main input::placeholder,
+.agent-marketplace-shell .agent-queue-filters input[type="search"]::placeholder { color:var(--agent-muted); opacity:1; }
+.agent-marketplace-shell .agent-records tbody tr:is(:hover,:focus-within) { background-color:#24372e; }
+.agent-marketplace-shell .agent-records tbody tr:is(:hover,:focus-within) > td { background-color:transparent; }
 .agent-marketplace-shell .agent-availability { display:block; margin-top:2px; }
 .agent-marketplace-shell .agent-content .shared-date-picker-popover { animation:agent-reveal 220ms ease-out; }
 .agent-product-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }

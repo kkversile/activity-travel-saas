@@ -203,7 +203,7 @@ export default function AgentBookings({ canBook = false, viewState }: {
       <div><h2>My bookings</h2><p>Search and follow bookings created by your Agent workspace.</p></div>
       <button className="btn" onClick={() => saveCsv(rows)} disabled={loading || !rows.length}>Export current page</button>
     </div>
-    <Panel><form className="agent-queue-filters" onSubmit={event => {
+    <Panel><form ref={dateRange.formRef} className="agent-queue-filters" onSubmit={event => {
       event.preventDefault();
       if (dateRange.validate()) applyFilters(filters);
     }}>

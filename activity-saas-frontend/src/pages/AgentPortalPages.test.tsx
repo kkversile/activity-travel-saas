@@ -47,7 +47,10 @@ it('loads reports without a date filter and keeps the results when the submitted
   chooseDay('Created to', '14');
   fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
   expect(screen.getByRole('alert')).toHaveTextContent('Choose an end date on or after the start date.');
-  expect(screen.getByRole('button', { name: 'Created to' })).toHaveAccessibleDescription('Choose an end date on or after the start date.');
+  const endDate = screen.getByRole('button', { name: 'Created to' });
+  expect(endDate).toHaveAccessibleDescription('Choose an end date on or after the start date.');
+  expect(endDate).toHaveFocus();
+  expect(endDate).toHaveAttribute('aria-expanded', 'false');
   expect(screen.getByText('VY-RESERVED')).toBeVisible();
   expect(request.mock.calls.filter(([path]) => path.startsWith('/agent/reports'))).toHaveLength(1);
 

@@ -6,11 +6,12 @@ type Column<T> = {
   render: (row: T) => ReactNode;
 };
 
-export function AgentQueue<T>({ name, columns, rows, rowKey }: {
+export function AgentQueue<T>({ name, columns, rows, rowKey, replayAnimation }: {
   name: string;
   columns: Column<T>[];
   rows: T[];
   rowKey: (row: T) => string;
+  replayAnimation?: boolean;
 }) {
   if (!rows.length) return null;
   return <div className="agent-table-wrap agent-records">
@@ -18,7 +19,7 @@ export function AgentQueue<T>({ name, columns, rows, rowKey }: {
       <thead role="rowgroup"><tr role="row">{columns.map(({ label }) =>
         <th key={label} scope="col" role="columnheader">{label}</th>
       )}</tr></thead>
-      <tbody role="rowgroup">{rows.map((row, index) => <tr role="row" key={rowKey(row)}
+      <tbody role="rowgroup" data-replay-animation={replayAnimation || undefined}>{rows.map((row, index) => <tr role="row" key={rowKey(row)}
         style={{ '--agent-record-delay': Math.min(index, 6) * 30 + 'ms' } as CSSProperties}>
         {columns.map(({ label, render }) => <td key={label} role="cell" className={label === 'Actions' ? 'agent-record-actions-cell' : undefined}>
           <span className="agent-record-label" aria-hidden="true">{label}</span>

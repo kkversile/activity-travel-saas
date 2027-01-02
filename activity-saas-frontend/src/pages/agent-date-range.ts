@@ -1,17 +1,25 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import './agent-date-range.css';
 
 export function useAgentDateRangeValidation({ from, to }: { from: string; to: string }) {
-  const [showError, setShowError] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const [invalidSubmissions, setInvalidSubmissions] = useState(0);
   const invalid = Boolean(from && to && from > to);
 
+  useLayoutEffect(() => {
+    if (!invalidSubmissions) return;
+    formRef.current?.querySelector<HTMLElement>('.field[data-invalid-field] [aria-invalid="true"]')?.focus();
+  }, [invalidSubmissions]);
+
   return {
-    endDateError: showError && invalid ? 'Choose an end date on or after the start date.' : undefined,
+    formRef,
+    endDateError: invalidSubmissions > 0 && invalid ? 'Choose an end date on or after the start date.' : undefined,
     validate() {
-      setShowError(invalid);
+      setInvalidSubmissions(previous => invalid ? previous + 1 : 0);
       return !invalid;
     },
     reset() {
-      setShowError(false);
+      setInvalidSubmissions(0);
     },
   };
 }

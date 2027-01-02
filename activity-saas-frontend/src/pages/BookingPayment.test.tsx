@@ -60,8 +60,14 @@ it('counts only captured payments and posted refunds in the test history totals'
     expect(screen.getByRole('alert')).toHaveTextContent('Choose an end date on or after the start date.');
     expect(endDate).toHaveAttribute('aria-invalid', 'true');
     expect(endDate).toHaveAccessibleDescription('Choose an end date on or after the start date.');
+    expect(endDate).toHaveFocus();
     expect(within(refunded).getByText('₹450.00')).toBeVisible();
     expect(screen.queryByText('No payment transactions match these filters.')).not.toBeInTheDocument();
+
+    const applyFilters = screen.getByRole('button', { name: 'Apply filters' });
+    applyFilters.focus();
+    fireEvent.click(applyFilters);
+    expect(endDate).toHaveFocus();
 
     fireEvent.change(endDate, { target: { value: '2026-03-16' } });
     fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
@@ -74,6 +80,25 @@ it('counts only captured payments and posted refunds in the test history totals'
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(endDate).toHaveValue('');
     expect(within(collected).getByText('₹900.00')).toBeVisible();
+  } finally {
+    request.mockRestore();
+  }
+});
+
+it('replays payment rows on each applied filter without replacing the retained row', async () => {
+  const request = vi.spyOn(api, 'request').mockResolvedValue([{
+    id: 'order', title: 'Morning walk', amount: '900',
+    events: [{ reference: 'captured-ref', state: 'CAPTURED', method: 'UPI', amount: '900', createdAt: '2026-03-15T16:00:00Z' }],
+  }]);
+  try {
+    render(<PaymentHistory />);
+    const row = (await screen.findByText('captured-ref')).closest('tr')!;
+    const applyFilters = screen.getByRole('button', { name: 'Apply filters' });
+    fireEvent.click(applyFilters);
+    expect(row.parentElement).toHaveAttribute('data-replay-animation', 'true');
+    fireEvent.click(applyFilters);
+    expect(row.parentElement).not.toHaveAttribute('data-replay-animation');
+    expect(screen.getByText('captured-ref').closest('tr')).toBe(row);
   } finally {
     request.mockRestore();
   }
